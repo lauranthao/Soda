@@ -72,9 +72,9 @@ enum RoamService {
             }
         }
         let pool = byKey.values.sorted { $0.weight > $1.weight }
-        guard pool.count > 6 else { return pool }
-        let start = (batch * 3) % pool.count
-        return (0..<6).map { pool[(start + $0) % pool.count] }
+        guard pool.count > 12 else { return pool }
+        let start = (batch * 6) % pool.count
+        return (0..<12).map { pool[(start + $0) % pool.count] }
     }
 
     static func recommend(stats: [PlayStat], liked: [Song], recent: [Song],
@@ -83,7 +83,10 @@ enum RoamService {
         guard !seedList.isEmpty else { return ([], []) }
 
         var known = Set<String>()
-        for song in stats.map(\.song) + liked + recent + downloads {
+        // Only seeds, liked, recent and downloads are excluded:
+        // excluding every song ever played starved the page down
+        // to a handful of songs.
+        for song in seedList.map(\.song) + liked + Array(recent.prefix(10)) + downloads {
             known.insert(key(song))
             known.insert(song.id)
         }
@@ -95,7 +98,7 @@ enum RoamService {
             if !artist.isEmpty { artistWeight[artist, default: 0] += seed.weight }
         }
         let topArtists = artistWeight.sorted { $0.value > $1.value }.map(\.key)
-        let artistSeeds = Array(topArtists.prefix(4))
+        let artistSeeds = Array(topArtists.prefix(8))
 
         // Candidate lanes run together: similar songs per seed, and
         // other songs by the most-played artists (page rotates with
@@ -113,12 +116,14 @@ enum RoamService {
             }
             for artist in artistSeeds {
                 let weight = artistWeight[artist] ?? 1
+                for pageIndex in 0..<3 {
                 group.addTask {
-                    let page = await SearchService.searchPage(artist, page: batch % 3)
+                    let page = await SearchService.searchPage(artist, page: (batch + pageIndex) % 4)
                     return page.songs.enumerated().compactMap { index, song in
                         guard normalize(song.artist).contains(normalize(artist)) else { return nil }
-                        return (song, "你常听 \(artist)", weight / Double(index + 3))
+                        return (song, "你常听 \(artist)", weight / Double(index + 3 + pageIndex * 10))
                     }
+                }
                 }
             }
             for await lane in group { lanes.append(lane) }
@@ -163,10 +168,10 @@ enum RoamService {
         for entry in ranked {
             let artist = normalize(primaryArtist(entry.song.artist))
             let count = perArtist[artist, default: 0]
-            if count >= 4 { continue }
+            if count >= 10 { continue }
             perArtist[artist] = count + 1
             items.append(RoamItem(song: entry.song, reason: entry.reason))
-            if items.count >= 30 { break }
+            if items.count >= 100 { break }
         }
         return (items, Array(topArtists.prefix(3)))
     }
@@ -268,7 +273,7 @@ struct RoamView: View {
                     }
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 } header: {
-                    SodaSectionHeader(title: "为你推荐", subtitle: "已听过的歌不会重复出现")
+                    SodaSectionHeader(title: "为你推荐", subtitle: "共 \(items.count) 首，按你常听的歌推荐")
                         .padding(.horizontal, SodaLayout.inset)
                         .textCase(nil)
                 }

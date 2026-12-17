@@ -19,7 +19,13 @@ final class Player: ObservableObject {
         didSet {
             UserDefaults.standard.set(eqPreset.rawValue, forKey: "eqPreset")
             eqState.set(eqPreset)
-            if let item = av?.currentItem { applyEQ(to: item) }
+            // Swapping an audio mix on an already-playing item
+            // mutes it; rebuild the item at the same position with
+            // the tap attached before playback instead.
+            if let song = current, av?.currentItem != nil {
+                let resume = position, wasPlaying = isPlaying
+                Task { await start(song, resumeAt: resume, autoplay: wasPlaying, countPlay: false) }
+            }
         }
     }
     private let eqState = EQState()
@@ -100,11 +106,11 @@ final class Player: ObservableObject {
             if islandArtwork?.id == current.id {
                 artwork = islandArtwork?.data
             } else if let img = CoverCache.shared.peek(current.cover) {
-                let target = CGSize(width: 200, height: 200)
+                let target = CGSize(width: 120, height: 120)
                 let resized = UIGraphicsImageRenderer(size: target).image { _ in
                     img.draw(in: CGRect(origin: .zero, size: target))
                 }
-                artwork = resized.jpegData(compressionQuality: 0.7)
+                artwork = resized.jpegData(compressionQuality: 0.6)
                 if let artwork { islandArtwork = (current.id, artwork) }
             }
         }
@@ -147,8 +153,8 @@ final class Player: ObservableObject {
             let url = try await resolver.resolve(song: song, token: quality.rawValue)
             guard current?.id == song.id else { return }
             let item = AVPlayerItem(url: url)
+            await applyEQ(to: item)
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
-            applyEQ(to: item)
             av?.volume = volume
             if resumeAt > 0 {
                 await seekPrecise(item: item, to: resumeAt)
@@ -184,10 +190,9 @@ final class Player: ObservableObject {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
     }
-    private func applyEQ(to item: AVPlayerItem) {
+    private func applyEQ(to item: AVPlayerItem) async {
         if eqPreset == .off { item.audioMix = nil; return }
-        let state = eqState
-        Task { await AudioEQ.attach(to: item, state: state) }
+        await AudioEQ.attach(to: item, state: eqState)
     }
     private func watch(_ item: AVPlayerItem) {
         if let observer { av?.removeTimeObserver(observer) }
@@ -202,6 +207,13 @@ final class Player: ObservableObject {
                     self.publishProgress()
                 }
                 self.publishLyricIfChanged()
+                // Island self-heal (same as HAo Music): if the
+                // system killed or refused the activity, re-request
+                // instead of waiting for the next lyric line.
+                if self.isPlaying, #available(iOS 16.2, *),
+                   !LyricsLiveActivityController.shared.hasUsableActivity {
+                    self.syncLiveActivity(force: true)
+                }
                 self.maybeBeginMix()
                 self.maybePrefetchNext()
             }
@@ -246,10 +258,10 @@ final class Player: ObservableObject {
                 }
                 let fade = min(fadeSeconds, remainingNow)
                 let item = AVPlayerItem(url: url)
+                await applyEQ(to: item)
                 let incoming = AVPlayer(playerItem: item)
                 incoming.volume = 0
                 fadePlayer = incoming
-                applyEQ(to: item)
                 incoming.play()
                 let steps = 40
                 for step in 1...steps {

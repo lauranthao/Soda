@@ -166,6 +166,7 @@ enum AudioEQ {
             return
         }
         let params = AVMutableAudioMixInputParameters(track: track)
+        params.setVolume(1, at: .zero)
         params.audioTapProcessor = tap
         let mix = AVMutableAudioMix()
         mix.inputParameters = [params]

@@ -1142,6 +1142,7 @@ struct PlayerView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .simultaneousGesture(dismissDrag)
         }
         .preferredColorScheme(.dark)
         .sheet(item: $artistHit) { artist in
@@ -1394,7 +1395,11 @@ struct PlayerView: View {
 
     private var dismissDrag: some Gesture {
         DragGesture(minimumDistance: 24).onEnded { value in
-            if value.translation.height > 90 { dismiss() }
+            let w = value.translation.width, h = value.translation.height
+            // Swipe down or swipe right (rightward-dominant) closes
+            // the player page; vertical lyric scrolling and the
+            // scrubber keep their own gestures via simultaneous use.
+            if h > 90 || (w > 80 && w > abs(h) * 1.5) { dismiss() }
         }
     }
 

@@ -351,7 +351,16 @@ struct NativeSourceProvider {
                 return resolved
             }
         }
-        return try await raceFirst(attempts)
+        do {
+            return try await raceFirst(attempts)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Both parser hosts miss transiently; one short retry
+            // keeps KuGou/NetEase lines from flapping 不通.
+            try await Task.sleep(nanoseconds: 300_000_000)
+            return try await raceFirst(attempts)
+        }
     }
 
     private static func parseDurationMS(_ text: String?) -> Int? {
@@ -439,13 +448,21 @@ struct NativeSourceProvider {
             }
             return try await raceTiered(attempts)
         }
-        return try await hedged(first: vkeyLine, second: publicLine, delayMS: 700)
+        let publicRetry: Attempt = {
+            do { return try await publicLine() }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                try await Task.sleep(nanoseconds: 300_000_000)
+                return try await publicLine()
+            }
+        }
+        return try await hedged(first: vkeyLine, second: publicRetry, delayMS: 700)
     }
 
     private static func qqPublicResolve(songID: String) async throws -> URL {
         let url = try makeURL(
             "https://api.vkeys.cn/music/tencent/song/link", [("id", songID)])
-        let data = try await fetchJSON(url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 7)
+        let data = try await fetchJSON(url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 9)
         guard number(data["code"]) == 0,
               let payload = dict(data["data"]),
               let address = text(payload["url"]),
@@ -920,11 +937,23 @@ struct NativeSourceProvider {
                 + duration.components.attoseconds / 1_000_000_000_000_000)
         }
         do {
-            _ = try await resolveURL(
-                line: line, id: song.id, token: song.token,
-                mediaMid: nil, numericID: song.numericID, contentID: song.contentID,
-                name: song.name, artist: song.artist,
-                durationMS: song.durationMS)
+            do {
+                _ = try await resolveURL(
+                    line: line, id: song.id, token: song.token,
+                    mediaMid: nil, numericID: song.numericID, contentID: song.contentID,
+                    name: song.name, artist: song.artist,
+                    durationMS: song.durationMS)
+            } catch {
+                // QQ/KuGou upstreams flap; a single retry separates
+                // a transient miss from a dead line.
+                guard line == .tx || line == .kg else { throw error }
+                try await Task.sleep(nanoseconds: 400_000_000)
+                _ = try await resolveURL(
+                    line: line, id: song.id, token: song.token,
+                    mediaMid: nil, numericID: song.numericID, contentID: song.contentID,
+                    name: song.name, artist: song.artist,
+                    durationMS: song.durationMS)
+            }
             return NativeLineProbeResult(
                 line: line, isReachable: true, milliseconds: elapsedMS())
         } catch {

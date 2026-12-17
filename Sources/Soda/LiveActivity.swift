@@ -108,6 +108,10 @@ final class LyricsLiveActivityController {
         var artworkData: Data?
     }
 
+    var hasUsableActivity: Bool {
+        guard let activity else { return false }
+        return isUsable(activity)
+    }
     private var activity: Activity<SodaLyricsActivityAttributes>?
     private var lastKey: State?
     private var pending: State?
@@ -197,6 +201,13 @@ final class LyricsLiveActivityController {
         } catch {
             activity = nil
             lastKey = nil
+            // Payload too large / transient refusal: retry once
+            // without artwork so the lyric still reaches the island.
+            if state.artworkData != nil {
+                var bare = state
+                bare.artworkData = nil
+                await push(bare)
+            }
         }
     }
 }
