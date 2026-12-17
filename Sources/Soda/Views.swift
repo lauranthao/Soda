@@ -4,7 +4,136 @@ import AVKit
 import MediaPlayer
 import UniformTypeIdentifiers
 
-let sodaColor = Color(red: 0.98, green: 0.18, blue: 0.28) // Apple Music accent
+let sodaColor = Color(red: 0.925, green: 0.286, blue: 0.286) // HAoMusic accent #EC4949
+let sodaDeep = Color(red: 0.788, green: 0.161, blue: 0.161) // #C92929
+let sodaLight = Color(red: 0.973, green: 0.357, blue: 0.357) // #F75959
+var sodaGradient: LinearGradient {
+    LinearGradient(colors: [sodaLight, sodaColor, sodaDeep],
+                   startPoint: .topLeading, endPoint: .bottomTrailing)
+}
+// HAoMusic layout values: content inset 24, track artwork 52, row 68,
+// hero cover min(width*0.72, 340) radius 18, section title 22 bold.
+enum SodaLayout {
+    static let inset: CGFloat = 24
+    static let trackArtwork: CGFloat = 52
+    static let rowHeight: CGFloat = 68
+}
+
+struct PageTitleHeader: View {
+    let title: String
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(title).font(.largeTitle.bold()).tracking(-0.5).lineLimit(1)
+            Spacer()
+        }
+    }
+}
+
+struct SodaSectionHeader: View {
+    let title: String
+    var subtitle: String? = nil
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.title2.bold()).tracking(-0.4).lineLimit(1)
+            if let subtitle {
+                Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// HAoMusic detail hero: big centred artwork, title2 bold title,
+// secondary subtitle, metadata capsule, 60pt play/shuffle capsules.
+struct DetailHero<Actions: View>: View {
+    let cover: String?
+    let title: String
+    var subtitle: String? = nil
+    var metadata: String? = nil
+    var circular = false
+    @ViewBuilder var actions: () -> Actions
+    var body: some View {
+        let side = min(UIScreen.main.bounds.width * 0.72, 340)
+        VStack(spacing: 0) {
+                CoverImage(cover: cover)
+                    .frame(width: side, height: side).clipped()
+                    .clipShape(circular ? SodaAnyShape(Circle())
+                               : SodaAnyShape(RoundedRectangle(cornerRadius: 18, style: .continuous)))
+                    .overlay {
+                        if circular {
+                            Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        } else {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        }
+                    }
+                    .shadow(color: .black.opacity(0.26), radius: 28, y: 16)
+                Text(title).font(.title2.bold()).tracking(-0.5)
+                    .multilineTextAlignment(.center).lineLimit(2)
+                    .padding(.top, 24).padding(.horizontal, SodaLayout.inset)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(1).padding(.top, 8)
+                        .padding(.horizontal, SodaLayout.inset)
+                }
+                if let metadata, !metadata.isEmpty {
+                    Text(metadata).font(.footnote.weight(.semibold)).tracking(0.2)
+                        .foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                        .padding(.top, 12)
+                }
+                actions().padding(.top, 16)
+                    .padding(.horizontal, SodaLayout.inset)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 20).padding(.bottom, 20)
+    }
+}
+
+struct SodaAnyShape: Shape {
+    private let pathFn: (CGRect) -> Path
+    init<S: Shape>(_ shape: S) { pathFn = { shape.path(in: $0) } }
+    func path(in rect: CGRect) -> Path { pathFn(rect) }
+}
+
+// HAoMusic primary actions: 60pt capsules, accent gradient play,
+// glass shuffle, spacing 12.
+struct PlayShuffleActions: View {
+    @EnvironmentObject var player: Player
+    let songs: [Song]
+    var body: some View {
+        HStack(spacing: 12) {
+            Button {
+                player.shuffle = false
+                if let first = songs.first { player.play(first, in: songs) }
+            } label: {
+                Label("播放", systemImage: "play.fill")
+                    .font(.body.weight(.semibold)).tracking(-0.2)
+                    .frame(maxWidth: .infinity).frame(height: 60)
+                    .foregroundStyle(.white)
+                    .background(sodaGradient, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
+                    .shadow(color: sodaColor.opacity(0.3), radius: 14, y: 6)
+            }
+            .buttonStyle(.plain).disabled(songs.isEmpty)
+            Button {
+                player.shuffle = true
+                if let song = songs.randomElement() { player.play(song, in: songs) }
+            } label: {
+                Label("随机播放", systemImage: "shuffle")
+                    .font(.body.weight(.semibold)).tracking(-0.2)
+                    .frame(maxWidth: .infinity).frame(height: 60)
+                    .foregroundStyle(sodaColor)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
+            }
+            .buttonStyle(.plain).disabled(songs.isEmpty)
+        }
+    }
+}
 
 struct ContentView: View {
     @EnvironmentObject var library: Library
@@ -134,7 +263,7 @@ struct CoverView: View {
     var body: some View {
         CoverImage(cover: song.cover)
             .frame(width: size, height: size).clipped()
-            .clipShape(RoundedRectangle(cornerRadius: size > 60 ? 12 : 6))
+            .clipShape(RoundedRectangle(cornerRadius: size > 60 ? 18 : 10, style: .continuous))
     }
 }
 
@@ -142,28 +271,50 @@ struct SongRow: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     let song: Song; let list: [Song]
+    var index: Int? = nil // album style: track number instead of artwork
     @State private var message: String?
     @State private var showComments = false
     var body: some View {
         HStack(spacing: 12) {
-            CoverView(song: song)
+            if let index {
+                Group {
+                    if player.current?.id == song.id {
+                        Image(systemName: "waveform").foregroundStyle(sodaColor)
+                    } else {
+                        Text("\(index)").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                .font(.body).frame(width: 28)
+            } else {
+                CoverView(song: song, size: SodaLayout.trackArtwork)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(song.name).font(.body).lineLimit(1)
+                Text(song.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
                     .foregroundStyle(player.current?.id == song.id ? sodaColor : .primary)
-                Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            if player.current?.id == song.id {
+            if player.current?.id == song.id, index == nil {
                 Image(systemName: "waveform").font(.caption.weight(.semibold)).foregroundStyle(sodaColor)
             } else {
-                Text(song.durationText).font(.caption).foregroundStyle(.secondary)
+                Text(song.durationText).font(.caption2.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.tertiary)
             }
             Button { library.toggleLike(song) } label: {
                 Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
-                    .foregroundStyle(library.isLiked(song) ? .red : .secondary)
+                    .foregroundStyle(library.isLiked(song) ? sodaColor : .secondary)
+                    .frame(width: 36, height: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
-        .padding(.vertical, 4)
+        .frame(minHeight: SodaLayout.rowHeight)
+        .padding(.horizontal, 10)
+        .background {
+            if player.current?.id == song.id {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(LinearGradient(colors: [sodaColor.opacity(0.12), sodaColor.opacity(0.05)],
+                                         startPoint: .leading, endPoint: .trailing))
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { player.play(song, in: list) }
         .contextMenu {
@@ -208,13 +359,24 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                PageTitleHeader(title: "搜索")
+                    .padding(.horizontal, SodaLayout.inset)
+                    .padding(.top, 4).padding(.bottom, 8)
                 if searched {
                     Picker("", selection: $tab) {
                         Text("单曲").tag(0)
                         Text("歌手").tag(1)
                         Text("专辑").tag(2)
                         Text("歌单").tag(3)
-                    }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 8)
+                    }
+                    .pickerStyle(.segmented).controlSize(.large).labelsHidden()
+                    .padding(4)
+                    .background(Color.primary.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .padding(.horizontal, SodaLayout.inset)
+                    .padding(.vertical, 8)
                 }
                 if !failedPlatforms.isEmpty {
                     Text("\(failedPlatforms.joined(separator: "、")) 搜索失败，结果不完整，点重试")
@@ -224,8 +386,9 @@ struct SearchView: View {
                 }
                 content
             }
-            .navigationTitle("搜索")
-            .searchable(text: $keyword, prompt: "歌名或歌手")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "搜索歌曲、歌手、专辑、歌单")
             .onSubmit(of: .search) { runSearch() }
             .onChange(of: keyword) { _ in
                 generation += 1
@@ -251,9 +414,9 @@ struct SearchView: View {
                         NavigationLink { ArtistView(artist: artist) } label: {
                             HStack(spacing: 12) {
                                 CoverImage(cover: artist.cover)
-                                    .frame(width: 56, height: 56).clipped().clipShape(Circle())
+                                    .frame(width: 52, height: 52).clipped().clipShape(Circle())
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(artist.name).lineLimit(1)
+                                    Text(artist.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
                                     Text(artist.detail).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -265,10 +428,10 @@ struct SearchView: View {
                         NavigationLink { AlbumView(album: album) } label: {
                             HStack(spacing: 12) {
                                 CoverImage(cover: album.cover)
-                                    .frame(width: 56, height: 56).clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .frame(width: 52, height: 52).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(album.name).lineLimit(1)
+                                    Text(album.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
                                     Text(album.artist + " · " + album.detail)
                                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }
@@ -281,10 +444,10 @@ struct SearchView: View {
                         NavigationLink { PlaylistHitView(hit: hit) } label: {
                             HStack(spacing: 12) {
                                 CoverImage(cover: hit.cover)
-                                    .frame(width: 56, height: 56).clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .frame(width: 52, height: 52).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(hit.name).lineLimit(1)
+                                    Text(hit.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
                                     Text(hit.detail).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -414,12 +577,12 @@ struct LibraryView: View {
                         NavigationLink { SongListView(title: playlist.name, songs: playlist.songs) } label: {
                             HStack(spacing: 12) {
                                 if let first = playlist.songs.first {
-                                    CoverView(song: first, size: 48)
+                                    CoverView(song: first, size: 52)
                                 } else {
                                     ZStack {
-                                        RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15))
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.secondary.opacity(0.15))
                                         Image(systemName: "music.note.list").foregroundStyle(.secondary)
-                                    }.frame(width: 48, height: 48)
+                                    }.frame(width: 52, height: 52)
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(playlist.name).lineLimit(1)
@@ -440,6 +603,7 @@ struct LibraryView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("资料库")
+            .navigationBarTitleDisplayMode(.large)
             .sheet(isPresented: $showImport) { ImportView() }
             .alert("新建歌单", isPresented: $showCreate) {
                 TextField("歌单名", text: $newName)
@@ -492,6 +656,10 @@ struct LibraryView: View {
 struct SongListView: View {
     @EnvironmentObject var player: Player
     let title: String; let songs: [Song]
+    var cover: String? = nil
+    var subtitle: String? = nil
+    var circular = false
+    var albumStyle = false
     var body: some View {
         Group {
             if songs.isEmpty {
@@ -499,41 +667,25 @@ struct SongListView: View {
             } else {
                 List {
                     Section {
-                        VStack(spacing: 12) {
-                            if let first = songs.first {
-                                CoverView(song: first, size: 200)
-                                    .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
-                            }
-                            VStack(spacing: 3) {
-                                Text(title).font(.title3.weight(.bold)).multilineTextAlignment(.center).lineLimit(2)
-                                Text("\(songs.count) 首歌曲").font(.subheadline).foregroundStyle(.secondary)
-                            }
-                            HStack(spacing: 12) {
-                                Button {
-                                    player.shuffle = false
-                                    if let first = songs.first { player.play(first, in: songs) }
-                                } label: {
-                                    Label("播放", systemImage: "play.fill")
-                                        .font(.body.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 10)
-                                }
-                                .buttonStyle(.plain).foregroundStyle(.white)
-                                .background(sodaColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                Button {
-                                    player.shuffle = true
-                                    if let song = songs.randomElement() { player.play(song, in: songs) }
-                                } label: {
-                                    Label("随机播放", systemImage: "shuffle")
-                                        .font(.body.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 10)
-                                }
-                                .buttonStyle(.plain).foregroundStyle(sodaColor)
-                                .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
+                        DetailHero(cover: cover ?? songs.first?.cover, title: title,
+                                   subtitle: subtitle,
+                                   metadata: "\(songs.count) 首歌曲",
+                                   circular: circular) {
+                            PlayShuffleActions(songs: songs)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
                         .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets())
                     }
-                    ForEach(songs) { song in SongRow(song: song, list: songs) }
+                    Section {
+                        if albumStyle {
+                            ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
+                                SongRow(song: song, list: songs, index: i + 1)
+                            }
+                        } else {
+                            ForEach(songs) { song in SongRow(song: song, list: songs) }
+                        }
+                    }
+                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 }.listStyle(.plain)
             }
         }
@@ -643,8 +795,8 @@ struct MiniPlayer: View {
                 HStack(alignment: .top, spacing: 8) {
                     CoverImage(cover: song.cover)
                         .frame(width: 40, height: 40)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
                     VStack(alignment: .leading, spacing: 2) {
@@ -711,7 +863,7 @@ struct MiniPlayer: View {
             GeometryReader { geo in
                 let fraction = player.duration > 0
                     ? min(max(player.position / player.duration, 0), 1) : 0
-                Rectangle().fill(Color.primary.opacity(0.55))
+                Rectangle().fill(sodaGradient)
                     .frame(width: geo.size.width * fraction, height: 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1278,7 +1430,7 @@ struct PlayerView: View {
         NavigationStack {
             List(player.queue) { song in
                 HStack {
-                    CoverView(song: song, size: 40)
+                    CoverView(song: song, size: 48)
                     VStack(alignment: .leading) {
                         Text(song.name).lineLimit(1)
                             .foregroundStyle(player.current?.id == song.id ? sodaColor : .primary)
@@ -1417,6 +1569,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.large)
             .onAppear { quality = player.quality }
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好") { message = nil }
@@ -1474,7 +1627,7 @@ struct ArtistView: View {
         Group {
             if loading { ProgressView("加载中") }
             else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "person") }
-            else { SongListView(title: "\(artist.name) · \(songs.count) 首", songs: songs) }
+            else { SongListView(title: artist.name, songs: songs, cover: artist.cover, subtitle: artist.detail, circular: true) }
         }
         .navigationTitle(artist.name)
         .task { songs = await SearchService.artistSongs(artist.id); loading = false }
@@ -1489,7 +1642,7 @@ struct AlbumView: View {
         Group {
             if loading { ProgressView("加载中") }
             else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "square.stack") }
-            else { SongListView(title: album.name, songs: songs) }
+            else { SongListView(title: album.name, songs: songs, cover: album.cover, subtitle: album.artist, albumStyle: true) }
         }
         .navigationTitle(album.name)
         .task { songs = await SearchService.albumSongs(album.id); loading = false }
@@ -1508,7 +1661,7 @@ struct PlaylistHitView: View {
             else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "music.note.list") }
             else {
                 VStack {
-                    SongListView(title: hit.name, songs: songs)
+                    SongListView(title: hit.name, songs: songs, cover: hit.cover, subtitle: hit.detail)
                     Button(saved ? "已收藏到我的歌单" : "收藏到我的歌单") {
                         library.addPlaylist(name: hit.name, songs: songs); saved = true
                     }.disabled(saved).padding()
