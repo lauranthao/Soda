@@ -3,15 +3,16 @@ import UIKit
 import AVKit
 import MediaPlayer
 import UniformTypeIdentifiers
+import CoreImage
 
-let sodaColor = Color(red: 0.925, green: 0.286, blue: 0.286) // HAoMusic accent #EC4949
+let sodaColor = Color(red: 0.925, green: 0.286, blue: 0.286) // accent #EC4949
 let sodaDeep = Color(red: 0.788, green: 0.161, blue: 0.161) // #C92929
 let sodaLight = Color(red: 0.973, green: 0.357, blue: 0.357) // #F75959
 var sodaGradient: LinearGradient {
     LinearGradient(colors: [sodaLight, sodaColor, sodaDeep],
                    startPoint: .topLeading, endPoint: .bottomTrailing)
 }
-// HAoMusic layout values: content inset 24, track artwork 52, row 68,
+// layout values: content inset 24, track artwork 52, row 68,
 // hero cover min(width*0.72, 340) radius 18, section title 22 bold.
 enum SodaLayout {
     static let inset: CGFloat = 24
@@ -43,7 +44,7 @@ struct SodaSectionHeader: View {
     }
 }
 
-// HAoMusic detail hero: big centred artwork, title2 bold title,
+// detail hero: big centred artwork, title2 bold title,
 // secondary subtitle, metadata capsule, 60pt play/shuffle capsules.
 struct DetailHero<Actions: View>: View {
     let cover: String?
@@ -98,7 +99,7 @@ struct SodaAnyShape: Shape {
     func path(in rect: CGRect) -> Path { pathFn(rect) }
 }
 
-// HAoMusic primary actions: 60pt capsules, accent gradient play,
+// primary actions: 60pt capsules, accent gradient play,
 // glass shuffle, spacing 12.
 struct PlayShuffleActions: View {
     @EnvironmentObject var player: Player
@@ -254,7 +255,7 @@ struct CoverImage: View {
 struct MiniPlayerAccessory: ViewModifier {
     @EnvironmentObject var player: Player
     @Binding var showPlayer: Bool
-    // HAoMusic behaviour: attach the accessory only while a track is
+    // Reference behaviour: attach the accessory only while a track is
     // loaded. Leaving tabViewBottomAccessory on with empty content still
     // renders an empty translucent platter above the tab bar when idle,
     // so the whole modifier switches off instead. The modifier keeps
@@ -781,7 +782,7 @@ struct ImportView: View {
     }
 }
 
-// Mini player and player page follow HAoMusic's Apple-mode layout values:
+// Mini player and player page follow Apple-mode layout values:
 // mini 30pt cover / 12pt title / 44pt controls / 2pt progress line;
 // player inset 24, controls width min(available-16, 420), metric scale
 // clamped 0.95...1.15, scrubber 52, transport 82, volume 32, utility 50,
@@ -909,7 +910,7 @@ struct MiniPlayer: View {
     }
 }
 
-private struct AppleMetrics {
+private struct AppleControlMetrics {
     let scale: CGFloat
     init(width: CGFloat) { scale = min(1.15, max(0.95, width / 356)) }
     var progressHeight: CGFloat { 52 * scale }
@@ -920,6 +921,7 @@ private struct AppleMetrics {
     var utilityGap: CGFloat { 4 * scale }
     var utilityHeight: CGFloat { 50 * scale }
     var trackHeight: CGFloat { 7 * scale }
+    var totalHeight: CGFloat { 280 * scale }
     var controlsHeight: CGFloat {
         progressHeight + progressGap + transportHeight + transportGap
             + volumeHeight + utilityGap + utilityHeight
@@ -958,13 +960,137 @@ private struct RoutePicker: UIViewRepresentable {
     }
 }
 
+private enum AppleSliderStyle {
+    static let trackHeight: CGFloat = 5
+    static let trackOpacity: Double = 0.25
+    static let draggingThumbDiameter: CGFloat = 13
+    static let hoveringThumbDiameter: CGFloat = 11
+    static let thumbShadowOpacity: Double = 0.3
+    static let thumbShadowRadius: CGFloat = 2
+    static let thumbShadowOffset: CGFloat = 1
+}
+
+private struct AppleSliderRail: View {
+    var fraction: Double
+    var fillColor: Color = .white
+    var trackColor: Color = .white.opacity(AppleSliderStyle.trackOpacity)
+    var trackHeight: CGFloat = AppleSliderStyle.trackHeight
+    var thumbDiameter: CGFloat = AppleSliderStyle.draggingThumbDiameter
+    var showsThumb = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            let length = max(0, geometry.size.width)
+            let value = fraction.isFinite ? min(max(fraction, 0), 1) : 0
+            let filledLength = length * value
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(trackColor)
+                    .frame(width: length, height: trackHeight)
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [fillColor, fillColor.opacity(0.82)],
+                            startPoint: .leading, endPoint: .trailing)
+                    )
+                    .frame(width: filledLength, height: trackHeight)
+                    .opacity(value > 0 ? 1 : 0)
+                Circle()
+                    .fill(.white)
+                    .frame(width: thumbDiameter, height: thumbDiameter)
+                    .overlay(Circle().strokeBorder(
+                        LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.06), .primary.opacity(0.05)],
+                                       startPoint: .top, endPoint: .bottom),
+                        lineWidth: 0.5))
+                    .animation(.spring(response: 0.24, dampingFraction: 0.72), value: thumbDiameter)
+                    .shadow(color: .black.opacity(AppleSliderStyle.thumbShadowOpacity),
+                            radius: AppleSliderStyle.thumbShadowRadius,
+                            y: AppleSliderStyle.thumbShadowOffset)
+                    .offset(x: filledLength - thumbDiameter / 2)
+                    .opacity(showsThumb ? 1 : 0)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct AppleSlider: View {
+    var fraction: Double
+    var fillColor: Color = .white
+    var trackColor: Color = .white.opacity(AppleSliderStyle.trackOpacity)
+    var trackHeight: CGFloat = AppleSliderStyle.trackHeight
+    var onChanged: (Double) -> Void
+    var onEnded: (Double) -> Void = { _ in }
+    var onCancelled: () -> Void = { }
+
+    @State private var isHovering = false
+    @State private var isDragging = false
+    @State private var acceptedGesture = false
+    @GestureState private var gestureIsActive = false
+
+    var body: some View {
+        GeometryReader { geometry in
+            AppleSliderRail(
+                fraction: fraction, fillColor: fillColor, trackColor: trackColor,
+                trackHeight: trackHeight,
+                thumbDiameter: isDragging ? AppleSliderStyle.draggingThumbDiameter
+                    : AppleSliderStyle.hoveringThumbDiameter,
+                showsThumb: isDragging || isHovering
+            )
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($gestureIsActive) { _, active, _ in active = true }
+                    .onChanged { value in
+                        guard acceptedGesture || CGRect(origin: .zero, size: geometry.size)
+                            .contains(value.startLocation),
+                              let fraction = fraction(at: value.location, size: geometry.size) else { return }
+                        acceptedGesture = true
+                        isDragging = true
+                        onChanged(fraction)
+                    }
+                    .onEnded { value in
+                        if acceptedGesture, let fraction = fraction(at: value.location, size: geometry.size) {
+                            onEnded(fraction)
+                        }
+                        isDragging = false
+                        acceptedGesture = false
+                    }
+            )
+        }
+        .onHover { isHovering = $0 }
+        .onChange(of: gestureIsActive) { active in
+            guard !active else { return }
+            DispatchQueue.main.async {
+                guard !gestureIsActive else { return }
+                if acceptedGesture { onCancelled() }
+                acceptedGesture = false
+                isDragging = false
+            }
+        }
+        .onDisappear {
+            if acceptedGesture { onCancelled() }
+            acceptedGesture = false
+            isDragging = false
+        }
+    }
+
+    private func fraction(at point: CGPoint, size: CGSize) -> Double? {
+        let length = size.width
+        let position = point.x
+        guard length.isFinite, length > 0, position.isFinite else { return nil }
+        return Double(min(max(position / length, 0), 1))
+    }
+}
+
 struct PlayerView: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss
     @Environment(\.accessibilityReduceMotion) var reduceMotion
 
-    // Coda / HAoMusic apple-mode structure: one page, three panels
+    // Apple-mode structure: one page, three panels
     // (lyrics / queue / comments) behind the controls. The artwork
     // state and the lyrics state share the same controls tree; queue
     // and comments replace the artwork area in-page (no sheets) and
@@ -983,9 +1109,13 @@ struct PlayerView: View {
     @State private var comments: [SongComment] = []
     @State private var commentsLoading = false
     @State private var positionStamp = Date()
+    @State private var backdropPrimary: Color = .black
+    @State private var backdropSecondary: Color = .black
+    @State private var backdropDrift = false
+    @Environment(\.scenePhase) private var scenePhase
 
     private var glassRim: LinearGradient {
-        LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.06), .white.opacity(0.05)],
+        LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.06), .primary.opacity(0.05)],
                        startPoint: .top, endPoint: .bottom)
     }
     private var onDarkGlassFill: LinearGradient {
@@ -1040,15 +1170,21 @@ struct PlayerView: View {
             guard showLyrics, panel == .lyrics, player.isPlaying, !controlsCollapsed else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
             guard !Task.isCancelled, showLyrics, panel == .lyrics, player.isPlaying else { return }
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+            withAnimation(smoothAnim(0.34)) {
                 controlsCollapsed = true
             }
         }
     }
 
+    private func smoothAnim(_ duration: Double) -> Animation? {
+        guard !reduceMotion else { return nil }
+        if #available(iOS 17, *) { return .smooth(duration: duration) }
+        return .spring(response: duration, dampingFraction: 1)
+    }
+
     private func registerControlsActivity() {
         if controlsCollapsed {
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+            withAnimation(smoothAnim(0.34)) {
                 controlsCollapsed = false
             }
         }
@@ -1064,14 +1200,20 @@ struct PlayerView: View {
             Color.black
             if let song = player.current, song.cover != nil {
                 CoverImage(cover: song.cover)
-                    .frame(width: size.width, height: size.height)
+                    .frame(width: size.width / 4, height: size.height / 4)
                     .clipped()
-                    .scaleEffect(1.24)
+                    .blur(radius: 20)
                     .saturation(1.0)
-                    .blur(radius: 80)
+                    .scaleEffect(4 * 1.24)
+                    .frame(width: size.width, height: size.height)
                     .id(song.id)
                     .transition(.opacity)
+            } else {
+                LinearGradient(colors: [backdropPrimary, backdropSecondary],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                    .transition(.opacity)
             }
+            backdropFlowLight(size: size)
             LinearGradient(
                 stops: [
                     .init(color: .black.opacity(0.30), location: 0),
@@ -1088,11 +1230,87 @@ struct PlayerView: View {
         .accessibilityHidden(true)
     }
 
+    private var backdropShouldDrift: Bool {
+        !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            && scenePhase == .active
+    }
+
+    private func backdropFlowLight(size: CGSize) -> some View {
+        ZStack {
+            Ellipse()
+                .fill(RadialGradient(colors: [backdropPrimary, backdropPrimary.opacity(0)],
+                                     center: .center, startRadius: 0,
+                                     endRadius: size.width * 0.45))
+                .frame(width: size.width * 0.9, height: size.height * 0.6)
+                .offset(x: -size.width * 0.18 + (backdropDrift ? 24 : -24),
+                        y: -size.height * 0.22 + (backdropDrift ? -16 : 16))
+            Ellipse()
+                .fill(RadialGradient(colors: [backdropSecondary, backdropSecondary.opacity(0)],
+                                     center: .center, startRadius: 0,
+                                     endRadius: size.width * 0.42))
+                .frame(width: size.width * 0.85, height: size.height * 0.55)
+                .offset(x: size.width * 0.22 + (backdropDrift ? -24 : 24),
+                        y: size.height * 0.2 + (backdropDrift ? 16 : -16))
+            Ellipse()
+                .fill(RadialGradient(colors: [.white, .white.opacity(0)],
+                                     center: .center, startRadius: 0,
+                                     endRadius: size.width * 0.28))
+                .frame(width: size.width * 0.55, height: size.height * 0.38)
+                .offset(x: size.width * 0.05 + (backdropDrift ? 18 : -18),
+                        y: -size.height * 0.05 + (backdropDrift ? -12 : 12))
+        }
+        .frame(width: size.width, height: size.height)
+        .opacity(0.36)
+        .clipped()
+        .onAppear { backdropDrift = backdropShouldDrift }
+        .onChange(of: scenePhase) { _ in backdropDrift = backdropShouldDrift }
+        .onChange(of: reduceMotion) { _ in backdropDrift = backdropShouldDrift }
+        .animation(backdropDrift ? .easeInOut(duration: 18).repeatForever(autoreverses: true) : .default,
+                   value: backdropDrift)
+        .task(id: player.current?.id) { await loadBackdropColors() }
+    }
+
+    private func loadBackdropColors() async {
+        guard let song = player.current,
+              let image = await CoverCache.shared.image(for: song.cover),
+              let cg = image.cgImage else { return }
+        let colors = await Task.detached(priority: .utility) {
+            Self.averageColors(cg)
+        }.value
+        guard player.current?.id == song.id, let colors else { return }
+        backdropPrimary = colors.0
+        backdropSecondary = colors.1
+    }
+
+    private nonisolated static func averageColors(_ cg: CGImage) -> (Color, Color)? {
+        let context = CIContext(options: nil)
+        let input = CIImage(cgImage: cg)
+        func average(_ rect: CGRect) -> Color? {
+            guard let filter = CIFilter(name: "CIAreaAverage") else { return nil }
+            filter.setValue(input.cropped(to: rect), forKey: kCIInputImageKey)
+            filter.setValue(CIVector(cgRect: rect), forKey: kCIInputExtentKey)
+            guard let output = filter.outputImage else { return nil }
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(output, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return Color(red: Double(pixel[0]) / 255, green: Double(pixel[1]) / 255,
+                         blue: Double(pixel[2]) / 255)
+        }
+        let extent = input.extent
+        let top = CGRect(x: extent.minX, y: extent.midY,
+                         width: extent.width, height: extent.height / 2)
+        let bottom = CGRect(x: extent.minX, y: extent.minY,
+                            width: extent.width, height: extent.height / 2)
+        guard let primary = average(top), let secondary = average(bottom) else { return nil }
+        return (primary, secondary)
+    }
+
     private func page(_ song: Song, size: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let inset: CGFloat = 24
         let width = max(0, min(size.width - inset * 2, 960))
         let controlsWidth = max(0, min(width - 16, 420))
-        let metrics = AppleMetrics(width: controlsWidth)
+        let metrics = AppleControlMetrics(width: controlsWidth)
         let availableHeight = size.height - (topInset + 34) - (bottomInset + 8)
         let coverSize = max(0, min(width,
             availableHeight - metrics.controlsHeight - 56 - 32))
@@ -1103,7 +1321,7 @@ struct PlayerView: View {
             // header slides away in the artwork state.
             VStack(spacing: 8) {
                 HStack(spacing: 12) {
-                    artwork(song, side: 72, expanded: false)
+                    artworkPlaceholder(side: 72, expanded: false)
                     titleRow(song).frame(maxWidth: .infinity)
                 }
                 .frame(width: controlsWidth)
@@ -1111,7 +1329,7 @@ struct PlayerView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .offset(y: showsArtwork && !reduceMotion ? 40 : 0)
                 .opacity(showsArtwork ? 0 : 1)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showsArtwork)
+                .animation(reduceMotion ? nil : (showsArtwork ? smoothAnim(0.24) : smoothAnim(0.40)?.delay(0.08)), value: showsArtwork)
                 .gesture(dismissDrag)
 
                 panelContent(song)
@@ -1119,8 +1337,9 @@ struct PlayerView: View {
                     .frame(maxHeight: .infinity)
                     .padding(.bottom, showsFullControls ? 0 : metrics.utilityHeight)
                     .scaleEffect(!showsArtwork || reduceMotion ? 1 : 0.90)
+                    .animation(reduceMotion ? nil : .interpolatingSpring(mass: 1, stiffness: 350, damping: 40, initialVelocity: 0), value: showsArtwork)
                     .opacity(showsArtwork ? 0 : 1)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showsArtwork)
+                    .animation(reduceMotion ? nil : .timingCurve(0.42, 0, 0.58, 1, duration: 0.18), value: showsArtwork)
             }
             .frame(width: controlsWidth)
             .allowsHitTesting(!showsArtwork)
@@ -1129,7 +1348,7 @@ struct PlayerView: View {
             // Artwork layer: cover fills the space above the title
             // row; the controls' height is reserved underneath.
             VStack(spacing: 0) {
-                artwork(song, side: coverSize, expanded: true)
+                artworkPlaceholder(side: coverSize, expanded: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 titleRow(song)
                     .frame(width: controlsWidth, alignment: .leading)
@@ -1145,9 +1364,12 @@ struct PlayerView: View {
             .opacity(showsArtwork ? 1 : 0)
             .allowsHitTesting(showsArtwork)
             .accessibilityHidden(!showsArtwork)
-            .animation(reduceMotion ? nil
-                : .easeInOut(duration: showsArtwork ? 0.22 : 0.24).delay(showsArtwork ? 0.07 : 0),
+            .animation(smoothAnim(showsArtwork ? 0.22 : 0.24)?.delay(showsArtwork ? 0.07 : 0),
                 value: showsArtwork)
+
+            sharedArtwork(song, width: width, controlsWidth: controlsWidth,
+                          coverSize: coverSize, availableHeight: availableHeight,
+                          metrics: metrics, expanded: showsArtwork)
 
             // One controls tree for both presentations. Queue and
             // comments keep only the utility bar.
@@ -1369,11 +1591,51 @@ struct PlayerView: View {
         }
     }
 
+    private func artworkPlaceholder(side: CGFloat, expanded: Bool) -> some View {
+        Color.clear
+            .frame(width: side, height: side)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onTapGesture {
+                registerControlsActivity()
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                    if expanded {
+                        showLyrics = true
+                    } else {
+                        panel = .lyrics
+                        showLyrics = false
+                    }
+                }
+            }
+            .gesture(dismissDrag)
+            .accessibilityLabel(expanded ? "显示歌词" : "显示大封面")
+    }
+
+    // One artwork overlay travels between the large page frame and
+    // the 72pt header frame; page details animate underneath it.
+    private func sharedArtwork(_ song: Song, width: CGFloat, controlsWidth: CGFloat,
+                               coverSize: CGFloat, availableHeight: CGFloat,
+                               metrics: AppleControlMetrics, expanded: Bool) -> some View {
+        let areaHeight = max(0, availableHeight - metrics.controlsHeight - 56 - 32)
+        let largeFrame = CGRect(x: (width - coverSize) / 2,
+                                y: max(0, (areaHeight - coverSize) / 2),
+                                width: coverSize, height: coverSize)
+        let frame = expanded ? largeFrame
+            : CGRect(x: (width - controlsWidth) / 2, y: 0, width: 72, height: 72)
+        let pausedInset = expanded && !player.isPlaying ? frame.width * (1 - 0.74) / 2 : 0
+        let displayed = frame.insetBy(dx: pausedInset, dy: pausedInset)
+        return artwork(song, side: displayed.width, expanded: expanded)
+            .position(x: displayed.midX, y: displayed.midY)
+            .animation(smoothAnim(0.30), value: expanded)
+            .animation(smoothAnim(0.48), value: player.isPlaying)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
     // Artwork card: square, radius 12, placeholder white 0.06 +
     // music.note 48pt, shadow by play state (playing 0.34/26/15,
     // paused 0.18/14/8), paused shrink to 0.74, bounce on play.
     private func artwork(_ song: Song, side: CGFloat, expanded: Bool) -> some View {
-        let displayed = expanded && !player.isPlaying ? side * 0.74 : side
+        let displayed = side
         return ZStack {
             Rectangle().fill(.white.opacity(0.06))
                 .overlay {
@@ -1395,12 +1657,10 @@ struct PlayerView: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
             .strokeBorder(glassRim, lineWidth: 0.5))
         .background {
-            if expanded, song.cover != nil {
-                CoverImage(cover: song.cover)
+            if expanded {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(backdropPrimary.opacity(player.isPlaying ? 0.45 : 0.25))
                     .frame(width: displayed, height: displayed)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .opacity(player.isPlaying ? 0.45 : 0.25)
                     .scaleEffect(0.92)
                     .offset(y: 18)
                     .blur(radius: 36)
@@ -1409,28 +1669,10 @@ struct PlayerView: View {
         .shadow(color: .black.opacity(expanded ? (player.isPlaying ? 0.34 : 0.18) : 0),
                 radius: expanded ? (player.isPlaying ? 26 : 14) : 0,
                 y: expanded ? (player.isPlaying ? 15 : 8) : 0)
-        .scaleEffect(expanded ? bounceScale * (player.dynamicCover && player.isPlaying ? 1.04 : 1) : 1)
-        .animation(player.dynamicCover && player.isPlaying && !reduceMotion
-            ? .easeInOut(duration: 6).repeatForever(autoreverses: true) : .default,
-            value: player.isPlaying)
+        .scaleEffect(expanded ? bounceScale : 1)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: song.id)
-        .frame(width: side, height: side)
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onTapGesture {
-            registerControlsActivity()
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
-                if expanded {
-                    showLyrics = true
-                } else {
-                    panel = .lyrics
-                    showLyrics = false
-                }
-            }
-        }
-        .gesture(dismissDrag)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.48), value: player.isPlaying)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: player.isPlaying)
         .task(id: expanded && player.isPlaying && !reduceMotion) { await bounce() }
-        .accessibilityLabel(expanded ? "显示歌词" : "显示大封面")
     }
 
     private func bounce() async {
@@ -1584,11 +1826,11 @@ struct PlayerView: View {
         }
     }
 
-    // Controls (Coda rhythm): scrubber 52, transport 82, volume 32,
-    // utility 50 — gaps 24 / 36 / 4, all scaled by AppleMetrics.
+    // Controls (Apple rhythm): scrubber 52, transport 82, volume 32,
+    // utility 50 — gaps 24 / 36 / 4, all scaled by AppleControlMetrics.
     // Over the lyrics each layer fades and slides on its own
     // stagger when the controls auto-hide.
-    private func controls(width: CGFloat, metrics: AppleMetrics) -> some View {
+    private func controls(width: CGFloat, metrics: AppleControlMetrics) -> some View {
         VStack(spacing: 0) {
             controlLayer(offset: 180, showDelay: 0.025, hideDelay: 0.075) {
                 scrubber(metrics: metrics)
@@ -1617,13 +1859,11 @@ struct PlayerView: View {
         content()
             .offset(y: controlsCollapsed && !reduceMotion ? offset : 0)
             .opacity(controlsCollapsed ? 0 : 1)
-            .animation(reduceMotion ? nil
-                : .easeInOut(duration: 0.3)
-                    .delay(controlsCollapsed ? hideDelay : showDelay),
+            .animation(smoothAnim(0.24)?.delay(controlsCollapsed ? hideDelay : showDelay),
                 value: controlsCollapsed)
     }
 
-    private func scrubber(metrics: AppleMetrics) -> some View {
+    private func scrubber(metrics: AppleControlMetrics) -> some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0,
                                 paused: !player.isPlaying || scrubbing != nil)) { _ in
             let total = max(player.duration, 1)
@@ -1634,34 +1874,18 @@ struct PlayerView: View {
             let value = scrubbing ?? interpolated
             let fraction = min(max(value / total, 0), 1)
             VStack(spacing: 5) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.25))
-                            .frame(width: geo.size.width, height: metrics.trackHeight)
-                        Capsule().fill(LinearGradient(
-                            colors: [.white, .white.opacity(0.82)],
-                            startPoint: .leading, endPoint: .trailing))
-                            .frame(width: geo.size.width * fraction, height: metrics.trackHeight)
-                            .opacity(fraction > 0 ? 1 : 0)
-                        Circle().fill(.white)
-                            .frame(width: 13, height: 13)
-                            .overlay(Circle().strokeBorder(glassRim, lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                            .offset(x: geo.size.width * fraction - 6.5)
-                            .opacity(scrubbing != nil ? 1 : 0)
-                    }
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { g in
-                            registerControlsActivity()
-                            scrubbing = min(max(g.location.x / max(geo.size.width, 1), 0), 1) * total
-                        }
-                        .onEnded { _ in
-                            if let v = scrubbing { player.seek(v); scrubbing = nil }
-                            registerControlsActivity()
-                        })
-                }
+                AppleSlider(fraction: fraction, fillColor: .white,
+                           trackColor: .white.opacity(AppleSliderStyle.trackOpacity),
+                           trackHeight: metrics.trackHeight, onChanged: { value in
+                    registerControlsActivity()
+                    scrubbing = value * total
+                }, onEnded: { value in
+                    player.seek(value * total)
+                    scrubbing = nil
+                    registerControlsActivity()
+                }, onCancelled: {
+                    scrubbing = nil
+                })
                 .frame(height: 24)
                 HStack {
                     Text(timeText(value))
@@ -1670,7 +1894,7 @@ struct PlayerView: View {
                     Spacer()
                     Text("−" + timeText(max(player.duration - value, 0)))
                 }
-                .font(.footnote.monospacedDigit())
+                .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))
             }
             .frame(height: metrics.progressHeight)
@@ -1690,7 +1914,7 @@ struct PlayerView: View {
             }
         } label: {
             Label(player.quality.name, systemImage: "waveform")
-                .font(.caption2.weight(.semibold))
+                .font(.system(size: 10, weight: .medium).weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10).padding(.vertical, 4)
                 .background(.black.opacity(0.35),
@@ -1881,7 +2105,7 @@ struct LyricsView: View {
         return idx
     }
 
-    // Coda lyrics column: 36pt bold lines, 25pt spacing, current
+    // Lyrics column: 36pt bold lines, 25pt spacing, current
     // line pinned at 36% of the viewport, distance-graded opacity
     // and blur, viewport mask fading under the floating controls.
     var body: some View {
