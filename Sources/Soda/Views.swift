@@ -855,7 +855,7 @@ struct ReportView: View {
             }
             if !library.topSongs.isEmpty {
                 Section("最常听歌曲") {
-                    ForEach(library.topSongs) { stat in
+                    ForEach(library.topSongs, id: \.song.id) { stat in
                         HStack(spacing: 12) {
                             CoverView(song: stat.song, size: 40)
                             VStack(alignment: .leading, spacing: 2) {
