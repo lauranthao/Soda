@@ -143,6 +143,7 @@ struct ContentView: View {
     var body: some View {
         TabView {
             SearchView().tabItem { Label("搜索", systemImage: "magnifyingglass") }
+            RoamView().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }
             LibraryView().tabItem { Label("资料库", systemImage: "music.note.list") }
             SettingsView().tabItem { Label("设置", systemImage: "gearshape") }
         }
