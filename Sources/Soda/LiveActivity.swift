@@ -147,7 +147,47 @@ struct ToggleLikeIntent: AudioPlaybackIntent {
 final class LyricsLiveActivityController {
     static let shared = LyricsLiveActivityController()
     private init() {
-        activity = Activity<SodaLyricsActivityAttributes>.activities.first
+        // Activities left over from an older build keep that
+        // build's lock-screen presentation alive; end them all
+        // and let the next sync request a fresh one.
+        for stale in Activity<SodaLyricsActivityAttributes>.activities {
+            Task { await stale.end(nil, dismissalPolicy: .immediate) }
+        }
+        // No lock-screen card, ever: the activity exists for the
+        // Dynamic Island only. An empty lock-screen view still
+        // leaves a small blank card shell on the Lock Screen, so
+        // the activity itself ends when the device locks and is
+        // requested again on unlock. Lock-screen lyrics ride in
+        // the system Now Playing card's title instead.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleLock() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleUnlock() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleUnlock() }
+        }
+        // SpringBoard posts this on the Darwin center the moment
+        // the device locks, including while the app only plays
+        // audio in the background.
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            { _, observer, _, _, _ in
+                guard let observer else { return }
+                let controller = Unmanaged<LyricsLiveActivityController>
+                    .fromOpaque(observer).takeUnretainedValue()
+                Task { @MainActor in controller.handleLock() }
+            },
+            "com.apple.springboard.lockcomplete" as CFString,
+            nil, .deliverImmediately)
     }
 
     private struct State: Equatable {
@@ -175,6 +215,12 @@ final class LyricsLiveActivityController {
     private var pending: State?
     private var drainTask: Task<Void, Never>?
     private var generation = 0
+    /// Last state the player asked for, kept across a lock so
+    /// the island can come back on unlock without waiting for
+    /// the next lyric line. Cleared only by a real end (toggle
+    /// off / no song), never by locking.
+    private var desired: State?
+    private var desiredAt: Date?
 
     func sync(song: Song?, lyricLine: String, nextLyric: String?,
               isPlaying: Bool, isLiked: Bool,
@@ -192,6 +238,16 @@ final class LyricsLiveActivityController {
                           artworkData: artworkData,
                           tintRed: tint?.red, tintGreen: tint?.green,
                           tintBlue: tint?.blue)
+        desired = state
+        desiredAt = Date()
+        // Locked: no activity, so no small card on the Lock
+        // Screen. The desired state above restarts the island
+        // on unlock; lyric-line syncs while locked only refresh
+        // it, they never recreate the activity.
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            endActivityOnly()
+            return
+        }
         if let activity, !isUsable(activity) {
             self.activity = nil; lastKey = nil
         }
@@ -205,6 +261,10 @@ final class LyricsLiveActivityController {
             return
         }
         pending = state
+        scheduleDrain()
+    }
+
+    private func scheduleDrain() {
         guard drainTask == nil else { return }
         drainTask = Task { [weak self] in
             guard let self else { return }
@@ -216,7 +276,17 @@ final class LyricsLiveActivityController {
         }
     }
 
+    /// Real end: toggle off or no song. The desired state goes
+    /// too, so an unlock cannot resurrect the island.
     func end() {
+        desired = nil
+        desiredAt = nil
+        endActivityOnly()
+    }
+
+    /// Ends the activity itself (and with it any lock-screen
+    /// card shell) while keeping the desired state for unlock.
+    private func endActivityOnly() {
         generation += 1
         pending = nil
         drainTask?.cancel(); drainTask = nil
@@ -226,6 +296,29 @@ final class LyricsLiveActivityController {
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
     }
 
+    private func handleLock() {
+        endActivityOnly()
+    }
+
+    private func handleUnlock() {
+        guard UIApplication.shared.isProtectedDataAvailable,
+              var state = desired, !hasUsableActivity else { return }
+        // The stored progress aged while locked; advance it so
+        // the island progress bar resumes at the real position.
+        // The next lyric-line sync refreshes the line itself.
+        if state.isPlaying, let desiredAt {
+            state.progress += Date().timeIntervalSince(desiredAt)
+            if state.duration > 0 {
+                state.progress = min(state.progress, state.duration)
+            }
+        }
+        desired = state
+        desiredAt = Date()
+        lastKey = nil
+        pending = state
+        scheduleDrain()
+    }
+
     private func isUsable(_ activity: Activity<SodaLyricsActivityAttributes>) -> Bool {
         if activity.activityState == .active { return true }
         if #available(iOS 26.0, *) { return activity.activityState == .pending }
@@ -233,6 +326,9 @@ final class LyricsLiveActivityController {
     }
 
     private func push(_ state: State) async {
+        // Locked between sync and push: never request or update
+        // an activity onto the Lock Screen.
+        guard UIApplication.shared.isProtectedDataAvailable else { return }
         let generation = generation
         lastKey = state
         let compactText = state.lyricLine.isEmpty ? state.title : state.lyricLine
