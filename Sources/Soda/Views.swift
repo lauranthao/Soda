@@ -30,6 +30,15 @@ struct ContentView: View {
 final class CoverCache {
     static let shared = CoverCache()
     private let cache = NSCache<NSString, UIImage>()
+    func peek(_ raw: String?) -> UIImage? {
+        guard let url = Self.normalized(raw) else { return nil }
+        if let hit = cache.object(forKey: url.absoluteString as NSString) { return hit }
+        let disk = Self.diskURL(for: url.absoluteString)
+        if let data = try? Data(contentsOf: disk), let img = UIImage(data: data) {
+            cache.setObject(img, forKey: url.absoluteString as NSString); return img
+        }
+        return nil
+    }
     func image(for raw: String?) async -> UIImage? {
         guard let url = Self.normalized(raw) else { return nil }
         let key = url.absoluteString as NSString

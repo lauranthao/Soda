@@ -54,6 +54,7 @@ final class Player: ObservableObject {
     private var observer: Any?
     private var endObserver: NSObjectProtocol?
     private let resolver = NativeSourceProvider()
+    private var artworkCache: [String: MPMediaItemArtwork] = [:]
 
     init() {
         eqState.set(eqPreset)
@@ -261,6 +262,16 @@ final class Player: ObservableObject {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        // Dynamic Island / lock screen cover: artwork must ride in
+        // the same info write, never dropped then re-added async.
+        if let art = artworkCache[current.id] {
+            info[MPMediaItemPropertyArtwork] = art
+        } else if let img = CoverCache.shared.peek(current.cover) {
+            let art = Self.makeArtwork(img)
+            artworkCache[current.id] = art
+            info[MPMediaItemPropertyArtwork] = art
+        }
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         // Cover + lock-screen dynamic cover, filled in async so
         // playback never waits on artwork.
@@ -269,7 +280,7 @@ final class Player: ObservableObject {
             guard let self, let image = await CoverCache.shared.image(for: song.cover),
                   self.current?.id == song.id else { return }
             var merged = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
-            merged[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            let art = Self.makeArtwork(image); self.artworkCache[song.id] = art; merged[MPMediaItemPropertyArtwork] = art
             if self.dynamicCover, #available(iOS 26.0, *), DynamicCover.isSupported {
                 let safeID = song.id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
                 for (key, value) in DynamicCover.shared.entries(id: String(safeID), cover: image) {
@@ -279,6 +290,17 @@ final class Player: ObservableObject {
             guard self.current?.id == song.id else { return }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = merged
         }
+    }
+    private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        let side = min(max(image.size.width, image.size.height), 512)
+        let size = CGSize(width: side, height: side)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let square = renderer.image { _ in
+            let scale = max(size.width / image.size.width, size.height / image.size.height)
+            let w = image.size.width * scale, h = image.size.height * scale
+            image.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
+        }
+        return MPMediaItemArtwork(boundsSize: size) { _ in square }
     }
     private func setupRemote() {
         let c = MPRemoteCommandCenter.shared()
