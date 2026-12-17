@@ -382,9 +382,11 @@ final class LyricsLiveActivityController {
         lastPushedKey = nil
         artworkData = nil
         tintRGB = nil
-        guard let activity else { return }
+        let stale = Activity<SodaLyricsActivityAttributes>.activities
         self.activity = nil
-        Task { await activity.end(nil, dismissalPolicy: .immediate) }
+        Task {
+            for item in stale { await item.end(nil, dismissalPolicy: .immediate) }
+        }
     }
 
     /// Starts the drain loop when none is running; it pushes the
@@ -437,6 +439,12 @@ final class LyricsLiveActivityController {
             tintBlue: tintRGB?.blue)
         let content = ActivityContent(state: contentState, staleDate: nil, relevanceScore: 100)
         if let activity, activity.attributes.songID == state.songID, isUsable(activity) {
+            // Orphaned activities from older builds render as an
+            // empty black island beside the live one; end every
+            // other activity so only this one stays on the island.
+            for item in Activity<SodaLyricsActivityAttributes>.activities where item.id != activity.id {
+                await item.end(nil, dismissalPolicy: .immediate)
+            }
             await activity.update(content)
             return
         }

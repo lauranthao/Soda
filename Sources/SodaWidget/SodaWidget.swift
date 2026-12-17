@@ -211,10 +211,13 @@ struct SodaWidgetBundle: WidgetBundle {
     }
 }
 
-/// Lyrics Live Activity widget. The Dynamic Island shows the line
-/// in the expanded center and the current line split across the
-/// two compact slots. No lock-screen card and no expanded card:
-/// lyrics live in the island and the system Now Playing card only.
+/// Lyrics Live Activity widget, rebuilt on the HAo Music island:
+/// expanded shows the cover leading, the current line in the
+/// center, play state trailing, and title/artist/next line/
+/// progress along the bottom; compact splits the current line
+/// across the two slots; minimal shows the cover. No lock-screen
+/// card: lyrics live in the island and the system Now Playing
+/// card only. Island text is white on the black island ground.
 @available(iOS 16.1, *)
 struct SodaLyricsActivityWidget: Widget {
     var body: some WidgetConfiguration {
@@ -224,33 +227,71 @@ struct SodaLyricsActivityWidget: Widget {
                 .activityBackgroundTint(.clear)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { EmptyView() }
+                DynamicIslandExpandedRegion(.leading) {
+                    islandCover(context: context)
+                        .frame(width: 44, height: 44)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
                 DynamicIslandExpandedRegion(.center) {
                     Text(context.state.lyricLine.isEmpty ? context.state.compactText : context.state.lyricLine)
                         .font(.headline)
+                        .foregroundStyle(.white)
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
                 }
-                DynamicIslandExpandedRegion(.trailing) { EmptyView() }
-                DynamicIslandExpandedRegion(.bottom) { EmptyView() }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Image(systemName: context.state.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(context.state.title)
+                            .font(.subheadline)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(context.state.artist)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if let nextLyric = context.state.nextLyric, !nextLyric.isEmpty {
+                            Text(nextLyric)
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                        if context.state.duration > 0 {
+                            playbackProgress(context: context)
+                        }
+                    }
+                }
             } compactLeading: {
                 if context.state.compactText.isEmpty {
-                    EmptyView()
+                    islandCover(context: context)
+                        .frame(width: 20, height: 20)
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                 } else {
                     Text(compactParts(context: context).leading)
                         .font(.system(size: SodaCompactLayout.textPointSize, weight: .semibold))
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                 }
             } compactTrailing: {
                 if context.state.compactText.isEmpty {
-                    EmptyView()
+                    Image(systemName: context.state.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.caption)
+                        .foregroundStyle(.white)
                 } else {
                     Text(compactParts(context: context).trailing)
                         .font(.system(size: SodaCompactLayout.textPointSize, weight: .semibold))
+                        .foregroundStyle(.white)
                         .lineLimit(1)
                 }
             } minimal: {
-                EmptyView()
+                islandCover(context: context)
+                    .frame(width: 20, height: 20)
+                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
             }
         }
     }
@@ -263,5 +304,48 @@ struct SodaLyricsActivityWidget: Widget {
             text: context.state.compactText,
             pointSize: SodaCompactLayout.textPointSize,
             scrollOffset: context.state.compactScrollOffset)
+    }
+
+    /// While playing, the bar advances by itself from the pushed
+    /// start date; paused, it shows the frozen progress.
+    @ViewBuilder
+    private func playbackProgress(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> some View {
+        Group {
+            if context.state.isPlaying, let start = context.state.playbackStartDate {
+                ProgressView(timerInterval: start...start.addingTimeInterval(context.state.duration),
+                             countsDown: false) { EmptyView() } currentValueLabel: { EmptyView() }
+            } else {
+                ProgressView(value: context.state.progress, total: context.state.duration)
+            }
+        }
+        .tint(tintColor(context: context))
+    }
+
+    /// The cover tint the app derived; the default accent red until
+    /// the artwork lands. The island ground is black, and the app
+    /// already pressed the colour for that band.
+    private func tintColor(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> Color {
+        guard let red = context.state.tintRed,
+              let green = context.state.tintGreen,
+              let blue = context.state.tintBlue else {
+            return Color(red: 0.925, green: 0.286, blue: 0.286)
+        }
+        return Color(red: red, green: green, blue: blue)
+    }
+
+    @ViewBuilder
+    private func islandCover(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> some View {
+        if let data = context.state.artworkData, let uiImage = UIImage(data: data) {
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFill()
+        } else {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.secondary.opacity(0.2))
+                Image(systemName: "music.note")
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
