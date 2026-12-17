@@ -38,6 +38,19 @@ final class Player: ObservableObject {
     @Published var dynamicCover = UserDefaults.standard.object(forKey: "dynamicCover") as? Bool ?? true {
         didSet { UserDefaults.standard.set(dynamicCover, forKey: "dynamicCover"); updateNowPlaying() }
     }
+    /// Lock-screen / Dynamic Island lyrics, the same single toggle
+    /// as HAo Music (default on). Off ends the Live Activity and
+    /// writes the song title back over the lyric title.
+    @Published var islandLyrics = UserDefaults.standard.object(forKey: "islandLyrics") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(islandLyrics, forKey: "islandLyrics")
+            publishedLyric = nil
+            updateNowPlaying()
+            if !islandLyrics, #available(iOS 16.2, *) {
+                LyricsLiveActivityController.shared.end()
+            }
+        }
+    }
     @Published var volume: Float = 0.7 { didSet { av?.volume = volume } }
     @Published var quality: Quality = Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .master {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: "quality") }
@@ -83,52 +96,83 @@ final class Player: ObservableObject {
     }
 
     /// Current lyric line for Dynamic Island / Control Center /
-    /// lock screen: the system card has no lyric field, so the
-    /// line rides in the album slot (title/artist untouched) and
-    /// the full text goes in the lyrics property.
+    /// lock screen, the HAo Music way: the system card's title is
+    /// the line being sung and its subtitle carries the song
+    /// ("title – artist"); the album slot stays the real album.
+    /// No active line (or the toggle off) falls back to the song
+    /// title/artist exactly as plain metadata publishes them.
     private func currentLyricLine() -> String? {
-        guard let index = lyrics.activeIndex(at: currentLyricTime()),
+        guard islandLyrics,
+              let index = lyrics.activeIndex(at: currentLyricTime()),
               lyrics.lines.indices.contains(index) else { return nil }
         let trimmed = lyrics.lines[index].text
-            .trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+    private func nowPlayingTitleArtist() -> (title: String, artist: String) {
+        guard let current else { return ("", "") }
+        guard let line = currentLyricLine() else {
+            return (current.name, current.artist)
+        }
+        return (line, "\(current.name) – \(current.artist)")
     }
     private func publishLyricIfChanged() {
         let line = currentLyricLine()
         guard line != publishedLyric else { return }
         publishedLyric = line
-        guard let current, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo, !info.isEmpty else { return }
-        info[MPMediaItemPropertyAlbumTitle] = line ?? current.album
+        guard let current, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo, !info.isEmpty else {
+            syncLiveActivity()
+            return
+        }
+        // Only title/artist are rewritten; elapsed, rate, artwork
+        // and the real album title stay untouched.
+        let formatted = nowPlayingTitleArtist()
+        info[MPMediaItemPropertyTitle] = formatted.title
+        info[MPMediaItemPropertyArtist] = formatted.artist
+        info[MPMediaItemPropertyAlbumTitle] = current.album
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, duration > 0 ? min(position, duration) : position)
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         syncLiveActivity()
     }
 
-    private var islandArtwork: (id: String, data: Data)?
+    private var islandArtwork: (id: String, data: Data, tint: (red: Double, green: Double, blue: Double)?)?
+    /// The line after the active one, for the expanded island;
+    /// nil before the first line and at the end, as in HAo Music.
     private func nextLyricLine() -> String? {
-        let now = currentLyricTime()
-        for line in lyrics.lines where line.time > now + 0.1 {
-            let trimmed = line.text.trimmingCharacters(in: .whitespaces)
-            return trimmed.isEmpty ? nil : trimmed
-        }
-        return nil
+        guard let index = lyrics.activeIndex(at: currentLyricTime()),
+              lyrics.lines.indices.contains(index + 1) else { return nil }
+        let trimmed = lyrics.lines[index + 1].text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
     /// Dynamic Island / lock-screen lyrics + like state, the same
-    /// Live Activity route as HAo Music.
+    /// Live Activity route as HAo Music. The toggle off (or no
+    /// song) ends the activity instead of pushing to it.
     func syncLiveActivity(force: Bool = false) {
         guard #available(iOS 16.2, *) else { return }
+        guard islandLyrics else {
+            LyricsLiveActivityController.shared.end()
+            return
+        }
         var artwork: Data?
+        var tint: (red: Double, green: Double, blue: Double)?
         if let current {
             if islandArtwork?.id == current.id {
                 artwork = islandArtwork?.data
+                tint = islandArtwork?.tint
             } else if let img = CoverCache.shared.peek(current.cover) {
-                let target = CGSize(width: 120, height: 120)
+                // 200px cover JPEG, the size HAo Music pushes; the
+                // payload rides with every activity update.
+                let target = CGSize(width: 200, height: 200)
                 let resized = UIGraphicsImageRenderer(size: target).image { _ in
                     img.draw(in: CGRect(origin: .zero, size: target))
                 }
-                artwork = resized.jpegData(compressionQuality: 0.6)
-                if let artwork { islandArtwork = (current.id, artwork) }
+                artwork = resized.jpegData(compressionQuality: 0.7)
+                tint = SodaCoverTint.make(from: img)
+                if let artwork { islandArtwork = (current.id, artwork, tint) }
             }
         }
         LyricsLiveActivityController.shared.sync(
@@ -137,7 +181,7 @@ final class Player: ObservableObject {
             isLiked: current.map { Library.shared.isLiked($0) } ?? false,
             progress: position,
             duration: duration > 0 ? duration : Double(current?.durationMS ?? 0) / 1000,
-            artworkData: artwork, force: force)
+            artworkData: artwork, tint: tint, force: force)
     }
 
     init() {
@@ -245,7 +289,7 @@ final class Player: ObservableObject {
                 // Island self-heal (same as HAo Music): if the
                 // system killed or refused the activity, re-request
                 // instead of waiting for the next lyric line.
-                if self.isPlaying, #available(iOS 16.2, *),
+                if self.islandLyrics, self.isPlaying, #available(iOS 16.2, *),
                    !LyricsLiveActivityController.shared.hasUsableActivity {
                     self.syncLiveActivity(force: true)
                 }
@@ -404,15 +448,16 @@ final class Player: ObservableObject {
     }
     private func updateNowPlaying() {
         guard let current else { return }
+        let formatted = nowPlayingTitleArtist()
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: current.name,
-            MPMediaItemPropertyArtist: current.artist,
-            MPMediaItemPropertyAlbumTitle: currentLyricLine() ?? current.album,
+            MPMediaItemPropertyTitle: formatted.title,
+            MPMediaItemPropertyArtist: formatted.artist,
+            MPMediaItemPropertyAlbumTitle: current.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, duration > 0 ? min(position, duration) : position),
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
-        if !lyrics.isEmpty { info[MPMediaItemPropertyLyrics] = lyrics.lines.map(\.text).joined(separator: "\n") }
         publishedLyric = currentLyricLine()
         let total = duration > 0 ? duration : Double(current.durationMS) / 1000
         if total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }
@@ -446,6 +491,13 @@ final class Player: ObservableObject {
                     merged[key] = value
                 }
             }
+            // Refresh the lyric title at merge time so a line that
+            // changed while the cover loaded is not written back.
+            let formatted = self.nowPlayingTitleArtist()
+            merged[MPMediaItemPropertyTitle] = formatted.title
+            merged[MPMediaItemPropertyArtist] = formatted.artist
+            merged[MPMediaItemPropertyAlbumTitle] = song.album
+            self.publishedLyric = self.currentLyricLine()
             merged[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, self.duration > 0 ? min(self.position, self.duration) : self.position)
             merged[MPNowPlayingInfoPropertyPlaybackRate] = self.isPlaying ? 1.0 : 0.0
             merged[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0

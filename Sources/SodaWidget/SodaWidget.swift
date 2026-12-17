@@ -16,9 +16,14 @@ struct SodaLyricsActivityAttributes: ActivityAttributes {
         var duration: TimeInterval
         var artworkData: Data?
         var compactText: String = ""
+        var compactScrollOffset: Int = 0
+        var compactScrollDistance: Double? = nil
         var nextLyric: String? = nil
         var playbackStartDate: Date? = nil
         var isLiked: Bool = false
+        var tintRed: Double? = nil
+        var tintGreen: Double? = nil
+        var tintBlue: Double? = nil
     }
     var songID: String
 }
@@ -28,7 +33,7 @@ enum SodaCompactLayout {
     static let trailingTextWidth = 62.0
     static let textPointSize = 12.0
 
-    static func visibleParts(text: String) -> (leading: String, trailing: String) {
+    static func visibleParts(text: String, scrollOffset: Int = 0) -> (leading: String, trailing: String) {
         let characters = Array(text)
         guard !characters.isEmpty else { return ("", "") }
         let widths = characters.map { width(of: String($0)) }
@@ -44,7 +49,7 @@ enum SodaCompactLayout {
             }
             return (String(characters[..<best]), String(characters[best...]))
         }
-        var index = 0
+        var index = min(max(scrollOffset, 0), characters.count)
         func segment(_ maxWidth: Double) -> String {
             var result = "", w = 0.0
             while index < characters.count {
@@ -91,14 +96,15 @@ struct SodaLyricsActivityWidget: Widget {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.lyricLine.isEmpty ? context.state.title : context.state.lyricLine)
+                    Text(context.state.lyricLine)
                         .font(.headline)
                         .lineLimit(2)
                         .multilineTextAlignment(.center)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     VStack(spacing: 6) {
-                        IslandWaveform(isPlaying: context.state.isPlaying)
+                        IslandWaveform(color: tintColor(context: context),
+                                       isPlaying: context.state.isPlaying)
                         likeButton(context: context)
                     }
                 }
@@ -119,7 +125,7 @@ struct SodaLyricsActivityWidget: Widget {
                 }
             } compactLeading: {
                 if context.state.compactText.isEmpty {
-                    IslandWaveform(isPlaying: context.state.isPlaying)
+                    IslandWaveform(color: tintColor(context: context), isPlaying: context.state.isPlaying)
                 } else {
                     Text(compactParts(context: context).leading)
                         .font(.system(size: SodaCompactLayout.textPointSize, weight: .semibold))
@@ -135,13 +141,24 @@ struct SodaLyricsActivityWidget: Widget {
                         .lineLimit(1)
                 }
             } minimal: {
-                IslandWaveform(isPlaying: context.state.isPlaying)
+                IslandWaveform(color: tintColor(context: context), isPlaying: context.state.isPlaying)
             }
         }
     }
 
+    /// Cover tint the app derived; accent red until artwork lands.
+    private func tintColor(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> Color {
+        guard let red = context.state.tintRed,
+              let green = context.state.tintGreen,
+              let blue = context.state.tintBlue else {
+            return Color(red: 0.925, green: 0.286, blue: 0.286)
+        }
+        return Color(red: red, green: green, blue: blue)
+    }
+
     private func compactParts(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> (leading: String, trailing: String) {
-        SodaCompactLayout.visibleParts(text: context.state.compactText)
+        SodaCompactLayout.visibleParts(text: context.state.compactText,
+                                       scrollOffset: context.state.compactScrollOffset)
     }
 
     @ViewBuilder
@@ -173,7 +190,7 @@ struct SodaLyricsActivityWidget: Widget {
                     Text(context.state.title).font(.headline).lineLimit(1)
                     Spacer(minLength: 0)
                     likeButton(context: context)
-                    IslandWaveform(isPlaying: context.state.isPlaying)
+                    IslandWaveform(color: tintColor(context: context), isPlaying: context.state.isPlaying)
                 }
                 Text(context.state.artist)
                     .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
@@ -199,7 +216,7 @@ struct SodaLyricsActivityWidget: Widget {
                 ProgressView(value: context.state.progress, total: context.state.duration)
             }
         }
-        .tint(Color(red: 0.925, green: 0.286, blue: 0.286))
+        .tint(tintColor(context: context))
     }
 
     @ViewBuilder
@@ -217,13 +234,14 @@ struct SodaLyricsActivityWidget: Widget {
 }
 
 private struct IslandWaveform: View {
+    let color: Color
     let isPlaying: Bool
     private static let heights: [CGFloat] = [6, 11, 15, 9, 13]
     var body: some View {
         HStack(alignment: .center, spacing: 2) {
             ForEach(Array(Self.heights.enumerated()), id: \.offset) { _, height in
                 Capsule()
-                    .fill(Color(red: 0.925, green: 0.286, blue: 0.286))
+                    .fill(color)
                     .frame(width: 3, height: isPlaying ? height : max(height * 0.4, 3))
             }
         }

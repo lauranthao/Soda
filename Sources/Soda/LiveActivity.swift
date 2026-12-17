@@ -17,9 +17,16 @@ struct SodaLyricsActivityAttributes: ActivityAttributes {
         var duration: TimeInterval
         var artworkData: Data?
         var compactText: String = ""
+        var compactScrollOffset: Int = 0
+        var compactScrollDistance: Double? = nil
         var nextLyric: String? = nil
         var playbackStartDate: Date? = nil
         var isLiked: Bool = false
+        /// Cover tint as sRGB components, derived by the app; the
+        /// widget has no theme of its own. Nil until artwork lands.
+        var tintRed: Double? = nil
+        var tintGreen: Double? = nil
+        var tintBlue: Double? = nil
     }
     var songID: String
 }
@@ -32,7 +39,7 @@ enum SodaCompactLayout {
     static let trailingTextWidth = 62.0
     static let textPointSize = 12.0
 
-    static func visibleParts(text: String) -> (leading: String, trailing: String) {
+    static func visibleParts(text: String, scrollOffset: Int = 0) -> (leading: String, trailing: String) {
         let characters = Array(text)
         guard !characters.isEmpty else { return ("", "") }
         let widths = characters.map { width(of: String($0)) }
@@ -48,7 +55,7 @@ enum SodaCompactLayout {
             }
             return (String(characters[..<best]), String(characters[best...]))
         }
-        var index = 0
+        var index = min(max(scrollOffset, 0), characters.count)
         func segment(_ maxWidth: Double) -> String {
             var result = "", w = 0.0
             while index < characters.count {
@@ -64,6 +71,54 @@ enum SodaCompactLayout {
         Double((text as NSString).size(
             withAttributes: [.font: UIFont.systemFont(ofSize: textPointSize, weight: .semibold)]
         ).width)
+    }
+}
+
+/// Cover tint for the island waveform / progress, pressed for
+/// the island's black ground the way HAo Music derives it: the
+/// cover's average colour, lifted when too dark to read, with
+/// the purple band pushed out. A neutral cover yields nil and
+/// the widget falls back to the accent red.
+enum SodaCoverTint {
+    static func make(from image: UIImage) -> (red: Double, green: Double, blue: Double)? {
+        let side = 24
+        let size = CGSize(width: side, height: side)
+        let small = UIGraphicsImageRenderer(size: size).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let cg = small.cgImage,
+              let data = cg.dataProvider?.data,
+              let bytes = CFDataGetBytePtr(data) else { return nil }
+        let bytesPerPixel = cg.bitsPerPixel / 8
+        guard bytesPerPixel >= 3 else { return nil }
+        var r = 0.0, g = 0.0, b = 0.0, count = 0.0
+        for y in 0..<cg.height {
+            for x in 0..<cg.width {
+                let offset = y * cg.bytesPerRow + x * bytesPerPixel
+                let pr = Double(bytes[offset]) / 255
+                let pg = Double(bytes[offset + 1]) / 255
+                let pb = Double(bytes[offset + 2]) / 255
+                // Weight saturated pixels up: a cover's colour
+                // lives in them, not in its grey ground.
+                let weight = 0.25 + (max(pr, pg, pb) - min(pr, pg, pb))
+                r += pr * weight; g += pg * weight; b += pb * weight
+                count += weight
+            }
+        }
+        guard count > 0 else { return nil }
+        r /= count; g /= count; b /= count
+        let saturation = max(r, g, b) - min(r, g, b)
+        guard saturation > 0.08 else { return nil }
+        var hue: CGFloat = 0, sat: CGFloat = 0, bright: CGFloat = 0, alpha: CGFloat = 0
+        UIColor(red: r, green: g, blue: b, alpha: 1)
+            .getHue(&hue, saturation: &sat, brightness: &bright, alpha: &alpha)
+        if hue > 0.70, hue < 0.90 { hue = 0.96 }
+        sat = min(max(sat, 0.55), 0.95)
+        bright = min(max(bright, 0.72), 1.0)
+        let pressed = UIColor(hue: hue, saturation: sat, brightness: bright, alpha: 1)
+        var pr: CGFloat = 0, pg: CGFloat = 0, pb: CGFloat = 0
+        pressed.getRed(&pr, green: &pg, blue: &pb, alpha: &alpha)
+        return (Double(pr), Double(pg), Double(pb))
     }
 }
 
@@ -106,6 +161,9 @@ final class LyricsLiveActivityController {
         var progress: TimeInterval
         var duration: TimeInterval
         var artworkData: Data?
+        var tintRed: Double?
+        var tintGreen: Double?
+        var tintBlue: Double?
     }
 
     var hasUsableActivity: Bool {
@@ -121,7 +179,9 @@ final class LyricsLiveActivityController {
     func sync(song: Song?, lyricLine: String, nextLyric: String?,
               isPlaying: Bool, isLiked: Bool,
               progress: TimeInterval, duration: TimeInterval,
-              artworkData: Data?, force: Bool = false) {
+              artworkData: Data?,
+              tint: (red: Double, green: Double, blue: Double)? = nil,
+              force: Bool = false) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled, let song else {
             end(); return
         }
@@ -129,7 +189,9 @@ final class LyricsLiveActivityController {
                           lyricLine: lyricLine, nextLyric: nextLyric,
                           isPlaying: isPlaying, isLiked: isLiked,
                           progress: progress, duration: duration,
-                          artworkData: artworkData)
+                          artworkData: artworkData,
+                          tintRed: tint?.red, tintGreen: tint?.green,
+                          tintBlue: tint?.blue)
         if let activity, !isUsable(activity) {
             self.activity = nil; lastKey = nil
         }
@@ -137,7 +199,9 @@ final class LyricsLiveActivityController {
            last.songID == state.songID, last.lyricLine == state.lyricLine,
            last.nextLyric == state.nextLyric, last.isPlaying == state.isPlaying,
            last.isLiked == state.isLiked, last.duration == state.duration,
-           (last.artworkData == nil) == (state.artworkData == nil) {
+           (last.artworkData == nil) == (state.artworkData == nil),
+           last.tintRed == state.tintRed, last.tintGreen == state.tintGreen,
+           last.tintBlue == state.tintBlue {
             return
         }
         pending = state
@@ -176,10 +240,13 @@ final class LyricsLiveActivityController {
             title: state.title, artist: state.artist, lyricLine: state.lyricLine,
             isPlaying: state.isPlaying, progress: state.progress,
             duration: state.duration, artworkData: state.artworkData,
-            compactText: compactText, nextLyric: state.nextLyric,
+            compactText: compactText, compactScrollOffset: 0,
+            compactScrollDistance: nil, nextLyric: state.nextLyric,
             playbackStartDate: state.isPlaying && state.duration > 0
                 ? Date().addingTimeInterval(-state.progress) : nil,
-            isLiked: state.isLiked)
+            isLiked: state.isLiked,
+            tintRed: state.tintRed, tintGreen: state.tintGreen,
+            tintBlue: state.tintBlue)
         let content = ActivityContent(state: contentState, staleDate: nil, relevanceScore: 100)
         if let activity, activity.attributes.songID == state.songID, isUsable(activity) {
             await activity.update(content)
