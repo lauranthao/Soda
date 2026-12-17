@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 let sodaColor = Color(red: 0.04, green: 0.61, blue: 0.78)
@@ -14,11 +15,7 @@ struct ContentView: View {
             SettingsView().tabItem { Label("设置", systemImage: "gearshape") }
         }
         .tint(sodaColor)
-        .safeAreaInset(edge: .bottom) {
-            if player.current != nil {
-                MiniPlayer { showPlayer = true }
-            }
-        }
+        .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .sheet(isPresented: $showPlayer) { PlayerView() }
         .alert("提示", isPresented: Binding(get: { player.error != nil }, set: { if !$0 { player.error = nil } })) {
             Button("好") { player.error = nil }
@@ -26,15 +23,81 @@ struct ContentView: View {
     }
 }
 
+
+// Cover loader with browser headers + cache: platform CDNs reject bare AsyncImage requests.
+final class CoverCache {
+    static let shared = CoverCache()
+    private let cache = NSCache<NSString, UIImage>()
+    func image(for raw: String?) async -> UIImage? {
+        guard let url = Self.normalized(raw) else { return nil }
+        let key = url.absoluteString as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        if let host = url.host {
+            if host.contains("126.net") { req.setValue("https://music.163.com/", forHTTPHeaderField: "Referer") }
+            else if host.contains("gtimg.cn") { req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer") }
+            else if host.contains("kugou") { req.setValue("https://www.kugou.com/", forHTTPHeaderField: "Referer") }
+        }
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
+              let img = UIImage(data: data) else { return nil }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+    static func normalized(_ raw: String?) -> URL? {
+        guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        if text.hasPrefix("//") { text = "https:" + text }
+        if text.hasPrefix("http://") { text = "https://" + text.dropFirst(7) }
+        if text.contains("126.net"), !text.contains("param=") {
+            text += (text.contains("?") ? "&" : "?") + "param=400y400"
+        }
+        return URL(string: text)
+    }
+}
+
+struct CoverImage: View {
+    let cover: String?
+    @State private var image: UIImage?
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                ZStack { sodaColor.opacity(0.15); Image(systemName: "music.note").foregroundStyle(sodaColor) }
+            }
+        }
+        .task(id: cover) { image = await CoverCache.shared.image(for: cover) }
+    }
+}
+
+struct MiniPlayerAccessory: ViewModifier {
+    @EnvironmentObject var player: Player
+    @Binding var showPlayer: Bool
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.tabViewBottomAccessory {
+                if player.current != nil {
+                    MiniPlayer { showPlayer = true }
+                }
+            }
+        } else {
+            content.safeAreaInset(edge: .bottom) {
+                if player.current != nil {
+                    MiniPlayer { showPlayer = true }
+                        .padding(.bottom, 52)
+                }
+            }
+        }
+    }
+}
+
 struct CoverView: View {
     let song: Song; var size: CGFloat = 48
     var body: some View {
-        AsyncImage(url: song.cover.flatMap(URL.init(string:))) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            ZStack { sodaColor.opacity(0.15); Image(systemName: "music.note").foregroundStyle(sodaColor) }
-        }
-        .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: 8))
+        CoverImage(cover: song.cover)
+            .frame(width: size, height: size).clipped()
+            .clipShape(RoundedRectangle(cornerRadius: size > 60 ? 12 : 6))
     }
 }
 
@@ -265,21 +328,34 @@ struct MiniPlayer: View {
     let open: () -> Void
     var body: some View {
         if let song = player.current {
-            HStack(spacing: 12) {
-                CoverView(song: song, size: 44)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(song.name).lineLimit(1).font(.subheadline.bold())
-                    Text(player.isLoading ? "加载中…" : song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 10) {
+                CoverView(song: song, size: 40)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(song.name).lineLimit(1).font(.subheadline.weight(.semibold))
+                    Text(player.isLoading ? "加载中…" : song.artist)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 Button { player.toggle() } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title2)
+                    if player.isLoading {
+                        ProgressView().frame(width: 30, height: 30)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.title3).frame(width: 30, height: 30)
+                    }
                 }
-                Button { player.next() } label: { Image(systemName: "forward.fill").font(.title3) }
+                Button { player.next() } label: {
+                    Image(systemName: "forward.fill").font(.body).frame(width: 30, height: 30)
+                }
             }
-            .padding(10)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-            .padding(.horizontal, 12).padding(.bottom, 4)
+            .foregroundStyle(.primary)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.16), radius: 14, y: 5)
+            .padding(.horizontal, 14)
+            .contentShape(Capsule())
             .onTapGesture { open() }
         }
     }
@@ -323,22 +399,16 @@ struct PlayerView: View {
     @ViewBuilder var background: some View {
         ZStack {
             Color.black
-            if let url = player.current?.cover.flatMap(URL.init(string:)) {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: { Color.black }
-                .blur(radius: 60).opacity(0.75)
-                .scaleEffect(1.4)
+            if player.current?.cover != nil {
+                CoverImage(cover: player.current?.cover)
+                    .blur(radius: 60).opacity(0.75)
+                    .scaleEffect(1.4)
             }
             Color.black.opacity(0.25)
         }.ignoresSafeArea()
     }
     func cover(_ song: Song) -> some View {
-        AsyncImage(url: song.cover.flatMap(URL.init(string:))) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            ZStack { sodaColor.opacity(0.35); Image(systemName: "music.note").font(.system(size: 64)) }
-        }
+        CoverImage(cover: song.cover)
         .aspectRatio(1, contentMode: .fit)
         .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 12))

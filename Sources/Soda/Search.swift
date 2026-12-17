@@ -45,17 +45,16 @@ enum SearchService {
     }
 
     static func netease(_ keyword: String) async throws -> [Song] {
-        let url = URL(string: "https://music.163.com/api/search/get/web?csrf_token=")!
-        let body = "s=\(keyword.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? keyword)&type=1&offset=0&total=true&limit=30"
-        let json = try await Net.json(url, method: "POST", body: Data(body.utf8),
-            headers: ["Content-Type": "application/x-www-form-urlencoded", "Referer": "https://music.163.com/"])
+        let url = Net.url("https://music.163.com/api/cloudsearch/pc",
+                          [("s", keyword), ("type", "1"), ("offset", "0"), ("limit", "30")])
+        let json = try await Net.json(url, headers: ["Referer": "https://music.163.com/"])
         let songs = Net.list(Net.dict(json["result"])["songs"])
         return songs.map { item in
-            let artists = Net.list(item["artists"]).map { Net.str($0["name"]) }.joined(separator: " / ")
-            let album = Net.dict(item["album"])
+            let artists = Net.list(item["artists"].map { $0 } ?? item["ar"]).map { Net.str($0["name"]) }.joined(separator: " / ")
+            let album = Net.dict(item["album"] ?? item["al"])
             return Song(name: Net.str(item["name"]), artist: artists, album: Net.str(album["name"]),
                         cover: Net.str(album["picUrl"]).isEmpty ? nil : Net.str(album["picUrl"]),
-                        durationMS: Net.int(item["duration"]), platform: .netease, handle: Net.str(item["id"]))
+                        durationMS: Net.int(item["duration"] ?? item["dt"]), platform: .netease, handle: Net.str(item["id"]))
         }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
     }
 
@@ -127,11 +126,11 @@ enum SearchService {
         let result = Net.dict(json["result"])
         let tracks = Net.list(result["tracks"])
         let songs = tracks.map { item in
-            let artists = Net.list(item["artists"]).map { Net.str($0["name"]) }.joined(separator: " / ")
-            let album = Net.dict(item["album"])
+            let artists = Net.list(item["artists"].map { $0 } ?? item["ar"]).map { Net.str($0["name"]) }.joined(separator: " / ")
+            let album = Net.dict(item["album"] ?? item["al"])
             return Song(name: Net.str(item["name"]), artist: artists, album: Net.str(album["name"]),
                         cover: Net.str(album["picUrl"]).isEmpty ? nil : Net.str(album["picUrl"]),
-                        durationMS: Net.int(item["duration"]), platform: .netease, handle: Net.str(item["id"]))
+                        durationMS: Net.int(item["duration"] ?? item["dt"]), platform: .netease, handle: Net.str(item["id"]))
         }.filter { !$0.handle.isEmpty }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
         return Playlist(name: Net.str(result["name"]).isEmpty ? "导入歌单" : Net.str(result["name"]), songs: songs)
@@ -148,7 +147,7 @@ enum SearchService {
         let list = Net.list(cd["songlist"])
         let songs = list.map { item in
             let artists = Net.list(item["singer"]).map { Net.str($0["name"]) }.joined(separator: " / ")
-            let album = Net.dict(item["album"])
+            let album = Net.dict(item["album"] ?? item["al"])
             let albumMid = Net.str(album["mid"])
             let file = Net.dict(item["file"])
             return Song(name: Net.str(item["title"]).isEmpty ? Net.str(item["name"]) : Net.str(item["title"]),
