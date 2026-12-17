@@ -1,5 +1,4 @@
 import ActivityKit
-import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -68,14 +67,6 @@ enum SodaCompactLayout {
     }
 }
 
-/// Island like button declaration. The system runs the same-named
-/// intent in the main app process; this perform is never called.
-struct ToggleLikeIntent: AudioPlaybackIntent {
-    static let title: LocalizedStringResource = "喜欢或取消喜欢"
-    static let description = IntentDescription("喜欢或取消喜欢 Soda 当前歌曲")
-    func perform() async throws -> some IntentResult { .result() }
-}
-
 @main
 struct SodaWidgetBundle: WidgetBundle {
     var body: some Widget {
@@ -94,39 +85,14 @@ struct SodaLyricsActivityWidget: Widget {
                 .activityBackgroundTint(.clear)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    islandCover(context: context)
-                        .frame(width: 44, height: 44)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.lyricLine)
-                        .font(.headline)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.center)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    VStack(spacing: 6) {
-                        IslandWaveform(color: tintColor(context: context),
-                                       isPlaying: context.state.isPlaying)
-                        likeButton(context: context)
-                    }
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(context.state.title)
-                            .font(.subheadline).fontWeight(.semibold).lineLimit(1)
-                        Text(context.state.artist)
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        if let nextLyric = context.state.nextLyric, !nextLyric.isEmpty {
-                            Text(nextLyric)
-                                .font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-                        }
-                        if context.state.duration > 0 {
-                            playbackProgress(context: context)
-                        }
-                    }
-                }
+                // No expanded card: the island is compact lyrics
+                // only. The system still asks for an expanded
+                // presentation on touch-and-hold, so every region
+                // stays empty and no card content renders.
+                DynamicIslandExpandedRegion(.leading) { EmptyView() }
+                DynamicIslandExpandedRegion(.center) { EmptyView() }
+                DynamicIslandExpandedRegion(.trailing) { EmptyView() }
+                DynamicIslandExpandedRegion(.bottom) { EmptyView() }
             } compactLeading: {
                 if context.state.compactText.isEmpty {
                     IslandWaveform(color: tintColor(context: context), isPlaying: context.state.isPlaying)
@@ -165,49 +131,6 @@ struct SodaLyricsActivityWidget: Widget {
                                        scrollOffset: context.state.compactScrollOffset)
     }
 
-    @ViewBuilder
-    private func likeButton(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> some View {
-        if #available(iOS 17.0, *) {
-            Button(intent: ToggleLikeIntent()) {
-                Image(systemName: context.state.isLiked ? "heart.fill" : "heart")
-                    .font(.body)
-                    .foregroundStyle(context.state.isLiked
-                        ? Color(red: 0.925, green: 0.286, blue: 0.286) : .secondary)
-            }
-            .buttonStyle(.plain)
-        } else {
-            Image(systemName: context.state.isLiked ? "heart.fill" : "heart")
-                .font(.body)
-                .foregroundStyle(context.state.isLiked
-                    ? Color(red: 0.925, green: 0.286, blue: 0.286) : .secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func playbackProgress(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> some View {
-        Group {
-            if context.state.isPlaying, let start = context.state.playbackStartDate {
-                ProgressView(timerInterval: start...start.addingTimeInterval(context.state.duration),
-                             countsDown: false) { EmptyView() } currentValueLabel: { EmptyView() }
-            } else {
-                ProgressView(value: context.state.progress, total: context.state.duration)
-            }
-        }
-        .tint(tintColor(context: context))
-    }
-
-    @ViewBuilder
-    private func islandCover(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> some View {
-        if let data = context.state.artworkData, let uiImage = UIImage(data: data) {
-            Image(uiImage: uiImage).resizable().scaledToFill()
-        } else {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(.secondary.opacity(0.2))
-                Image(systemName: "music.note").foregroundStyle(.secondary)
-            }
-        }
-    }
 }
 
 private struct IslandWaveform: View {

@@ -1,5 +1,4 @@
 import ActivityKit
-import AppIntents
 import Foundation
 import UIKit
 
@@ -119,23 +118,6 @@ enum SodaCoverTint {
         var pr: CGFloat = 0, pg: CGFloat = 0, pb: CGFloat = 0
         pressed.getRed(&pr, green: &pg, blue: &pb, alpha: &alpha)
         return (Double(pr), Double(pg), Double(pb))
-    }
-}
-
-/// Island like button. AudioPlaybackIntent runs in the main app
-/// process in the background; the extension carries a same-named
-/// stub declaration only.
-struct ToggleLikeIntent: AudioPlaybackIntent {
-    static let title: LocalizedStringResource = "喜欢或取消喜欢"
-    static let description = IntentDescription("喜欢或取消喜欢 Soda 当前歌曲")
-    func perform() async throws -> some IntentResult {
-        await MainActor.run {
-            if let song = Player.shared.current {
-                Library.shared.toggleLike(song)
-                Player.shared.syncLiveActivity(force: true)
-            }
-        }
-        return .result()
     }
 }
 
