@@ -102,12 +102,12 @@ enum AudioEQ {
                 tapStorage.pointee = clientInfo
             },
             finalize: { tap in
-                if let storage = MTAudioProcessingTapGetStorage(tap) {
+                let storage = MTAudioProcessingTapGetStorage(tap); if true {
                     Unmanaged<EQTapContext>.fromOpaque(storage).release()
                 }
             },
             prepare: { tap, _, format in
-                guard let storage = MTAudioProcessingTapGetStorage(tap) else { return }
+                let storage = MTAudioProcessingTapGetStorage(tap)
                 let ctx = Unmanaged<EQTapContext>.fromOpaque(storage).takeUnretainedValue()
                 ctx.sampleRate = format.pointee.mSampleRate > 0 ? format.pointee.mSampleRate : 44100
                 ctx.isFloat = (format.pointee.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsFloat)) != 0
@@ -117,8 +117,8 @@ enum AudioEQ {
             process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
                 let status = MTAudioProcessingTapGetSourceAudio(
                     tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
-                guard status == noErr,
-                      let storage = MTAudioProcessingTapGetStorage(tap) else { return }
+                guard status == noErr else { return }
+                let storage = MTAudioProcessingTapGetStorage(tap)
                 let ctx = Unmanaged<EQTapContext>.fromOpaque(storage).takeUnretainedValue()
                 guard ctx.isFloat else { return }
                 let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
