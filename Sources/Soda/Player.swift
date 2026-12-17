@@ -12,7 +12,9 @@ final class Player: ObservableObject {
     @Published var isLoading = false
     @Published var position: Double = 0
     @Published var duration: Double = 0
-    @Published var lyrics: [(TimeInterval, String)] = []
+    @Published var lyrics = SodaLyrics()
+    @Published var lyricsLoading = false
+    @Published var activeLyricIndex: Int?
     @Published var error: String?
     @Published var shuffle = false
     @Published var eqPreset: EQPreset = EQPreset(rawValue: UserDefaults.standard.string(forKey: "eqPreset") ?? "") ?? .off {
@@ -64,18 +66,32 @@ final class Player: ObservableObject {
     private let resolver = NativeSourceProvider()
     private var artworkCache: [String: MPMediaItemArtwork] = [:]
     private var publishedLyric: String?
+    private var positionStamp = Date()
+    private var lastPositionPublish: Double = -1
+
+    /// Playback time for the lyric wipe, interpolated between the
+    /// position publishes so the sung characters light smoothly.
+    func currentLyricTime() -> Double {
+        guard isPlaying else { return position }
+        let advanced = position + min(Date().timeIntervalSince(positionStamp), 0.6)
+        return duration > 0 ? min(advanced, duration) : advanced
+    }
+
+    private func refreshActiveLyric(at time: Double) {
+        let index = lyrics.activeIndex(at: time)
+        if index != activeLyricIndex { activeLyricIndex = index }
+    }
+
     /// Current lyric line for Dynamic Island / Control Center /
     /// lock screen: the system card has no lyric field, so the
     /// line rides in the album slot (title/artist untouched) and
     /// the full text goes in the lyrics property.
     private func currentLyricLine() -> String? {
-        guard !lyrics.isEmpty else { return nil }
-        var line: String?
-        for (time, text) in lyrics {
-            if time <= position + 0.1 { line = text } else { break }
-        }
-        let trimmed = line?.trimmingCharacters(in: .whitespaces)
-        return (trimmed?.isEmpty == false) ? trimmed : nil
+        guard let index = lyrics.activeIndex(at: currentLyricTime()),
+              lyrics.lines.indices.contains(index) else { return nil }
+        let trimmed = lyrics.lines[index].text
+            .trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
     }
     private func publishLyricIfChanged() {
         let line = currentLyricLine()
@@ -91,8 +107,9 @@ final class Player: ObservableObject {
 
     private var islandArtwork: (id: String, data: Data)?
     private func nextLyricLine() -> String? {
-        for (time, text) in lyrics where time > position + 0.1 {
-            let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let now = currentLyricTime()
+        for line in lyrics.lines where line.time > now + 0.1 {
+            let trimmed = line.text.trimmingCharacters(in: .whitespaces)
             return trimmed.isEmpty ? nil : trimmed
         }
         return nil
@@ -148,7 +165,9 @@ final class Player: ObservableObject {
 
     private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true) async {
         cancelMix()
-        current = song; isLoading = true; error = nil; position = resumeAt; duration = Double(song.durationMS) / 1000; if countPlay { lyrics = []; publishedLyric = nil }
+        current = song; isLoading = true; error = nil; position = resumeAt; positionStamp = Date(); lastPositionPublish = resumeAt
+        duration = Double(song.durationMS) / 1000
+        if countPlay { lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil; publishedLyric = nil }
         do {
             let url = try await resolver.resolve(song: song, token: quality.rawValue)
             guard current?.id == song.id else { return }
@@ -165,9 +184,16 @@ final class Player: ObservableObject {
             if countPlay { onPlay?(song) }
             watch(item)
             updateNowPlaying()
-            if countPlay { lyrics = await SearchService.lyrics(for: song); if current?.id == song.id { updateNowPlaying(); publishLyricIfChanged() } }
+            if countPlay {
+                let loaded = await SearchService.lyrics(for: song)
+                if current?.id == song.id {
+                    lyrics = loaded; lyricsLoading = false
+                    refreshActiveLyric(at: currentLyricTime())
+                    updateNowPlaying(); publishLyricIfChanged()
+                }
+            }
         } catch {
-            isLoading = false; isPlaying = false
+            isLoading = false; isPlaying = false; lyricsLoading = false
             self.error = "播放失败：\(error.localizedDescription)"
         }
     }
@@ -196,10 +222,19 @@ final class Player: ObservableObject {
     }
     private func watch(_ item: AVPlayerItem) {
         if let observer { av?.removeTimeObserver(observer) }
-        observer = av?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self, weak item] time in
+        observer = av?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self, weak item] time in
             Task { @MainActor in
                 guard let self, !self.isLoading, let item, self.av?.currentItem === item else { return }
-                self.position = time.seconds.isFinite ? time.seconds : 0
+                let now = time.seconds.isFinite ? time.seconds : 0
+                // The lyric cursor follows at observer rate; the
+                // published position (and the page it re-renders)
+                // stays on its half-second cadence.
+                self.refreshActiveLyric(at: now)
+                if abs(now - self.lastPositionPublish) >= 0.45 || now < self.lastPositionPublish {
+                    self.position = now
+                    self.positionStamp = Date()
+                    self.lastPositionPublish = now
+                }
                 if let d = self.av?.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
                 self.isPlaying = (self.av?.rate ?? 0) > 0
                 if (self.duration > 0 && abs(self.duration - self.publishedDuration) > 0.5)
@@ -277,13 +312,19 @@ final class Player: ObservableObject {
                 fadePlayer = nil
                 mixing = false
                 current = nextSong
-                position = 0
+                position = 0; positionStamp = Date(); lastPositionPublish = 0
+                lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil
                 duration = Double(nextSong.durationMS) / 1000
                 isPlaying = true
                 onPlay?(nextSong)
                 watch(item)
                 updateNowPlaying()
-                lyrics = await SearchService.lyrics(for: nextSong); publishedLyric = nil; updateNowPlaying(); publishLyricIfChanged()
+                let loaded = await SearchService.lyrics(for: nextSong)
+                if current?.id == nextSong.id {
+                    lyrics = loaded; lyricsLoading = false; publishedLyric = nil
+                    refreshActiveLyric(at: currentLyricTime())
+                    updateNowPlaying(); publishLyricIfChanged()
+                }
             } catch {
                 mixing = false
                 fadePlayer?.pause()
@@ -325,13 +366,20 @@ final class Player: ObservableObject {
     }
     func toggle() {
         guard let av else { if let current { Task { await start(current) } }; return }
-        if isPlaying { cancelMix(); av.pause(); isPlaying = false } else { recoverAudio(); av.play(); isPlaying = true }
+        if isPlaying {
+            cancelMix(); av.pause(); isPlaying = false
+            let now = av.currentTime().seconds
+            if now.isFinite { position = now }
+        } else { recoverAudio(); av.play(); isPlaying = true }
+        positionStamp = Date(); lastPositionPublish = position
+        refreshActiveLyric(at: position)
         updateNowPlaying()
     }
     func seek(_ seconds: Double) {
         cancelMix()
         av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
-        position = seconds
+        position = seconds; positionStamp = Date(); lastPositionPublish = seconds
+        refreshActiveLyric(at: seconds)
         publishProgress()
         publishLyricIfChanged()
         syncLiveActivity(force: true)
@@ -364,7 +412,7 @@ final class Player: ObservableObject {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
-        if !lyrics.isEmpty { info[MPMediaItemPropertyLyrics] = lyrics.map { $0.1 }.joined(separator: "\n") }
+        if !lyrics.isEmpty { info[MPMediaItemPropertyLyrics] = lyrics.lines.map(\.text).joined(separator: "\n") }
         publishedLyric = currentLyricLine()
         let total = duration > 0 ? duration : Double(current.durationMS) / 1000
         if total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }

@@ -382,47 +382,82 @@ enum SearchService {
         return String(text[r])
     }
 
-    static func lyrics(for song: Song) async -> [(TimeInterval, String)] {
-        var text = ""
+    /// Lyrics with word timing and translation when the service
+    /// carries them. The v1 endpoint returns the word-timed body;
+    /// the classic endpoint is the fallback so plain lyrics never
+    /// regress. Other platforms fall back to a strict same-song
+    /// match (title equal, artist overlapping, duration close)
+    /// rather than showing the wrong song's lyrics.
+    static func lyrics(for song: Song) async -> SodaLyrics {
         if song.platform == .netease {
-            let url = Net.url("https://music.163.com/api/song/lyric",
-                              [("id", song.handle), ("lv", "-1"), ("kv", "-1"), ("tv", "-1")])
-            if let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) {
-                text = Net.str(Net.dict(json["lrc"])["lyric"])
-            }
+            let loaded = await neteaseLyrics(id: song.handle)
+            if !loaded.isEmpty || loaded.isInstrumental { return loaded }
         } else if song.platform == .qq {
-            let url = Net.url("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
-                              [("songmid", song.handle), ("format", "json"), ("nobase64", "1"), ("g_tk", "5381")])
-            if let json = try? await Net.json(url, headers: ["Referer": "https://y.qq.com/"]) {
-                text = Net.str(json["lyric"])
-            }
+            let loaded = await qqLyrics(mid: song.handle)
+            if !loaded.isEmpty || loaded.isInstrumental { return loaded }
         }
-        if text.isEmpty {
-            // Same-song lyric fallback via NetEase search.
-            if let match = (try? await netease(song.name + " " + song.artist))?.first {
-                let url = Net.url("https://music.163.com/api/song/lyric",
-                                  [("id", match.handle), ("lv", "-1"), ("kv", "-1"), ("tv", "-1")])
-                if let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) {
-                    text = Net.str(Net.dict(json["lrc"])["lyric"])
-                }
-            }
+        let candidates = (try? await netease(song.name + " " + song.artist)) ?? []
+        let wantName = normalize(song.name)
+        let wantArtist = normalize(song.artist)
+        let match = candidates.first { candidate in
+            normalize(candidate.name) == wantName &&
+            (normalize(candidate.artist).contains(wantArtist) ||
+             wantArtist.contains(normalize(candidate.artist))) &&
+            (song.durationMS == 0 || candidate.durationMS == 0 ||
+             abs(song.durationMS - candidate.durationMS) <= 5000)
         }
-        return parseLRC(text)
+        guard let match else { return SodaLyrics() }
+        return await neteaseLyrics(id: match.handle)
     }
 
-    static func parseLRC(_ text: String) -> [(TimeInterval, String)] {
-        var out: [(TimeInterval, String)] = []
-        for line in text.split(separator: "\n") {
-            let s = String(line)
-            guard let close = s.firstIndex(of: "]"), s.hasPrefix("[") else { continue }
-            let stamp = String(s[s.index(after: s.startIndex)..<close])
-            let parts = stamp.split(separator: ":")
-            guard parts.count == 2, let m = Double(parts[0]), let sec = Double(parts[1]) else { continue }
-            let lyric = String(s[s.index(after: close)...]).trimmingCharacters(in: .whitespaces)
-            if !lyric.isEmpty { out.append((m * 60 + sec, lyric)) }
+    private static func neteaseLyrics(id: String) async -> SodaLyrics {
+        let v1 = Net.url("https://music.163.com/api/song/lyric/v1",
+                         [("id", id), ("cp", "false"), ("lv", "0"), ("kv", "0"),
+                          ("tv", "0"), ("rv", "0"), ("yv", "0"), ("ytv", "0"),
+                          ("yrv", "0")])
+        if let json = try? await Net.json(v1, headers: ["Referer": "https://music.163.com/"]) {
+            let loaded = SodaLyricsParser.parse(
+                lrc: Net.str(Net.dict(json["lrc"])["lyric"]),
+                yrc: Net.str(Net.dict(json["yrc"])["lyric"]),
+                translation: [Net.str(Net.dict(json["ytlrc"])["lyric"]),
+                              Net.str(Net.dict(json["tlyric"])["lyric"])]
+                    .first { !$0.isEmpty } ?? "")
+            if !loaded.isEmpty || loaded.isInstrumental { return loaded }
         }
-        return out.sorted { $0.0 < $1.0 }
+        let classic = Net.url("https://music.163.com/api/song/lyric",
+                              [("id", id), ("lv", "-1"), ("kv", "-1"),
+                               ("tv", "-1"), ("rv", "-1")])
+        guard let json = try? await Net.json(classic, headers: ["Referer": "https://music.163.com/"])
+        else { return SodaLyrics() }
+        return SodaLyricsParser.parse(
+            lrc: Net.str(Net.dict(json["lrc"])["lyric"]),
+            yrc: Net.str(Net.dict(json["yrc"])["lyric"]),
+            translation: Net.str(Net.dict(json["tlyric"])["lyric"]))
     }
+
+    private static func qqLyrics(mid: String) async -> SodaLyrics {
+        let url = Net.url("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
+                          [("songmid", mid), ("format", "json"), ("nobase64", "1"),
+                           ("g_tk", "5381")])
+        guard let json = try? await Net.json(
+            url, headers: ["Referer": "https://y.qq.com/portal/player.html"])
+        else { return SodaLyrics() }
+        return SodaLyricsParser.parse(
+            lrc: Net.str(json["lyric"]), yrc: "",
+            translation: readableTranslation(json["trans"]))
+    }
+
+    /// QQ translations sometimes arrive base64-wrapped; only a
+    /// body that actually carries timestamps counts.
+    private static func readableTranslation(_ value: Any?) -> String {
+        let text = Net.str(value)
+        guard !text.isEmpty else { return "" }
+        let decoded = Data(base64Encoded: text)
+            .flatMap { String(data: $0, encoding: .utf8) } ?? text
+        return decoded.range(of: #"\[\d{1,3}:\d{2}"#,
+                             options: .regularExpression) != nil ? decoded : ""
+    }
+
 }
 
 extension SearchService {

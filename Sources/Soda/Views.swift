@@ -1194,6 +1194,17 @@ struct PlayerView: View {
         controlsGeneration += 1
     }
 
+    /// Tapping blank lyric space toggles the floating controls.
+    private func toggleControlsFromLyrics() {
+        if controlsCollapsed {
+            registerControlsActivity()
+        } else {
+            withAnimation(smoothAnim(0.24)) {
+                controlsCollapsed = true
+            }
+        }
+    }
+
     // Backdrop: the cover itself blown up 1.24x, blurred hard
     // (radius 80) at full saturation, under a black gradient that is
     // light at the top (0.30), lightest mid-page (0.12) and deep at
@@ -1407,23 +1418,40 @@ struct PlayerView: View {
     private func panelContent(_ song: Song, metrics: AppleControlMetrics) -> some View {
         switch panel {
         case .lyrics:
-            if player.lyrics.isEmpty {
+            if player.lyrics.isInstrumental {
                 VStack(spacing: 12) {
-                    Image(systemName: "quote.bubble")
+                    Image(systemName: "music.quarternote.3")
                         .font(.system(size: 24, weight: .light))
                         .foregroundStyle(.white.opacity(0.8))
                         .frame(width: 56, height: 56)
                         .background(onDarkGlassFill, in: Circle())
                         .overlay(Circle().strokeBorder(glassRim, lineWidth: 0.5))
-                    Text("暂无歌词")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.45))
+                    Text("纯音乐，请欣赏")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white.opacity(0.55))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
+            } else if !player.lyrics.isEmpty {
                 LyricsView(bottomOverlayHeight: controlsCollapsed ? 0 : metrics.controlsHeight,
-                           onTapBlank: { registerControlsActivity() },
-                           onSeek: { registerControlsActivity() })
+                           onTapBlank: { toggleControlsFromLyrics() },
+                           onSeek: { registerControlsActivity() },
+                           onControlsVisibility: { visible in
+                               if visible {
+                                   registerControlsActivity()
+                               } else if !controlsCollapsed {
+                                   withAnimation(smoothAnim(0.24)) {
+                                       controlsCollapsed = true
+                                   }
+                               }
+                           })
+                    .id(song.id)
+            } else if player.lyricsLoading {
+                ProgressView().controlSize(.small).tint(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Text("暂无歌词")
+                    .foregroundStyle(.white.opacity(0.45))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .queue:
             queuePanel
@@ -2095,119 +2123,6 @@ private struct TransportButtonStyle: ButtonStyle {
             .animation(reduceMotion ? nil
                 : .easeOut(duration: configuration.isPressed ? 0.1 : 0.24),
                 value: configuration.isPressed)
-    }
-}
-
-struct LyricsView: View {
-    @EnvironmentObject var player: Player
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
-    var bottomOverlayHeight: CGFloat = 0
-    var onTapBlank: () -> Void = {}
-    var onSeek: () -> Void = {}
-    @State private var browsing = false
-    @State private var browseGeneration = 0
-
-    private var activeIndex: Int {
-        var idx = 0
-        for (i, line) in player.lyrics.enumerated() where line.0 <= player.position { idx = i }
-        return idx
-    }
-
-    // Lyrics column: 36pt bold lines, 25pt spacing, current
-    // line pinned at 36% of the viewport, distance-graded opacity
-    // and blur, viewport mask fading under the floating controls.
-    var body: some View {
-        GeometryReader { viewport in
-            ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 25) {
-                        Color.clear.frame(height: viewport.size.height * 0.36)
-                        ForEach(Array(player.lyrics.enumerated()), id: \.offset) { index, line in
-                            lyricRow(index: index, text: line.1, time: line.0)
-                                .id(index)
-                        }
-                        Color.clear.frame(height: viewport.size.height * 0.64)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background {
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture { onTapBlank() }
-                            .accessibilityHidden(true)
-                    }
-                }
-                .mask { lyricsViewportMask(height: viewport.size.height) }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 10)
-                        .onChanged { _ in browsing = true }
-                        .onEnded { _ in
-                            browseGeneration += 1
-                            let generation = browseGeneration
-                            Task { @MainActor in
-                                try? await Task.sleep(for: .seconds(2))
-                                if browseGeneration == generation { browsing = false }
-                            }
-                        }
-                )
-                .onAppear {
-                    proxy.scrollTo(activeIndex, anchor: UnitPoint(x: 0.5, y: 0.36))
-                }
-                .onChange(of: activeIndex) { new in
-                    guard !browsing else { return }
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
-                        proxy.scrollTo(new, anchor: UnitPoint(x: 0.5, y: 0.36))
-                    }
-                }
-                .onChange(of: player.current?.id) { _ in
-                    browsing = false
-                    proxy.scrollTo(activeIndex, anchor: UnitPoint(x: 0.5, y: 0.36))
-                }
-            }
-        }
-    }
-
-    private func lyricsViewportMask(height: CGFloat) -> some View {
-        let bottom = min(1, max(0.12, (height - bottomOverlayHeight) / max(height, 1)))
-        return LinearGradient(stops: [
-            .init(color: .clear, location: 0),
-            .init(color: .black, location: min(0.10, bottom * 0.2)),
-            .init(color: .black, location: max(0.10, bottom - 0.10)),
-            .init(color: .clear, location: bottom),
-            .init(color: .clear, location: 1),
-        ], startPoint: .top, endPoint: .bottom)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.34), value: bottom)
-    }
-
-    private func lyricRow(index: Int, text: String, time: Double) -> some View {
-        let distance = index - activeIndex
-        let isActive = distance == 0
-        let opacity: Double = isActive ? 1
-            : browsing ? 0.72
-            : distance < 0 ? 0.30
-            : max(0.30, 0.58 - Double(abs(distance)) * 0.055)
-        let blur: CGFloat = isActive || browsing
-            ? 0 : min(3.5, CGFloat(abs(distance)) * 0.65)
-        return Button {
-            onSeek()
-            browsing = false
-            player.seek(time)
-        } label: {
-            Text(text)
-                .font(.system(size: 36, weight: .bold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.leading)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(opacity)
-                .blur(radius: blur)
-                .scaleEffect(isActive || browsing ? 1 : 0.98, anchor: .leading)
-                .shadow(color: .white.opacity(isActive ? 0.14 : 0), radius: 12)
-                .animation(reduceMotion ? nil
-                    : .interpolatingSpring(mass: 1, stiffness: 100, damping: 18),
-                    value: isActive)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 
