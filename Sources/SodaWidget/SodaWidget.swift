@@ -90,7 +90,14 @@ struct SodaLyricsActivityWidget: Widget {
                 // presentation on touch-and-hold, so every region
                 // stays empty and no card content renders.
                 DynamicIslandExpandedRegion(.leading) { EmptyView() }
-                DynamicIslandExpandedRegion(.center) { EmptyView() }
+                DynamicIslandExpandedRegion(.center) {
+                    Text(centerText(context: context))
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
                 DynamicIslandExpandedRegion(.trailing) { EmptyView() }
                 DynamicIslandExpandedRegion(.bottom) { EmptyView() }
             } compactLeading: {
@@ -99,21 +106,32 @@ struct SodaLyricsActivityWidget: Widget {
                 // the song title takes the slots instead.
                 Text(compactParts(context: context).leading)
                     .font(.system(size: SodaCompactLayout.textPointSize, weight: .semibold))
+                    .foregroundStyle(.white)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(width: SodaCompactLayout.leadingTextWidth, alignment: .trailing)
             } compactTrailing: {
                 Text(compactParts(context: context).trailing)
                     .font(.system(size: SodaCompactLayout.textPointSize, weight: .semibold))
+                    .foregroundStyle(.white)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(width: SodaCompactLayout.trailingTextWidth, alignment: .leading)
             } minimal: {
                 EmptyView()
             }
         }
     }
 
+    private func centerText(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> String {
+        if !context.state.lyricLine.isEmpty { return context.state.lyricLine }
+        if !context.state.compactText.isEmpty { return context.state.compactText }
+        if !context.state.title.isEmpty { return context.state.title }
+        return context.state.artist.isEmpty ? "Soda" : context.state.artist
+    }
+
     private func compactParts(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> (leading: String, trailing: String) {
-        let text = context.state.compactText.isEmpty
-            ? context.state.title
-            : context.state.compactText
+        let text = centerText(context: context)
         return SodaCompactLayout.visibleParts(text: text,
                                               scrollOffset: context.state.compactScrollOffset)
     }
