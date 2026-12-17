@@ -2,82 +2,216 @@ import ActivityKit
 import Foundation
 import UIKit
 
-/// Live Activity attributes for lyrics. The widget extension
-/// compiles its own identical copy; ActivityKit matches the two
-/// by the attributes type.
+/// Live Activity attributes for lyrics. Shared by the app target
+/// and the widget extension target: this file's twin is a member
+/// of both — it must not import any app-only module. The two
+/// binaries each compile their own copy; ActivityKit matches them
+/// by the attributes type. iOS 16.1+ (the app deploys 16.0):
+/// every use is availability-gated.
 @available(iOS 16.1, *)
 struct SodaLyricsActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
+        /// Song title.
         var title: String
+        /// Artist names, joined.
         var artist: String
+        /// The lyric line playing now ("" when the song has no lyrics
+        /// or no line is active — the widget hides the line then).
         var lyricLine: String
         var isPlaying: Bool
         var progress: TimeInterval
         var duration: TimeInterval
+        /// Downscaled cover JPEG (200px, set by the app controller).
         var artworkData: Data?
+        /// The line for the compact island: the current lyric, falling
+        /// back to the song title when there is no lyric.
+        /// Defaults keep old payloads decoding.
         var compactText: String = ""
+        /// Character offset into compactText where the compact scroll
+        /// starts (0 = the line's start; this leg is static).
         var compactScrollOffset: Int = 0
+        /// Scroll distance (pt) to reveal the end of compactText; nil
+        /// while the text is static.
         var compactScrollDistance: Double? = nil
+        /// The next lyric line, shown under the title in the expanded
+        /// island; nil when there is none.
         var nextLyric: String? = nil
+        /// Wall-clock start of playback (now - progress) while playing,
+        /// so the widget progress bar advances on its own between
+        /// pushes; nil when paused. Old payloads decode nil.
         var playbackStartDate: Date? = nil
-        var isLiked: Bool = false
-        /// Cover tint as sRGB components, derived by the app; the
-        /// widget has no theme of its own. Nil until artwork lands.
+        /// The cover's pressed tint as sRGB components, derived by
+        /// the app from the artwork with the purple band already
+        /// pushed out. The widget extension has no theme, so the
+        /// colour travels as numbers. Nil until the artwork lands;
+        /// old payloads decode nil.
         var tintRed: Double? = nil
         var tintGreen: Double? = nil
         var tintBlue: Double? = nil
     }
+
+    /// The song this activity belongs to; a new song requests a new
+    /// activity instead of updating the old one.
     var songID: String
 }
 
-/// Compact-island text layout: the island has two narrow text
-/// slots (leading ~38pt, trailing ~62pt); a lyric line is split
-/// across them by measured width at semibold 12pt.
+/// Compact-island text layout.
+///
+/// The compact island has two narrow text slots — leading ~38pt and
+/// trailing ~62pt — and a lyric line is usually longer than both. This
+/// splits a line across the two slots by measured width (semibold 12pt,
+/// the island's lyric size): a line that fits is balanced
+/// across the slots; a longer line is cut at the scroll offset (0 for
+/// now — the text is static in this leg; scrolling follows the offset).
+/// Shared by the app target (the controller fills the split inputs)
+/// and the widget target (which renders the two parts).
 enum SodaCompactLayout {
+    /// The two compact slots' text widths, in points.
     static let leadingTextWidth = 38.0
     static let trailingTextWidth = 62.0
+    /// The island lyric's point size (this app has no size setting).
     static let textPointSize = 12.0
 
-    static func visibleParts(text: String, scrollOffset: Int = 0) -> (leading: String, trailing: String) {
-        let characters = Array(text)
-        guard !characters.isEmpty else { return ("", "") }
-        let widths = characters.map { width(of: String($0)) }
-        let total = widths.reduce(0, +)
-        if total <= leadingTextWidth + trailingTextWidth {
-            guard characters.count > 1 else { return ("", text) }
-            let target = total * leadingTextWidth / (leadingTextWidth + trailingTextWidth)
-            var acc = 0.0, best = 1, bestDist = Double.greatestFiniteMagnitude
-            for i in 1..<characters.count {
-                acc += widths[i - 1]
-                let d = abs(acc - target)
-                if d < bestDist { bestDist = d; best = i }
-            }
-            return (String(characters[..<best]), String(characters[best...]))
-        }
-        var index = min(max(scrollOffset, 0), characters.count)
-        func segment(_ maxWidth: Double) -> String {
-            var result = "", w = 0.0
-            while index < characters.count {
-                if !result.isEmpty, w + widths[index] > maxWidth { break }
-                result.append(characters[index]); w += widths[index]; index += 1
-            }
-            return result
-        }
-        return (segment(leadingTextWidth), segment(trailingTextWidth))
+    static func requiresScrolling(text: String, pointSize: Double) -> Bool {
+        width(of: text, pointSize: pointSize) > leadingTextWidth + trailingTextWidth
     }
 
-    private static func width(of text: String) -> Double {
+    static func scrollDistanceToRevealEnd(text: String, pointSize: Double) -> Double {
+        max(width(of: text, pointSize: pointSize) - leadingTextWidth - trailingTextWidth, 0)
+    }
+
+    static func characterOffset(text: String, pointSize: Double, travelDistance: Double) -> Int {
+        let characters = Array(text)
+        guard !characters.isEmpty else { return 0 }
+        let distance = max(travelDistance, 0)
+        var accumulatedWidth = 0.0
+        for (index, character) in characters.enumerated() {
+            accumulatedWidth += characterWidth(character, pointSize: pointSize)
+            if accumulatedWidth > distance { return index }
+        }
+        return characters.count
+    }
+
+    static func travelDistance(text: String, pointSize: Double, characterOffset: Int) -> Double {
+        let characters = Array(text)
+        let endIndex = min(max(characterOffset, characters.startIndex), characters.endIndex)
+        return characters[..<endIndex].reduce(0) { $0 + characterWidth($1, pointSize: pointSize) }
+    }
+
+    static func pageOffset(text: String, pointSize: Double, travelDistance: Double) -> Int {
+        let desiredOffset = characterOffset(text: text, pointSize: pointSize, travelDistance: travelDistance)
+        return pageOffsets(text: text, pointSize: pointSize)
+            .last(where: { $0 <= desiredOffset }) ?? 0
+    }
+
+    /// Splits `text` into the leading/trailing compact parts at
+    /// `scrollOffset`. Fits: balanced across the two slots. Longer:
+    /// the leading slot takes what fits from the offset, the trailing
+    /// slot takes what follows.
+    static func visibleParts(text: String, pointSize: Double, scrollOffset: Int) -> (leading: String, trailing: String) {
+        guard requiresScrolling(text: text, pointSize: pointSize) else {
+            return balancedParts(of: text, pointSize: pointSize)
+        }
+        let characters = Array(text)
+        guard !characters.isEmpty else { return ("", "") }
+        var index = min(max(scrollOffset, characters.startIndex), characters.endIndex)
+        let leading = segment(in: characters, index: &index, maximumWidth: leadingTextWidth, pointSize: pointSize)
+        let trailing = segment(in: characters, index: &index, maximumWidth: trailingTextWidth, pointSize: pointSize)
+        return (leading, trailing)
+    }
+
+    /// Measured width of `text` in the island lyric font.
+    static func width(of text: String, pointSize: Double) -> Double {
         Double((text as NSString).size(
-            withAttributes: [.font: UIFont.systemFont(ofSize: textPointSize, weight: .semibold)]
+            withAttributes: [.font: UIFont.systemFont(ofSize: pointSize, weight: .semibold)]
         ).width)
+    }
+
+    private static func balancedParts(of text: String, pointSize: Double) -> (leading: String, trailing: String) {
+        let characters = Array(text)
+        guard characters.count > 1 else { return ("", text) }
+        let widths = characters.map { characterWidth($0, pointSize: pointSize) }
+        let totalWidth = widths.reduce(0, +)
+        let totalAvailableWidth = leadingTextWidth + trailingTextWidth
+        let targetLeadingWidth = totalWidth * leadingTextWidth / totalAvailableWidth
+        var accumulatedWidth = 0.0
+        var bestIndex = 1
+        var bestDistance = Double.greatestFiniteMagnitude
+        for index in 1..<characters.count {
+            accumulatedWidth += widths[index - 1]
+            let distance = abs(accumulatedWidth - targetLeadingWidth)
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = index
+            }
+        }
+        return (String(characters[..<bestIndex]), String(characters[bestIndex...]))
+    }
+
+    private static func segment(in characters: [Character], index: inout Int, maximumWidth: Double, pointSize: Double) -> String {
+        var result = ""
+        var resultWidth = 0.0
+        var visitedCount = 0
+        while index < characters.endIndex, visitedCount < characters.count {
+            let character = characters[index]
+            let width = characterWidth(character, pointSize: pointSize)
+            if !result.isEmpty, resultWidth + width > maximumWidth { break }
+            result.append(character)
+            resultWidth += width
+            index += 1
+            visitedCount += 1
+        }
+        return result
+    }
+
+    private static func visibleEndIndex(in characters: [Character], startingAt startIndex: Int, pointSize: Double) -> Int {
+        var index = startIndex
+        index = endIndex(in: characters, startingAt: index, maximumWidth: leadingTextWidth, pointSize: pointSize)
+        return endIndex(in: characters, startingAt: index, maximumWidth: trailingTextWidth, pointSize: pointSize)
+    }
+
+    private static func pageOffsets(text: String, pointSize: Double) -> [Int] {
+        let characters = Array(text)
+        guard !characters.isEmpty else { return [0] }
+        var finalStartIndex = characters.startIndex
+        for startIndex in characters.indices {
+            if visibleEndIndex(in: characters, startingAt: startIndex, pointSize: pointSize) >= characters.endIndex {
+                finalStartIndex = startIndex
+                break
+            }
+        }
+        var result = [characters.startIndex]
+        var startIndex = characters.startIndex
+        while startIndex < finalStartIndex {
+            let visibleEnd = visibleEndIndex(in: characters, startingAt: startIndex, pointSize: pointSize)
+            let nextStart = min(max(visibleEnd, startIndex + 1), finalStartIndex)
+            result.append(nextStart)
+            startIndex = nextStart
+        }
+        return result
+    }
+
+    private static func endIndex(in characters: [Character], startingAt startIndex: Int, maximumWidth: Double, pointSize: Double) -> Int {
+        var index = startIndex
+        var usedWidth = 0.0
+        while index < characters.endIndex {
+            let nextWidth = characterWidth(characters[index], pointSize: pointSize)
+            if index > startIndex, usedWidth + nextWidth > maximumWidth { break }
+            usedWidth += nextWidth
+            index += 1
+        }
+        return index
+    }
+
+    private static func characterWidth(_ character: Character, pointSize: Double) -> Double {
+        width(of: String(character), pointSize: pointSize)
     }
 }
 
-/// Cover tint for the island waveform / progress, pressed for
-/// the island's black ground the way HAo Music derives it: the
-/// cover's average colour, lifted when too dark to read, with
-/// the purple band pushed out. A neutral cover yields nil and
-/// the widget falls back to the accent red.
+/// Cover tint for the island, pressed for the island's black
+/// ground: the cover's average colour, lifted when too dark to
+/// read, with the purple band pushed out. A neutral cover yields
+/// nil and the widget falls back to the accent red.
 enum SodaCoverTint {
     static func make(from image: UIImage) -> (red: Double, green: Double, blue: Double)? {
         let side = 24
@@ -97,8 +231,6 @@ enum SodaCoverTint {
                 let pr = Double(bytes[offset]) / 255
                 let pg = Double(bytes[offset + 1]) / 255
                 let pb = Double(bytes[offset + 2]) / 255
-                // Weight saturated pixels up: a cover's colour
-                // lives in them, not in its grey ground.
                 let weight = 0.25 + (max(pr, pg, pb) - min(pr, pg, pb))
                 r += pr * weight; g += pg * weight; b += pb * weight
                 count += weight
@@ -121,55 +253,32 @@ enum SodaCoverTint {
     }
 }
 
-/// Owns the lyrics Live Activity (iOS 16.2+): one at a time,
-/// updated only when song, line, play state, liked state or
-/// duration changes; progress advances from the start date.
+/// Owns the lyrics Live Activity (iOS 16.2+).
+///
+/// One activity at a time, stale ones ended, artwork fetched async and
+/// re-pushed, with a simpler state: the activity
+/// carries the song, the current lyric line, play state and progress.
+/// It updates only when the song, the line or the play state changes —
+/// progress ticks do not re-push (the island shows the line, not a
+/// clock), which also keeps the system update budget intact.
+///
+/// The setting gates it (the player's island-lyrics toggle,
+/// default on): turning it off ends any running activity. The whole
+/// class is iOS 16.2+ — `end(_:dismissalPolicy:)`,
+/// `ActivityContent(state:staleDate:relevanceScore:)`, `update(_:)`
+/// and `request(attributes:content:pushType:)` all arrived in 16.2;
+/// callers gate with `if #available(iOS 16.2, *)`.
 @available(iOS 16.2, *)
 @MainActor
 final class LyricsLiveActivityController {
     static let shared = LyricsLiveActivityController()
+
     private init() {
-        // Activities left over from an older build keep that
-        // build's lock-screen presentation alive; end them all
-        // and let the next sync request a fresh one.
-        for stale in Activity<SodaLyricsActivityAttributes>.activities {
-            Task { await stale.end(nil, dismissalPolicy: .immediate) }
-        }
-        // No lock-screen card, ever: the activity exists for the
-        // Dynamic Island only. An empty lock-screen view still
-        // leaves a small blank card shell on the Lock Screen, so
-        // the activity itself ends when the device locks and is
-        // requested again on unlock. Lock-screen lyrics ride in
-        // the system Now Playing card's title instead.
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
-            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleLock() }
-        }
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
-            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleUnlock() }
-        }
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didBecomeActiveNotification,
-            object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.handleUnlock() }
-        }
-        // SpringBoard posts this on the Darwin center the moment
-        // the device locks, including while the app only plays
-        // audio in the background.
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            Unmanaged.passUnretained(self).toOpaque(),
-            { _, observer, _, _, _ in
-                guard let observer else { return }
-                let controller = Unmanaged<LyricsLiveActivityController>
-                    .fromOpaque(observer).takeUnretainedValue()
-                Task { @MainActor in controller.handleLock() }
-            },
-            "com.apple.springboard.lockcomplete" as CFString,
-            nil, .deliverImmediately)
+        // Recover a running activity after a
+        // relaunch so the handle is not stranded and a second activity
+        // is not started alongside it. A recovered activity for another
+        // song is ended by push()'s song check.
+        activity = Activity<SodaLyricsActivityAttributes>.activities.first
     }
 
     private struct State: Equatable {
@@ -179,152 +288,153 @@ final class LyricsLiveActivityController {
         var lyricLine: String
         var nextLyric: String?
         var isPlaying: Bool
-        var isLiked: Bool
         var progress: TimeInterval
         var duration: TimeInterval
-        var artworkData: Data?
-        var tintRed: Double?
-        var tintGreen: Double?
-        var tintBlue: Double?
     }
 
+    private var activity: Activity<SodaLyricsActivityAttributes>?
+    /// Latest state handed to sync(), whether pushed or not.
+    private var currentState: State?
+    /// The (song, line, play-state) key of the last push; progress
+    /// alone never re-pushes.
+    private var lastPushedKey: (songID: String, lyricLine: String, nextLyric: String?, isPlaying: Bool, duration: TimeInterval)?
+    private var artworkData: Data?
+    /// The cover tint for the island, derived with the artwork and
+    /// cleared with it.
+    private var tintRGB: (red: Double, green: Double, blue: Double)?
+    private var artworkTask: Task<Void, Never>?
+    /// Syncs serialize through a drain queue — one push at
+    /// a time, always the latest state. Fire-and-forget Tasks could
+    /// interleave two Activity.request calls and start duplicate
+    /// activities; the drain loop awaits each push before the next.
+    private var pendingState: State?
+    private var drainTask: Task<Void, Never>?
+    private var drainToken = 0
+    /// Bumped by end(): a push that started before the end must not
+    /// publish (or keep) an activity after it.
+    private var generation = 0
+
+    /// Push the current playback state. Cheap to call often: no-ops
+    /// when Live Activities are disabled, or when nothing changed
+    /// since the last push. A nil track ends the activity. `force`
+    /// bypasses the dedup: a seek jumps the progress without changing
+    /// the song, line or play state, and without a forced push the
+    /// island keeps the pre-seek progress.
+    func sync(song: Song?, lyricLine: String, isPlaying: Bool,
+              progress: TimeInterval, duration: TimeInterval,
+              nextLyric: String? = nil, force: Bool = false) {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            end()
+            return
+        }
+        guard let song else { end(); return }
+        let state = State(songID: song.id, title: song.name, artist: song.artist,
+                          lyricLine: lyricLine, nextLyric: nextLyric, isPlaying: isPlaying,
+                          progress: progress, duration: duration)
+        currentState = state
+        // A system-killed activity must be re-requested, not silently
+        // updated: if the stored activity is no longer usable, drop it
+        // and the dedup key so this sync pushes a fresh request instead
+        // of returning early on an unchanged key.
+        if let activity, !isUsable(activity) {
+            self.activity = nil
+            lastPushedKey = nil
+        }
+        // Tuples do not conform to Equatable, and an unlabeled
+        // tuple cannot be compared with the labeled optional key —
+        // compare field by field instead.
+        let key: (songID: String, lyricLine: String, nextLyric: String?, isPlaying: Bool, duration: TimeInterval) =
+            (state.songID, state.lyricLine, state.nextLyric, state.isPlaying, state.duration)
+        if !force {
+            guard key.songID != lastPushedKey?.songID
+                || key.lyricLine != lastPushedKey?.lyricLine
+                || key.nextLyric != lastPushedKey?.nextLyric
+                || key.isPlaying != lastPushedKey?.isPlaying
+                || key.duration != lastPushedKey?.duration else { return }
+        }
+        if state.songID != lastPushedKey?.songID {
+            artworkData = nil
+            tintRGB = nil
+            fetchArtwork(for: song)
+        }
+        pendingState = state
+        kickDrain()
+    }
+
+    /// Whether a usable activity is currently running. The playback
+    /// clock's self-check uses it: a system-killed activity is
+    /// re-requested instead of waiting for the next lyric line.
     var hasUsableActivity: Bool {
         guard let activity else { return false }
         return isUsable(activity)
     }
-    private var activity: Activity<SodaLyricsActivityAttributes>?
-    private var lastKey: State?
-    private var pending: State?
-    private var drainTask: Task<Void, Never>?
-    private var generation = 0
-    /// Last state the player asked for, kept across a lock so
-    /// the island can come back on unlock without waiting for
-    /// the next lyric line. Cleared only by a real end (toggle
-    /// off / no song), never by locking.
-    private var desired: State?
-    private var desiredAt: Date?
 
-    func sync(song: Song?, lyricLine: String, nextLyric: String?,
-              isPlaying: Bool, isLiked: Bool,
-              progress: TimeInterval, duration: TimeInterval,
-              artworkData: Data?,
-              tint: (red: Double, green: Double, blue: Double)? = nil,
-              force: Bool = false) {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled, let song else {
-            end(); return
-        }
-        let state = State(songID: song.id, title: song.name, artist: song.artist,
-                          lyricLine: lyricLine, nextLyric: nextLyric,
-                          isPlaying: isPlaying, isLiked: isLiked,
-                          progress: progress, duration: duration,
-                          artworkData: artworkData,
-                          tintRed: tint?.red, tintGreen: tint?.green,
-                          tintBlue: tint?.blue)
-        desired = state
-        desiredAt = Date()
-        // Locked: no activity, so no small card on the Lock
-        // Screen. The desired state above restarts the island
-        // on unlock; lyric-line syncs while locked only refresh
-        // it, they never recreate the activity.
-        guard UIApplication.shared.isProtectedDataAvailable else {
-            endActivityOnly()
-            return
-        }
-        if let activity, !isUsable(activity) {
-            self.activity = nil; lastKey = nil
-        }
-        if !force, let last = lastKey,
-           last.songID == state.songID, last.lyricLine == state.lyricLine,
-           last.nextLyric == state.nextLyric, last.isPlaying == state.isPlaying,
-           last.isLiked == state.isLiked, last.duration == state.duration,
-           (last.artworkData == nil) == (state.artworkData == nil),
-           last.tintRed == state.tintRed, last.tintGreen == state.tintGreen,
-           last.tintBlue == state.tintBlue {
-            return
-        }
-        pending = state
-        scheduleDrain()
-    }
-
-    private func scheduleDrain() {
-        guard drainTask == nil else { return }
-        drainTask = Task { [weak self] in
-            guard let self else { return }
-            while let next = self.pending {
-                self.pending = nil
-                await self.push(next)
-            }
-            self.drainTask = nil
-        }
-    }
-
-    /// Real end: toggle off or no song. The desired state goes
-    /// too, so an unlock cannot resurrect the island.
+    /// Ends any running activity immediately.
     func end() {
-        desired = nil
-        desiredAt = nil
-        endActivityOnly()
-    }
-
-    /// Ends the activity itself (and with it any lock-screen
-    /// card shell) while keeping the desired state for unlock.
-    private func endActivityOnly() {
+        artworkTask?.cancel()
+        artworkTask = nil
         generation += 1
-        pending = nil
-        drainTask?.cancel(); drainTask = nil
-        lastKey = nil
+        drainToken += 1
+        pendingState = nil
+        drainTask?.cancel()
+        drainTask = nil
+        currentState = nil
+        lastPushedKey = nil
+        artworkData = nil
+        tintRGB = nil
         guard let activity else { return }
         self.activity = nil
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
     }
 
-    private func handleLock() {
-        endActivityOnly()
-    }
-
-    private func handleUnlock() {
-        guard UIApplication.shared.isProtectedDataAvailable,
-              var state = desired, !hasUsableActivity else { return }
-        // The stored progress aged while locked; advance it so
-        // the island progress bar resumes at the real position.
-        // The next lyric-line sync refreshes the line itself.
-        if state.isPlaying, let desiredAt {
-            state.progress += Date().timeIntervalSince(desiredAt)
-            if state.duration > 0 {
-                state.progress = min(state.progress, state.duration)
+    /// Starts the drain loop when none is running; it pushes the
+    /// latest pending state, then the next, until the queue is empty.
+    private func kickDrain() {
+        guard drainTask == nil else { return }
+        drainToken += 1
+        let token = drainToken
+        drainTask = Task { [weak self] in
+            guard let self else { return }
+            while let state = self.pendingState {
+                self.pendingState = nil
+                await self.push(state)
             }
+            if self.drainToken == token { self.drainTask = nil }
         }
-        desired = state
-        desiredAt = Date()
-        lastKey = nil
-        pending = state
-        scheduleDrain()
     }
 
+    /// An activity is usable only while the system still
+    /// counts it live (active or pending). A stale/ended one is ended
+    /// and replaced instead of updated — updating it silently drops.
     private func isUsable(_ activity: Activity<SodaLyricsActivityAttributes>) -> Bool {
         if activity.activityState == .active { return true }
-        if #available(iOS 26.0, *) { return activity.activityState == .pending }
+        // `.pending` (requested, not yet active) exists only from iOS 26;
+        // the project targets iOS 16, so it must be availability-guarded.
+        // On iOS 26 a pending activity still counts as usable; below it,
+        // only .active does.
+        if #available(iOS 26.0, *) {
+            return activity.activityState == .pending
+        }
         return false
     }
 
     private func push(_ state: State) async {
-        // Locked between sync and push: never request or update
-        // an activity onto the Lock Screen.
-        guard UIApplication.shared.isProtectedDataAvailable else { return }
         let generation = generation
-        lastKey = state
+        lastPushedKey = (state.songID, state.lyricLine, state.nextLyric, state.isPlaying, state.duration)
+        // Compact island text: the current lyric, falling
+        // back to the song title when there is no lyric. The widget splits it across
+        // its two slots; the offset stays 0 (static text this leg).
         let compactText = state.lyricLine.isEmpty ? state.title : state.lyricLine
         let contentState = SodaLyricsActivityAttributes.ContentState(
             title: state.title, artist: state.artist, lyricLine: state.lyricLine,
-            isPlaying: state.isPlaying, progress: state.progress,
-            duration: state.duration, artworkData: state.artworkData,
-            compactText: compactText, compactScrollOffset: 0,
-            compactScrollDistance: nil, nextLyric: state.nextLyric,
+            isPlaying: state.isPlaying, progress: state.progress, duration: state.duration,
+            artworkData: artworkData, compactText: compactText,
+            compactScrollOffset: 0, compactScrollDistance: nil,
+            nextLyric: state.nextLyric,
             playbackStartDate: state.isPlaying && state.duration > 0
                 ? Date().addingTimeInterval(-state.progress) : nil,
-            isLiked: state.isLiked,
-            tintRed: state.tintRed, tintGreen: state.tintGreen,
-            tintBlue: state.tintBlue)
+            tintRed: tintRGB?.red, tintGreen: tintRGB?.green,
+            tintBlue: tintRGB?.blue)
         let content = ActivityContent(state: contentState, staleDate: nil, relevanceScore: 100)
         if let activity, activity.attributes.songID == state.songID, isUsable(activity) {
             await activity.update(content)
@@ -338,21 +448,49 @@ final class LyricsLiveActivityController {
             let requested = try Activity.request(
                 attributes: SodaLyricsActivityAttributes(songID: state.songID),
                 content: content, pushType: nil)
+            // An end() that landed while the request was in flight wins:
+            // drop the fresh activity instead of keeping a zombie.
             guard generation == self.generation, !Task.isCancelled else {
                 await requested.end(nil, dismissalPolicy: .immediate)
                 return
             }
-            activity = requested
+            self.activity = requested
         } catch {
-            activity = nil
-            lastKey = nil
-            // Payload too large / transient refusal: retry once
-            // without artwork so the lyric still reaches the island.
-            if state.artworkData != nil {
-                var bare = state
-                bare.artworkData = nil
-                await push(bare)
+            // A failed request clears the key so the next sync
+            // retries instead of assuming the push landed.
+            self.activity = nil
+            self.lastPushedKey = nil
+        }
+    }
+
+    /// Downloads the cover and re-pushes with it (the island shows
+    /// text until the artwork lands — never a blocked first push).
+    private func fetchArtwork(for song: Song) {
+        artworkTask?.cancel()
+        let songID = song.id
+        artworkTask = Task {
+            guard let image = await CoverCache.shared.image(for: song.cover),
+                  !Task.isCancelled,
+                  let downsized = Self.downsizeArtwork(image) else { return }
+            guard self.currentState?.songID == songID else { return }
+            self.artworkData = downsized
+            self.tintRGB = SodaCoverTint.make(from: image)
+            // Same song, same line: force a re-push with the artwork.
+            if let state = self.currentState {
+                self.pendingState = state
+                self.kickDrain()
             }
         }
+    }
+
+    /// Cover JPEG downscaled to 200px — a Live Activity update carries
+    /// its payload with it, so the artwork must stay small.
+    private static func downsizeArtwork(_ image: UIImage) -> Data? {
+        let target = CGSize(width: 200, height: 200)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
+        return resized.jpegData(compressionQuality: 0.7)
     }
 }

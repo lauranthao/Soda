@@ -268,7 +268,6 @@ final class Player: ObservableObject {
         syncLiveActivity()
     }
 
-    private var islandArtwork: (id: String, data: Data, tint: (red: Double, green: Double, blue: Double)?)?
     /// The line after the active one, for the expanded island;
     /// nil before the first line and at the end, as in HAo Music.
     private func nextLyricLine() -> String? {
@@ -287,31 +286,12 @@ final class Player: ObservableObject {
             LyricsLiveActivityController.shared.end()
             return
         }
-        var artwork: Data?
-        var tint: (red: Double, green: Double, blue: Double)?
-        if let current {
-            if islandArtwork?.id == current.id {
-                artwork = islandArtwork?.data
-                tint = islandArtwork?.tint
-            } else if let img = CoverCache.shared.peek(current.cover, large: true) ?? CoverCache.shared.peek(current.cover) {
-                // 320px cover JPEG; the
-                // payload rides with every activity update.
-                let target = CGSize(width: 320, height: 320)
-                let resized = UIGraphicsImageRenderer(size: target).image { _ in
-                    img.draw(in: CGRect(origin: .zero, size: target))
-                }
-                artwork = resized.jpegData(compressionQuality: 0.85)
-                tint = SodaCoverTint.make(from: img)
-                if let artwork { islandArtwork = (current.id, artwork, tint) }
-            }
-        }
         LyricsLiveActivityController.shared.sync(
             song: current, lyricLine: currentLyricLine() ?? "",
-            nextLyric: nextLyricLine(), isPlaying: isPlaying,
-            isLiked: current.map { Library.shared.isLiked($0) } ?? false,
+            isPlaying: isPlaying,
             progress: position,
             duration: duration > 0 ? duration : Double(current?.durationMS ?? 0) / 1000,
-            artworkData: artwork, tint: tint, force: force)
+            nextLyric: nextLyricLine(), force: force)
     }
 
     init() {
