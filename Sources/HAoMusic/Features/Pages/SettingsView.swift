@@ -188,7 +188,7 @@ struct SettingsView: View {
     }
 
     private var filteredGroups: [SettingsCatalogGroup] {
-        SettingsCatalog.filteredGroups(matching: searchText)
+        SettingsCatalog.filteredGroups(matching: searchText).map { group in SettingsCatalogGroup(title: group.title, items: group.items.filter { [.playback, .lyrics, .audioSources, .storageSettings, .about].contains($0.route) }) }.filter { !$0.items.isEmpty }
     }
 
     private var settingsForm: some View {

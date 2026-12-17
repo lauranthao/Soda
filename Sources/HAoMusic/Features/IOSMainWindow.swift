@@ -127,7 +127,7 @@ public struct IOSMainWindow: View {
                 set: { playerPresented = $0; player.showNowPlaying = $0 })
     }
 
-    @State private var selectedTab: IOSTab = .home
+    @State private var selectedTab: IOSTab = .search
 
     /// Toasts sit below the page-title zone: the old 12pt top offset put
     /// the pill over the large title ("下午好" / the player song title).
@@ -424,10 +424,10 @@ public struct IOSMainWindow: View {
             // back rather than selecting a hidden tab the bar
             // cannot show.
             _ = customization.setTabVisible(key: IOSTab.home.key, visible: true)
-            selectedTab = .home
+            selectedTab = .search
             mountedTabs.insert(.home)
         } else if !tabs.contains(selectedTab) {
-            selectedTab = tabs.first ?? .home
+            selectedTab = tabs.first ?? .search
         }
     }
 

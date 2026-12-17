@@ -266,7 +266,7 @@ struct IOSLibraryView: View {
 
                     // Smart playlists (Phase 5): device-local rule sets,
                     // shown whether or not the user is logged in.
-                    if customization.isLibrarySectionVisible(.smartPlaylists) {
+                    if false {
                         VStack(alignment: .leading, spacing: Theme.Layout.sectionHeaderSpacing) {
                             HStack {
                                 SectionHeader(title: "智能歌单", action: { openDestination(.smartPlaylists) }, largeTitle: true)
@@ -296,7 +296,7 @@ struct IOSLibraryView: View {
                         }
                     }
 
-                    if customization.isLibrarySectionVisible(.likedAlbums) {
+                    if false {
                         VStack(alignment: .leading, spacing: Theme.Layout.sectionHeaderSpacing) {
                             SectionHeader(title: "收藏的专辑", action: { openDestination(.collections(.albums)) }, largeTitle: true)
                                 .padding(.horizontal, Theme.Layout.contentInset)
@@ -314,7 +314,7 @@ struct IOSLibraryView: View {
                         }
                     }
 
-                    if customization.isLibrarySectionVisible(.likedArtists) {
+                    if false {
                         VStack(alignment: .leading, spacing: Theme.Layout.sectionHeaderSpacing) {
                             SectionHeader(title: "收藏的歌手", action: { openDestination(.collections(.artists)) }, largeTitle: true)
                                 .padding(.horizontal, Theme.Layout.contentInset)

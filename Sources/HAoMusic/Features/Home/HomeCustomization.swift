@@ -82,7 +82,7 @@ final class HomeCustomizationStore: ObservableObject {
     // MARK: - Tabs (item 21)
 
     /// The shipped tab order, as raw keys.
-    static let defaultTabKeys = ["home", "explore", "fm", "search", "library"]
+    static let defaultTabKeys = ["search", "library"]
 
     private static func sanitizedTabOrder(_ stored: [String]) -> [String] {
         guard Set(stored) == Set(defaultTabKeys), stored.count == defaultTabKeys.count else {
@@ -153,7 +153,7 @@ final class HomeCustomizationStore: ObservableObject {
     /// stale launch selection). Always exists: at least one tab stays
     /// visible by the `canHideTab` guard.
     var firstVisibleTab: IOSTab {
-        visibleTabsOrdered.first ?? .home
+        visibleTabsOrdered.first ?? .search
     }
     #endif
 }
@@ -238,7 +238,7 @@ extension IOSTab {
         case .explore: return "精选"
         case .fm: return "漫游"
         case .search: return "搜索"
-        case .library: return "我的"
+        case .library: return "歌单"
         }
     }
 
@@ -254,7 +254,7 @@ extension IOSTab {
         case .explore: return String(localized: "精选")
         case .fm: return String(localized: "漫游")
         case .search: return String(localized: "搜索")
-        case .library: return String(localized: "我的")
+        case .library: return String(localized: "歌单")
         }
     }
 
