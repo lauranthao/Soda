@@ -150,6 +150,7 @@ struct SearchView: View {
     @State private var results: [Song] = []
     @State private var searching = false
     @State private var searched = false
+    @State private var generation = 0
     var body: some View {
         NavigationStack {
             Group {
@@ -164,13 +165,33 @@ struct SearchView: View {
             .navigationTitle("Soda")
             .searchable(text: $keyword, prompt: "歌名或歌手")
             .onSubmit(of: .search) { runSearch() }
+            .onChange(of: keyword) { _ in
+                // Live search with a short debounce; stale runs are dropped.
+                generation += 1
+                let gen = generation
+                Task {
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    if gen == generation { runSearch() }
+                }
+            }
         }
     }
     func runSearch() {
         let key = keyword.trimmingCharacters(in: .whitespaces)
-        guard !key.isEmpty else { return }
-        searching = true; searched = true
-        Task { results = await SearchService.searchAll(key); searching = false }
+        guard !key.isEmpty else { results = []; searched = false; return }
+        generation += 1
+        let gen = generation
+        searched = true
+        if let hit = SearchService.cached(key) { results = hit; searching = false; return }
+        searching = results.isEmpty
+        Task {
+            let found = await SearchService.searchAll(key) { partial in
+                Task { @MainActor in
+                    if gen == generation { results = partial; searching = false }
+                }
+            }
+            if gen == generation { results = found; searching = false }
+        }
     }
 }
 
@@ -506,6 +527,20 @@ struct PlayerView: View {
                     .foregroundStyle(player.repeatOne ? .white : .white.opacity(0.65))
                     .padding(8).background(player.repeatOne ? .white.opacity(0.22) : .clear, in: Circle())
             }.frame(maxWidth: .infinity)
+            Menu {
+                ForEach(EQPreset.allCases) { preset in
+                    Button { player.eqPreset = preset } label: {
+                        if player.eqPreset == preset {
+                            Label(preset.name, systemImage: "checkmark")
+                        } else { Text(preset.name) }
+                    }
+                }
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .foregroundStyle(player.eqPreset == .off ? .white.opacity(0.65) : .white)
+                    .padding(8)
+                    .background(player.eqPreset == .off ? .clear : .white.opacity(0.22), in: Circle())
+            }.frame(maxWidth: .infinity)
             Button { showQueue = true } label: {
                 Image(systemName: "list.bullet").foregroundStyle(.white.opacity(0.65)).padding(8)
             }.frame(maxWidth: .infinity)
@@ -575,6 +610,11 @@ struct SettingsView: View {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
                     .onChange(of: quality) { new in player.quality = new }
+                }
+                Section("音效") {
+                    Picker("均衡器", selection: $player.eqPreset) {
+                        ForEach(EQPreset.allCases) { preset in Text(preset.name).tag(preset) }
+                    }
                 }
                 Section("音源") {
                     Button(checking ? "检测中…" : "更新音源") {

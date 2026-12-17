@@ -6,13 +6,25 @@ enum SodaError: LocalizedError {
 }
 
 enum Net {
+    // Dedicated session: connection reuse across the three search hosts,
+    // no waiting for connectivity, small response cache for repeat searches.
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 6
+        config.timeoutIntervalForResource = 10
+        config.httpMaximumConnectionsPerHost = 6
+        config.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 32 << 20)
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        return URLSession(configuration: config)
+    }()
     static func json(_ url: URL, method: String = "GET", body: Data? = nil,
-                     headers: [String: String] = [:]) async throws -> [String: Any] {
-        var req = URLRequest(url: url, timeoutInterval: 12)
+                     headers: [String: String] = [:], timeout: TimeInterval = 8) async throws -> [String: Any] {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method; req.httpBody = body
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        let (data, _) = try await URLSession.shared.data(for: req)
+        let (data, _) = try await session.data(for: req)
         guard let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { throw SodaError.message("数据无法识别") }
         return dict
@@ -33,21 +45,55 @@ enum Net {
 }
 
 enum SearchService {
-    static func searchAll(_ keyword: String) async -> [Song] {
-        async let a = try? netease(keyword)
-        async let b = try? qq(keyword)
-        async let c = try? kugou(keyword)
-        let all = (await a ?? []) + (await b ?? []) + (await c ?? [])
+    private static var cache: [String: (Date, [Song])] = [:]
+    private static let cacheLock = NSLock()
+
+    static func cached(_ keyword: String) -> [Song]? {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        guard let hit = cache[keyword.lowercased()],
+              Date().timeIntervalSince(hit.0) < 300 else { return nil }
+        return hit.1
+    }
+
+    /// Streams each platform's results as soon as it answers, so the first
+    /// screen shows in well under a second instead of waiting for the slowest.
+    static func searchAll(_ keyword: String,
+                          onPartial: (@Sendable ([Song]) -> Void)? = nil) async -> [Song] {
+        if let hit = cached(keyword) { onPartial?(hit); return hit }
+        var groups: [[Song]] = []
+        await withTaskGroup(of: [Song].self) { group in
+            group.addTask { (try? await netease(keyword)) ?? [] }
+            group.addTask { (try? await qq(keyword)) ?? [] }
+            group.addTask { (try? await kugou(keyword)) ?? [] }
+            for await songs in group where !songs.isEmpty {
+                groups.append(songs)
+                onPartial?(merge(groups))
+            }
+        }
+        let out = merge(groups)
+        if !out.isEmpty {
+            cacheLock.lock(); cache[keyword.lowercased()] = (Date(), out); cacheLock.unlock()
+        }
+        return out
+    }
+
+    /// Round-robin merge so the top of the list mixes platforms.
+    private static func merge(_ groups: [[Song]]) -> [Song] {
         var seen = Set<String>(); var out: [Song] = []
-        // Interleave by relevance: keep platform order groups merged by title dedupe only exact same platform handle.
-        for s in all where seen.insert(s.id).inserted { out.append(s) }
+        let depth = groups.map(\.count).max() ?? 0
+        for i in 0..<depth {
+            for group in groups where i < group.count {
+                let song = group[i]
+                if seen.insert(song.id).inserted { out.append(song) }
+            }
+        }
         return out
     }
 
     static func netease(_ keyword: String) async throws -> [Song] {
         let url = Net.url("https://music.163.com/api/cloudsearch/pc",
-                          [("s", keyword), ("type", "1"), ("offset", "0"), ("limit", "30")])
-        let json = try await Net.json(url, headers: ["Referer": "https://music.163.com/"])
+                          [("s", keyword), ("type", "1"), ("offset", "0"), ("limit", "20")])
+        let json = try await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5)
         let songs = Net.list(Net.dict(json["result"])["songs"])
         return songs.map { item in
             let artists = Net.list(item["artists"].map { $0 } ?? item["ar"]).map { Net.str($0["name"]) }.joined(separator: " / ")
@@ -60,8 +106,8 @@ enum SearchService {
 
     static func qq(_ keyword: String) async throws -> [Song] {
         let url = Net.url("https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp",
-                          [("format", "json"), ("w", keyword), ("n", "30"), ("p", "1"), ("t", "0")])
-        let json = try await Net.json(url, headers: ["Referer": "https://y.qq.com/portal/player.html"])
+                          [("format", "json"), ("w", keyword), ("n", "20"), ("p", "1"), ("t", "0")])
+        let json = try await Net.json(url, headers: ["Referer": "https://y.qq.com/portal/player.html"], timeout: 5)
         let list = Net.list(Net.dict(Net.dict(json["data"])["song"])["list"])
         return list.map { item in
             let artists = Net.list(item["singer"]).map { Net.str($0["name"]) }.joined(separator: " / ")
@@ -78,8 +124,8 @@ enum SearchService {
 
     static func kugou(_ keyword: String) async throws -> [Song] {
         let url = Net.url("https://songsearch.kugou.com/song_search_v2",
-                          [("keyword", keyword), ("page", "1"), ("pagesize", "30")])
-        let json = try await Net.json(url)
+                          [("keyword", keyword), ("page", "1"), ("pagesize", "20")])
+        let json = try await Net.json(url, timeout: 5)
         let list = Net.list(Net.dict(json["data"])["lists"])
         return list.map { item in
             var cover = Net.str(item["Image"])

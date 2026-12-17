@@ -13,6 +13,14 @@ final class Player: ObservableObject {
     @Published var lyrics: [(TimeInterval, String)] = []
     @Published var error: String?
     @Published var shuffle = false
+    @Published var eqPreset: EQPreset = EQPreset(rawValue: UserDefaults.standard.string(forKey: "eqPreset") ?? "") ?? .off {
+        didSet {
+            UserDefaults.standard.set(eqPreset.rawValue, forKey: "eqPreset")
+            eqState.set(eqPreset)
+            if let item = av?.currentItem { applyEQ(to: item) }
+        }
+    }
+    private let eqState = EQState()
     @Published var repeatOne = false
     var quality: Quality {
         get { Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .hires }
@@ -26,6 +34,7 @@ final class Player: ObservableObject {
     private let resolver = NativeSourceProvider()
 
     init() {
+        eqState.set(eqPreset)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
         setupRemote()
@@ -49,6 +58,7 @@ final class Player: ObservableObject {
             guard current?.id == song.id else { return }
             let item = AVPlayerItem(url: url)
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
+            applyEQ(to: item)
             av?.play(); isPlaying = true; isLoading = false
             watch(item)
             updateNowPlaying()
@@ -59,6 +69,11 @@ final class Player: ObservableObject {
         }
     }
 
+    private func applyEQ(to item: AVPlayerItem) {
+        if eqPreset == .off { item.audioMix = nil; return }
+        let state = eqState
+        Task { await AudioEQ.attach(to: item, state: state) }
+    }
     private func watch(_ item: AVPlayerItem) {
         if let observer { av?.removeTimeObserver(observer) }
         observer = av?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
