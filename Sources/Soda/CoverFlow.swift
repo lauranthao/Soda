@@ -74,7 +74,7 @@ private struct CoverFlowView: View {
             .contentShape(Rectangle())
             .gesture(drag(side: side))
             .onAppear { jumpToCurrent() }
-            .onChange(of: player.current?.id) { _, _ in
+            .onChange(of: player.current?.id) { _ in
                 // Follow playback when the row is resting on the old song.
                 if abs(position - CGFloat(centered)) < 0.01 { jumpToCurrent() }
             }
