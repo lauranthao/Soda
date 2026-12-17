@@ -898,6 +898,15 @@ struct PlayerView: View {
                     Label(library.isLiked(song) ? "取消喜欢" : "我喜欢", systemImage: "heart")
                 }
                 Menu {
+                    ForEach(Quality.allCases) { q in
+                        Button { player.setQuality(q) } label: {
+                            if player.quality == q {
+                                Label("\(q.name) · \(q.detail)", systemImage: "checkmark")
+                            } else { Text("\(q.name) · \(q.detail)") }
+                        }
+                    }
+                } label: { Label("音质", systemImage: "waveform") }
+                Menu {
                     ForEach(EQPreset.allCases) { preset in
                         Button { player.eqPreset = preset } label: {
                             if player.eqPreset == preset {
@@ -986,14 +995,27 @@ struct PlayerView: View {
     }
 
     private var qualityBadge: some View {
-        Label(player.quality.name, systemImage: "waveform")
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10).padding(.vertical, 4)
-            .background(.black.opacity(0.35),
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+        Menu {
+            ForEach(Quality.allCases) { q in
+                Button { player.setQuality(q) } label: {
+                    if player.quality == q {
+                        Label("\(q.name) · \(q.detail)", systemImage: "checkmark")
+                    } else {
+                        Text("\(q.name) · \(q.detail)")
+                    }
+                }
+            }
+        } label: {
+            Label(player.quality.name, systemImage: "waveform")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .background(.black.opacity(0.35),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+        }
+        .accessibilityLabel("选择音质，当前\(player.quality.name)")
     }
 
     private func transport(width: CGFloat, height: CGFloat) -> some View {
@@ -1204,7 +1226,7 @@ struct SettingsView: View {
                     Picker("播放音质", selection: $quality) {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
-                    .onChange(of: quality) { new in player.quality = new }
+                    .onChange(of: quality) { new in player.setQuality(new) }
                 }
                 Section("播放") {
                     Toggle("AutoMix 交叉淡化", isOn: $player.autoMix)

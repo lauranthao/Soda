@@ -26,9 +26,18 @@ final class Player: ObservableObject {
         didSet { UserDefaults.standard.set(autoMix, forKey: "autoMix"); if !autoMix { cancelMix() } }
     }
     @Published var volume: Float = 0.7 { didSet { av?.volume = volume } }
-    var quality: Quality {
-        get { Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .hires }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "quality") }
+    @Published var quality: Quality = Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .hires {
+        didSet { UserDefaults.standard.set(quality.rawValue, forKey: "quality") }
+    }
+    /// Coda-style in-player quality switch: re-resolve the current
+    /// song at the new tier and resume at the same position.
+    func setQuality(_ new: Quality) {
+        guard new != quality else { return }
+        quality = new
+        guard let song = current, song.localFile == nil else { return }
+        let resume = position
+        let wasPlaying = isPlaying
+        Task { await start(song, resumeAt: resume, autoplay: wasPlaying, countPlay: false) }
     }
     var onPlay: ((Song) -> Void)?
 
@@ -57,20 +66,23 @@ final class Player: ObservableObject {
         Task { await start(song) }
     }
 
-    private func start(_ song: Song) async {
+    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true) async {
         cancelMix()
-        current = song; isLoading = true; error = nil; position = 0; lyrics = []
+        current = song; isLoading = true; error = nil; position = resumeAt; if countPlay { lyrics = [] }
         do {
             let url = try await resolver.resolve(song: song, token: quality.rawValue)
             guard current?.id == song.id else { return }
             let item = AVPlayerItem(url: url)
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
             applyEQ(to: item)
-            av?.volume = volume; av?.play(); isPlaying = true; isLoading = false
-            onPlay?(song)
+            av?.volume = volume
+            if resumeAt > 0 { await av?.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600)) }
+            if autoplay { av?.play() }
+            isPlaying = autoplay; isLoading = false
+            if countPlay { onPlay?(song) }
             watch(item)
             updateNowPlaying()
-            lyrics = await SearchService.lyrics(for: song)
+            if countPlay { lyrics = await SearchService.lyrics(for: song) }
         } catch {
             isLoading = false; isPlaying = false
             self.error = "播放失败：\(error.localizedDescription)"

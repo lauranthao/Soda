@@ -49,6 +49,14 @@ enum Quality: String, CaseIterable, Identifiable {
         case .standard: return "标准"
         }
     }
+    var detail: String {
+        switch self {
+        case .hires: return "FLAC 24bit"
+        case .lossless: return "FLAC 无损"
+        case .high: return "320k"
+        case .standard: return "128k"
+        }
+    }
 }
 
 struct ArtistHit: Identifiable, Equatable {
