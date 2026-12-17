@@ -50,3 +50,25 @@ enum Quality: String, CaseIterable, Identifiable {
         }
     }
 }
+
+struct ArtistHit: Identifiable, Equatable {
+    var id: String; var name: String; var cover: String?; var detail: String
+}
+struct AlbumHit: Identifiable, Equatable {
+    var id: String; var name: String; var artist: String; var cover: String?; var detail: String
+}
+struct PlaylistHit: Identifiable, Equatable {
+    var id: String; var name: String; var cover: String?; var detail: String
+}
+struct SongComment: Identifiable, Equatable {
+    var id: String; var nickname: String; var avatar: String?
+    var content: String; var liked: Int; var timeMS: Int
+    var timeText: String {
+        let d = Date(timeIntervalSince1970: Double(timeMS) / 1000)
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
+}
+struct PlayStat: Codable, Equatable {
+    var song: Song; var count: Int; var lastMS: Int
+}

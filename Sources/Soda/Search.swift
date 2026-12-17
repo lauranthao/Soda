@@ -257,3 +257,82 @@ enum SearchService {
         return out.sorted { $0.0 < $1.0 }
     }
 }
+
+extension SearchService {
+    static func neteaseSong(_ item: [String: Any]) -> Song {
+        let artists = Net.list(item["artists"].map { $0 } ?? item["ar"]).map { Net.str($0["name"]) }.joined(separator: " / ")
+        let album = Net.dict(item["album"] ?? item["al"])
+        return Song(name: Net.str(item["name"]), artist: artists, album: Net.str(album["name"]),
+                    cover: Net.str(album["picUrl"]).isEmpty ? nil : Net.str(album["picUrl"]),
+                    durationMS: Net.int(item["duration"] ?? item["dt"]), platform: .netease, handle: Net.str(item["id"]))
+    }
+
+    static func searchArtists(_ keyword: String) async -> [ArtistHit] {
+        let url = Net.url("https://music.163.com/api/cloudsearch/pc",
+                          [("s", keyword), ("type", "100"), ("offset", "0"), ("limit", "10")])
+        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5) else { return [] }
+        return Net.list(Net.dict(json["result"])["artists"]).map { item in
+            ArtistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),
+                      cover: Net.str(item["img1v1Url"]).isEmpty ? Net.str(item["picUrl"]) : Net.str(item["img1v1Url"]),
+                      detail: "\(Net.int(item["musicSize"])) 首 · \(Net.int(item["albumSize"])) 张专辑")
+        }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
+    }
+
+    static func searchAlbums(_ keyword: String) async -> [AlbumHit] {
+        let url = Net.url("https://music.163.com/api/cloudsearch/pc",
+                          [("s", keyword), ("type", "10"), ("offset", "0"), ("limit", "10")])
+        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5) else { return [] }
+        return Net.list(Net.dict(json["result"])["albums"]).map { item in
+            let artist = Net.str(Net.dict(item["artist"])["name"])
+            return AlbumHit(id: Net.str(item["id"]), name: Net.str(item["name"]), artist: artist,
+                            cover: Net.str(item["picUrl"]).isEmpty ? nil : Net.str(item["picUrl"]),
+                            detail: "\(Net.int(item["size"])) 首")
+        }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
+    }
+
+    static func searchPlaylists(_ keyword: String) async -> [PlaylistHit] {
+        let url = Net.url("https://music.163.com/api/cloudsearch/pc",
+                          [("s", keyword), ("type", "1000"), ("offset", "0"), ("limit", "10")])
+        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5) else { return [] }
+        return Net.list(Net.dict(json["result"])["playlists"]).map { item in
+            PlaylistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),
+                        cover: Net.str(item["coverImgUrl"]).isEmpty ? nil : Net.str(item["coverImgUrl"]),
+                        detail: "\(Net.int(item["trackCount"])) 首")
+        }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
+    }
+
+    static func artistSongs(_ id: String) async -> [Song] {
+        let url = URL(string: "https://music.163.com/api/artist/\(id)")!
+        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) else { return [] }
+        return Net.list(json["hotSongs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
+    }
+
+    static func albumSongs(_ id: String) async -> [Song] {
+        let url = URL(string: "https://music.163.com/api/album/\(id)")!
+        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) else { return [] }
+        return Net.list(Net.dict(json["album"])["songs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
+    }
+
+    static func comments(for song: Song) async -> [SongComment] {
+        var id = song.platform == .netease ? song.handle : ""
+        if id.isEmpty {
+            id = (try? await netease(song.name + " " + song.artist))?.first?.handle ?? ""
+        }
+        guard !id.isEmpty else { return [] }
+        let url = Net.url("https://music.163.com/api/v1/resource/comments/R_SO_4_\(id)",
+                          [("limit", "30"), ("offset", "0")])
+        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) else { return [] }
+        let hot = Net.list(json["hotComments"])
+        let all = hot.isEmpty ? Net.list(json["comments"]) : hot + Net.list(json["comments"])
+        var seen = Set<String>()
+        return all.compactMap { item in
+            let cid = Net.str(item["commentId"])
+            guard seen.insert(cid).inserted else { return nil }
+            let user = Net.dict(item["user"])
+            return SongComment(id: cid, nickname: Net.str(user["nickname"]),
+                               avatar: Net.str(user["avatarUrl"]).isEmpty ? nil : Net.str(user["avatarUrl"]),
+                               content: Net.str(item["content"]),
+                               liked: Net.int(item["likedCount"]), timeMS: Net.int(item["time"]))
+        }.filter { !$0.content.isEmpty }
+    }
+}

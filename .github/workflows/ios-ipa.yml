@@ -25,6 +25,6 @@ jobs:
           ls -lh Soda.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: Soda-0.1.0-build8
+          name: Soda-0.1.0-build9
           path: Soda.ipa
           if-no-files-found: error
