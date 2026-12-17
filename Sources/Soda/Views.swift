@@ -1127,11 +1127,14 @@ struct PlayerView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                backdrop(size: geo.size)
+                backdrop(size: CGSize(
+                    width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
+                    height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom))
+                    .offset(x: (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2,
+                            y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
                 if let song = player.current {
-                    page(song, size: geo.size,
-                         topInset: geo.safeAreaInsets.top,
-                         bottomInset: geo.safeAreaInsets.bottom)
+                    page(song, size: geo.size, metrics: AppleControlMetrics(
+                        width: max(0, min(max(0, min(geo.size.width - 48, 960)) - 16, 420))))
                 } else {
                     EmptyState(title: "还没播放", icon: "music.note")
                         .foregroundStyle(.white)
@@ -1139,9 +1142,7 @@ struct PlayerView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .clipped()
         }
-        .ignoresSafeArea()
         .preferredColorScheme(.dark)
         .sheet(item: $artistHit) { artist in
             NavigationStack {
@@ -1307,12 +1308,11 @@ struct PlayerView: View {
         return (primary, secondary)
     }
 
-    private func page(_ song: Song, size: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
+    private func page(_ song: Song, size: CGSize, metrics: AppleControlMetrics) -> some View {
         let inset: CGFloat = 24
         let width = max(0, min(size.width - inset * 2, 960))
         let controlsWidth = max(0, min(width - 16, 420))
-        let metrics = AppleControlMetrics(width: controlsWidth)
-        let availableHeight = size.height - (topInset + 34) - (bottomInset + 8)
+        let availableHeight = size.height - 34 - 8
         let coverSize = max(0, min(width,
             availableHeight - metrics.controlsHeight - 56 - 32))
         let showsArtwork = panel == .lyrics && !showLyrics
@@ -1333,7 +1333,7 @@ struct PlayerView: View {
                 .animation(reduceMotion ? nil : (showsArtwork ? smoothAnim(0.24) : smoothAnim(0.40)?.delay(0.08)), value: showsArtwork)
                 .gesture(dismissDrag)
 
-                panelContent(song)
+                panelContent(song, metrics: metrics)
                     .frame(width: controlsWidth)
                     .frame(maxHeight: .infinity)
                     .padding(.bottom, showsFullControls ? 0 : metrics.utilityHeight)
@@ -1386,8 +1386,8 @@ struct PlayerView: View {
             .accessibilityHidden(showsFullControls && controlsCollapsed)
         }
         .frame(width: width)
-        .padding(.top, topInset + 34)
-        .padding(.bottom, bottomInset + 8)
+        .padding(.top, 34)
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.white)
     }
@@ -1399,7 +1399,7 @@ struct PlayerView: View {
     }
 
     @ViewBuilder
-    private func panelContent(_ song: Song) -> some View {
+    private func panelContent(_ song: Song, metrics: AppleControlMetrics) -> some View {
         switch panel {
         case .lyrics:
             if player.lyrics.isEmpty {
@@ -1416,7 +1416,8 @@ struct PlayerView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                LyricsView(onTapBlank: { registerControlsActivity() },
+                LyricsView(bottomOverlayHeight: controlsCollapsed ? 0 : metrics.controlsHeight,
+                           onTapBlank: { registerControlsActivity() },
                            onSeek: { registerControlsActivity() })
             }
         case .queue:
@@ -2095,6 +2096,7 @@ private struct TransportButtonStyle: ButtonStyle {
 struct LyricsView: View {
     @EnvironmentObject var player: Player
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    var bottomOverlayHeight: CGFloat = 0
     var onTapBlank: () -> Void = {}
     var onSeek: () -> Void = {}
     @State private var browsing = false
@@ -2129,14 +2131,7 @@ struct LyricsView: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .mask {
-                    LinearGradient(stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black, location: 0.10),
-                        .init(color: .black, location: 0.88),
-                        .init(color: .clear, location: 1),
-                    ], startPoint: .top, endPoint: .bottom)
-                }
+                .mask { lyricsViewportMask(height: viewport.size.height) }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 10)
                         .onChanged { _ in browsing = true }
@@ -2164,6 +2159,18 @@ struct LyricsView: View {
                 }
             }
         }
+    }
+
+    private func lyricsViewportMask(height: CGFloat) -> some View {
+        let bottom = min(1, max(0.12, (height - bottomOverlayHeight) / max(height, 1)))
+        return LinearGradient(stops: [
+            .init(color: .clear, location: 0),
+            .init(color: .black, location: min(0.10, bottom * 0.2)),
+            .init(color: .black, location: max(0.10, bottom - 0.10)),
+            .init(color: .clear, location: bottom),
+            .init(color: .clear, location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.34), value: bottom)
     }
 
     private func lyricRow(index: Int, text: String, time: Double) -> some View {
