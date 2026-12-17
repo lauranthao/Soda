@@ -55,6 +55,30 @@ final class Player: ObservableObject {
     private var endObserver: NSObjectProtocol?
     private let resolver = NativeSourceProvider()
     private var artworkCache: [String: MPMediaItemArtwork] = [:]
+    private var publishedLyric: String?
+    /// Current lyric line for Dynamic Island / Control Center /
+    /// lock screen: the system card has no lyric field, so the
+    /// line rides in the album slot (title/artist untouched) and
+    /// the full text goes in the lyrics property.
+    private func currentLyricLine() -> String? {
+        guard !lyrics.isEmpty else { return nil }
+        var line: String?
+        for (time, text) in lyrics {
+            if time <= position + 0.1 { line = text } else { break }
+        }
+        let trimmed = line?.trimmingCharacters(in: .whitespaces)
+        return (trimmed?.isEmpty == false) ? trimmed : nil
+    }
+    private func publishLyricIfChanged() {
+        let line = currentLyricLine()
+        guard line != publishedLyric else { return }
+        publishedLyric = line
+        guard let current, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo, !info.isEmpty else { return }
+        info[MPMediaItemPropertyAlbumTitle] = line ?? current.album
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, duration > 0 ? min(position, duration) : position)
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
 
     init() {
         eqState.set(eqPreset)
@@ -75,7 +99,7 @@ final class Player: ObservableObject {
 
     private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true) async {
         cancelMix()
-        current = song; isLoading = true; error = nil; position = resumeAt; duration = Double(song.durationMS) / 1000; if countPlay { lyrics = [] }
+        current = song; isLoading = true; error = nil; position = resumeAt; duration = Double(song.durationMS) / 1000; if countPlay { lyrics = []; publishedLyric = nil }
         do {
             let url = try await resolver.resolve(song: song, token: quality.rawValue)
             guard current?.id == song.id else { return }
@@ -92,7 +116,7 @@ final class Player: ObservableObject {
             if countPlay { onPlay?(song) }
             watch(item)
             updateNowPlaying()
-            if countPlay { lyrics = await SearchService.lyrics(for: song) }
+            if countPlay { lyrics = await SearchService.lyrics(for: song); if current?.id == song.id { updateNowPlaying(); publishLyricIfChanged() } }
         } catch {
             isLoading = false; isPlaying = false
             self.error = "播放失败：\(error.localizedDescription)"
@@ -134,6 +158,7 @@ final class Player: ObservableObject {
                     || self.publishedPlaying != self.isPlaying {
                     self.publishProgress()
                 }
+                self.publishLyricIfChanged()
                 self.maybeBeginMix()
                 self.maybePrefetchNext()
             }
@@ -193,7 +218,7 @@ final class Player: ObservableObject {
                 onPlay?(nextSong)
                 watch(item)
                 updateNowPlaying()
-                lyrics = await SearchService.lyrics(for: nextSong)
+                lyrics = await SearchService.lyrics(for: nextSong); publishedLyric = nil; updateNowPlaying(); publishLyricIfChanged()
             } catch {
                 mixing = false
                 fadePlayer?.pause()
@@ -238,6 +263,7 @@ final class Player: ObservableObject {
         av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
         position = seconds
         publishProgress()
+        publishLyricIfChanged()
     }
     func next(auto: Bool = false) {
         guard let current, !queue.isEmpty else { return }
@@ -262,11 +288,13 @@ final class Player: ObservableObject {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: current.name,
             MPMediaItemPropertyArtist: current.artist,
-            MPMediaItemPropertyAlbumTitle: current.album,
+            MPMediaItemPropertyAlbumTitle: currentLyricLine() ?? current.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, duration > 0 ? min(position, duration) : position),
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
+        if !lyrics.isEmpty { info[MPMediaItemPropertyLyrics] = lyrics.map { $0.1 }.joined(separator: "\n") }
+        publishedLyric = currentLyricLine()
         let total = duration > 0 ? duration : Double(current.durationMS) / 1000
         if total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }
         publishedDuration = total; publishedPlaying = isPlaying
