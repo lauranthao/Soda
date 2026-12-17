@@ -687,36 +687,23 @@ struct NowPlayingView: View {
     /// sheet — its EQ lives in Settings → 音效 — so this menu is iOS-only.
     private func soundEffectsMenu() -> some View {
         Menu {
-            // Cross-platform versions of the playing song (Phase 4,
-            // N6): switch in place, or see that a platform has none.
-            // The source picker (Phase 7, N15) sits beside it: the
-            // current platform's official tiers and every probed custom
-            // source for the song playing now. This picks the SOURCE;
-            // the menu above picks the PLATFORM (a different song
-            // version).
+            // Soda: download / favorite / add to playlist / sleep timer only.
             if let track = player.currentTrack {
-                PlaybackPlatformMenuContent(track: track)
+                TrackDownloadActions(track: track, showsIcons: true)
                 Button {
-                    openSourcePicker()
+                    Task { await account.toggleLike(trackID: track.id) }
                 } label: {
-                    Label("音源优选", systemImage: "arrow.up.arrow.down")
+                    Label(account.isLiked(track.id) ? "取消收藏" : "收藏",
+                          systemImage: account.isLiked(track.id) ? "heart.fill" : "heart")
                 }
+                Button {
+                    openAddToPlaylist()
+                } label: {
+                    Label("加入歌单…", systemImage: "music.note.list")
+                }
+                Divider()
+                SleepTimerMenu(player: player)
             }
-            Button {
-                showSoundEffects = true
-            } label: {
-                Label("音效", systemImage: "waveform")
-            }
-            // 悬浮窗歌词（画中画）：与设置里的开关
-            // 双向同步（controller 的委托回调回写 settings.floatingLyrics）。
-            // 没在播歌时禁用——controller 里也有同样的第二道锁。
-            Button {
-                FloatingLyricsController.shared.toggle()
-            } label: {
-                Label(FloatingLyricsController.shared.isActive ? "关闭悬浮窗歌词" : "悬浮窗歌词",
-                      systemImage: "pip")
-            }
-            .disabled(player.currentTrack == nil)
         } label: {
             PlayerRoundButtonLabel(systemImage: "ellipsis")
                 .minTouchTarget()
@@ -2328,14 +2315,6 @@ struct NowPlayingView: View {
                 .layoutPriority(-1)
             Spacer(minLength: 12)
             HStack(spacing: Theme.Spacing.small) {
-                applePanelButton("歌曲评论", selected: applePanel == .comments && playlistTrack == nil) {
-                    Image(systemName: "text.bubble")
-                        .font(.system(size: 20, weight: .medium))
-                } action: {
-                    applePanel = applePanel == .comments && playlistTrack == nil ? .lyrics : .comments
-                    playlistTrack = nil
-                }
-                .disabled(player.currentTrack == nil)
                 applePanelButton("待播清单", selected: applePanel == .queue && playlistTrack == nil) {
                     Image(systemName: "list.bullet")
                         .font(.system(size: 20, weight: .medium))
@@ -2403,7 +2382,7 @@ struct NowPlayingView: View {
     /// sheet covers the panel, so no add column is needed here.
     private var playbackContentPanel: some View {
         ZStack {
-            if applePanel == .comments, let track = player.currentTrack {
+            if false, applePanel == .comments, let track = player.currentTrack {
                 CrossPlatformCommentsPanel(track: track)
                     .id(track.id)
                     .transition(.opacity)

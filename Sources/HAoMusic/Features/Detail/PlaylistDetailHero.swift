@@ -713,6 +713,7 @@ struct PlaylistPrimaryActions<More: View>: View {
     var primaryTitle: LocalizedStringKey = "播放"
     var primaryIcon: String? = "play.fill"
     var showsSaveButton = true
+    var showsShareButton = true
     var saveAccessibilityLabel: String? = nil
     @ViewBuilder var more: () -> More
 
@@ -781,6 +782,7 @@ struct PlaylistPrimaryActions<More: View>: View {
                         ?? (isSaved ? String(localized: "取消收藏") : String(localized: "收藏")))
                 }
 
+                if showsShareButton {
                 ShareLink(item: shareText) {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 24, weight: .semibold))
@@ -792,6 +794,7 @@ struct PlaylistPrimaryActions<More: View>: View {
                 }
                 .buttonStyle(.pressable)
                 .accessibilityLabel("分享")
+                }
 
                 more()
             }

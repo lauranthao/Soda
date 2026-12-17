@@ -57,7 +57,7 @@ jobs:
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: Soda-0.1.0-build2
+          name: Soda-0.1.0-build3
           path: Soda.ipa
           if-no-files-found: error
 

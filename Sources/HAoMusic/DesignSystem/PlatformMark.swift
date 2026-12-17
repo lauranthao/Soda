@@ -245,10 +245,8 @@ struct PlatformMark: View {
     var size: CGFloat = 20
 
     var body: some View {
-        PlatformGlyph(provider: provider)
-            .frame(width: size, height: size)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(provider.name)
+        // Soda: platform marks are hidden.
+        EmptyView()
     }
 }
 
@@ -259,7 +257,7 @@ struct PlatformMarkRow: View {
     var size: CGFloat = 14
 
     var body: some View {
-        if !providers.isEmpty {
+        if false, !providers.isEmpty {
             HStack(spacing: size * 0.25) {
                 ForEach(providers) { PlatformMark(provider: $0, size: size) }
             }
@@ -280,7 +278,7 @@ extension PlatformMark {
         var side: CGFloat = 200
 
         var body: some View {
-            if !providers.isEmpty {
+            if false, !providers.isEmpty {
                 HStack(spacing: 4) {
                     ForEach(providers, id: \.self) { provider in
                         PlatformMark(provider: provider, size: max(12, side * 0.06))

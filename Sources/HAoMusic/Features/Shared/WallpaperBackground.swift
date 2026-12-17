@@ -32,25 +32,10 @@ final class WallpaperImageLoader: ObservableObject {
     private nonisolated static let maxPixelSize = 2732
 
     func refresh() {
+        // Soda: no wallpaper layer; a stored wallpaper is ignored.
         generation += 1
-        let current = generation
         loadTask?.cancel()
-        let settings = SettingsManager.shared
-        guard settings.wallpaperEnabled,
-              let url = WallpaperStore.fileURL(for: settings.wallpaperCurrent) else {
-            image = nil
-            return
-        }
-        // Decode off the main actor: refresh() runs in the launch
-        // task and on every wallpaper change, and the synchronous
-        // full-size decode used to block the first frames.
-        loadTask = Task { [weak self] in
-            let decoded = await Task.detached(priority: .userInitiated) {
-                Decoded(image: Self.decode(url: url))
-            }.value
-            guard let self, !Task.isCancelled, current == generation else { return }
-            image = decoded.image
-        }
+        image = nil
     }
 
     private nonisolated static func decode(url: URL) -> UIImage? {
@@ -135,23 +120,10 @@ struct WallpaperBackgroundView: View {
     }
 
     var body: some View {
-        ZStack {
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    // The blur bleeds the edges toward transparent, so the
-                    // layer is scaled up a little before it is clipped by
-                    // the screen — otherwise a hairline of background shows
-                    // around the photo at large radii.
-                    .blur(radius: blurRadius)
-                    .scaleEffect(blurRadius > 0 ? 1.12 : 1)
-                    .ignoresSafeArea()
-                veil
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        // Soda: wallpaper layer off, whatever image was passed in.
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 #endif

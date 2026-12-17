@@ -574,7 +574,8 @@ final class SettingsManager: ObservableObject {
     /// thread-safe, and the @Published property above is the reactive copy
     /// — both read the same key, so they never disagree.
     nonisolated static var storedCustomAccentHex: String? {
-        UserDefaults.standard.string(forKey: Keys.customAccentColor)
+        // Soda: the accent is fixed; a stored custom colour is ignored.
+        nil
     }
 
     /// Nonisolated mirror of `hasCustomAccent`, for Theme's static accessors.
@@ -1222,12 +1223,12 @@ final class SettingsManager: ObservableObject {
             defaults.set(normalizedImageCacheSizeMB, forKey: Keys.imageCacheSizeMB)
         }
         appearance = defaults.string(forKey: Keys.appearance).flatMap(AppAppearance.init) ?? .auto
-        customAccentHex = defaults.string(forKey: Keys.customAccentColor)
-        nowPlayingMode = defaults.string(forKey: Keys.nowPlayingMode).flatMap(NowPlayingMode.init) ?? .immersive
+        customAccentHex = nil
+        nowPlayingMode = .minimal
         rememberedNowPlayingPage = defaults.string(forKey: Keys.rememberedNowPlayingPage).flatMap(NowPlayingPage.init) ?? .artwork
         landscapeNowPlayingStyle = defaults.string(forKey: Keys.landscapeNowPlayingStyle)
             .flatMap(LandscapeNowPlayingStyle.init) ?? .classic
-        visualizerEnabled = defaults.object(forKey: Keys.visualizerEnabled) as? Bool ?? true
+        visualizerEnabled = false
         visualizerMode = defaults.string(forKey: Keys.visualizerMode)
             .flatMap(VisualizerMode.init) ?? .spectrum
         visualizerPosition = defaults.string(forKey: Keys.visualizerPosition)
@@ -1235,59 +1236,54 @@ final class SettingsManager: ObservableObject {
         smartPlaylistSort = defaults.string(forKey: Keys.smartPlaylistSort)
             .flatMap(SmartPlaylistSortOrder.init) ?? .created
         openAlbumOnArtworkClick = defaults.object(forKey: Keys.openAlbumOnArtworkClick) as? Bool ?? true
-        swipeToComments = defaults.object(forKey: Keys.swipeToComments) as? Bool ?? true
+        swipeToComments = false
         showLyricsTranslation = defaults.object(forKey: Keys.showTranslation) as? Bool ?? true
         // Carry over the old on/off romaji toggle for anyone who had it on.
-        lyricsAnnotation = defaults.string(forKey: Keys.annotation).flatMap(LyricsAnnotation.init)
-            ?? (defaults.bool(forKey: Keys.showRomaji) ? .romaji : .off)
+        lyricsAnnotation = .off
         verbatimLyrics = defaults.object(forKey: Keys.verbatimLyrics) as? Bool ?? true
-        lyricScript = defaults.string(forKey: Keys.lyricScript).flatMap(LyricScript.init) ?? .original
+        lyricScript = .original
         // Batch leg A (2026-12-06).
         let storedLyricOffsetMs = defaults.object(forKey: Keys.lyricOffsetMs) as? Int ?? 0
         lyricOffsetMs = min(max(storedLyricOffsetMs, Self.lyricOffsetRangeMs.lowerBound),
                             Self.lyricOffsetRangeMs.upperBound)
         lyricsFontScale = Self.clampedLyricsFontScale(
             defaults.object(forKey: Keys.lyricsFontScale) as? Double ?? Self.lyricsFontScaleDefault)
-        lyricStyle = defaults.string(forKey: Keys.lyricStyle).flatMap(LyricStyle.init) ?? .classic
+        lyricStyle = .classic
         let storedTextPVTemplate = defaults.object(forKey: Keys.textPVTemplate) as? Int ?? 0
         textPVTemplate = min(max(storedTextPVTemplate, 0), Self.textPVTemplateNames.count - 1)
-        lyricRenderer = defaults.string(forKey: Keys.lyricRenderer).flatMap(LyricRenderer.init) ?? .native
+        lyricRenderer = .native
         backdropQuality = defaults.string(forKey: Keys.backdropQuality).flatMap(BackdropQuality.init) ?? .auto
         autoCachePlayThreshold = defaults.object(forKey: Keys.autoCachePlayThreshold) as? Int ?? 3
-        similarAutoplay = defaults.object(forKey: Keys.similarAutoplay) as? Bool ?? false
-        smartShuffleEnabled = defaults.object(forKey: Keys.smartShuffle) as? Bool ?? false
+        similarAutoplay = false
+        smartShuffleEnabled = false
         albumGaplessEnabled = defaults.object(forKey: Keys.albumGapless) as? Bool ?? true
         // 锁屏/灵动岛歌词默认开（2026-12-06，chen 实测不显示：默认关等于功能不存在，
         // 开关藏在设置里他不会去找；显式关过的用户仍保持关）。
         liveActivityLyrics = defaults.object(forKey: Keys.liveActivityLyrics) as? Bool ?? true
-        floatingLyrics = defaults.object(forKey: Keys.floatingLyrics) as? Bool ?? false
+        floatingLyrics = false
         floatingLyricsOpacity = Self.clampedFloatingLyricsOpacity(
             defaults.object(forKey: Keys.floatingLyricsOpacity) as? Double
                 ?? Self.floatingLyricsOpacityDefault)
         sleepTimerFadeOut = defaults.object(forKey: Keys.sleepTimerFadeOut) as? Bool ?? true
-        notificationLyrics = defaults.object(forKey: Keys.notificationLyrics) as? Bool ?? false
+        notificationLyrics = false
         airPlayLyricLatency = defaults.object(forKey: Keys.airPlayLyricLatency) as? Bool ?? true
         smartQualityMeasured = defaults.object(forKey: Keys.smartQualityMeasured) as? Bool ?? true
         hasSeenOnboarding = defaults.object(forKey: Keys.hasSeenOnboarding) as? Bool ?? false
         enableUnblock = defaults.object(forKey: Keys.unblock) as? Bool ?? true
         autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) as? Bool ?? true
-        showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
-        automixEnabled = defaults.object(forKey: Keys.automix) as? Bool ?? false
+        showDesktopLyrics = false
+        automixEnabled = false
         #if os(macOS)
-        automixTransitionsEnabled =
-            defaults.object(forKey: Keys.automixTransitions) as? Bool ?? true
-        automixOrderEnabled = defaults.object(forKey: Keys.automixOrder) as? Bool ?? false
-        automixStemsEnabled = defaults.object(forKey: Keys.automixStems) as? Bool ?? false
-        loudnessCompensationEnabled =
-            defaults.object(forKey: Keys.loudnessCompensation) as? Bool ?? true
+        automixTransitionsEnabled = false
+        automixOrderEnabled = false
+        automixStemsEnabled = false
+        loudnessCompensationEnabled = false
         audioCacheLimit = (defaults.object(forKey: Keys.audioCacheLimit) as? Int64)
             ?? Self.defaultAudioCacheLimit
         outputDeviceUID = defaults.string(forKey: Keys.outputDevice) ?? ""
         #endif
         desktopLyricsCentered = defaults.object(forKey: Keys.desktopLyricsCentered) as? Bool ?? false
-        showMainWindowAmbientBackground = defaults.object(
-            forKey: Keys.mainWindowAmbientBackground
-        ) as? Bool ?? false
+        showMainWindowAmbientBackground = false
         let storedAmbientBackgroundIntensity = defaults.object(
             forKey: Keys.mainWindowAmbientBackgroundIntensity
         ) as? Double ?? 1
@@ -1295,8 +1291,8 @@ final class SettingsManager: ObservableObject {
             max(storedAmbientBackgroundIntensity, Self.mainWindowAmbientBackgroundIntensityRange.lowerBound),
             Self.mainWindowAmbientBackgroundIntensityRange.upperBound
         )
-        wallpaperEnabled = defaults.object(forKey: Keys.wallpaperEnabled) as? Bool ?? false
-        wallpaperCurrent = defaults.string(forKey: Keys.wallpaperCurrent) ?? ""
+        wallpaperEnabled = false
+        wallpaperCurrent = ""
         let storedWallpaperBlur = defaults.object(forKey: Keys.wallpaperBlur) as? Double
             ?? Self.defaultWallpaperBlur
         wallpaperBlur = min(
@@ -1304,24 +1300,21 @@ final class SettingsManager: ObservableObject {
             Self.wallpaperBlurRange.upperBound
         )
         #if os(iOS)
-        mixWithOtherApps = defaults.bool(forKey: Keys.mixWithOtherApps)
+        mixWithOtherApps = false
         keepNowPlayingAwake = defaults.bool(forKey: Keys.keepNowPlayingAwake)
-        shakeToRotate = defaults.bool(forKey: Keys.shakeToRotate)
+        shakeToRotate = false
         musicHapticsEnabled = defaults.bool(forKey: Keys.musicHapticsEnabled)
         musicHapticsIntensity = min(max(
             defaults.object(forKey: Keys.musicHapticsIntensity) as? Double ?? 0.6, 0.2), 1.0)
-        soundEffectPreset = SoundEffectPreferences.preset(
-            from: defaults, key: Keys.soundEffectPreset)
+        soundEffectPreset = .original
         customEqualizerGains = SoundEffectPreferences.customConfiguration(
             from: defaults, key: Keys.customEqualizerGains).gains
-        spatialEffect = EffectsPreferences.spatial(from: defaults, key: Keys.spatialEffect)
-        reverbScene = EffectsPreferences.reverb(from: defaults, key: Keys.reverbScene)
-        vocalLevel = EffectsPreferences.vocalLevel(
-            from: defaults, key: Keys.vocalLevel,
-            legacyKey: Keys.accompanimentEnabled)
-        aiTuningEnabled = defaults.bool(forKey: Keys.aiTuningEnabled)
-        replayGainEnabled = defaults.bool(forKey: Keys.replayGainEnabled)
-        dynamicsMode = EffectsPreferences.dynamics(from: defaults, key: Keys.dynamicsMode)
+        spatialEffect = .off
+        reverbScene = .off
+        vocalLevel = 0
+        aiTuningEnabled = false
+        replayGainEnabled = false
+        dynamicsMode = .off
         publishSoundEffectParameters()
         publishEffectsParameters()
         #endif

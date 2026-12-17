@@ -76,7 +76,7 @@ final class SearchViewModel: ObservableObject {
     }
 
     var query: String
-    @Published var tab: Tab = .all
+    @Published var tab: Tab = .songs
     /// Which platforms the shown results come from. Soda always
     /// searches all five platforms merged — there is no platform
     /// picker — so the scope is fixed at `.all`. The `.provider`
@@ -1194,15 +1194,6 @@ struct SearchView: View {
     /// reloadForDisabledChange), not linger until the next query.
     @ObservedObject private var mode = AggregateMode.shared
     @State private var searchText: String = ""
-    /// 听歌识曲 sheet (batch 腿 A item 1 入口，网易 afp 指纹):
-    /// 导航栏 waveform 按钮打开，SongRecognitionView 自带关闭。
-    @State private var showsRecognition = false
-    /// 多选下载（batch 腿 A item 17）：与 PlaylistDetailView /
-    /// AlbumDetailView / LikedSongsView 完全相同的接线——工具栏「多选」
-    /// 按钮 + selection: 透传 + 底部栏。只在单曲 tab 接：综合 tab 的
-    /// 单曲栏只露前 6 首，全选会选中看不见的行，与“所见即所选”相悖。
-    @State private var isSelecting = false
-    @State private var selectedIDs: Set<Int> = []
     /// Scroll position for the outer ScrollView (pop-back jump):
     /// returning from an artist / album / playlist detail, the page
     /// first landed ~118pt too far down and ~0.3s later snapped back.
@@ -1247,7 +1238,7 @@ struct SearchView: View {
         .searchable(
             text: $searchText,
             placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "搜索歌曲、歌词、歌手、专辑、歌单"
+            prompt: "搜索歌曲、歌单"
         )
         .onSubmit(of: .search) {
             model.submit(searchText)
@@ -1294,60 +1285,6 @@ struct SearchView: View {
         .onDisappear {
             model.cancelPendingWork()
         }
-        #if os(iOS)
-        // 听歌识曲入口（batch 腿 A item 1，网易 afp 指纹）：
-        // 导航栏 waveform 按钮，样式照本 app 其他工具栏按钮（纯图标
-        // Label，不写死颜色）。macOS 没有这个工具栏位：搜索框在主窗口
-        // 工具栏里，入口只在 iOS 导航栏出现。
-        .toolbar {
-            // 多选下载（item 17）：只在单曲 tab 有歌时出现——综合 tab
-            // 的单曲栏只露前 6 首，那里没有可勾选的完整列表。
-            if model.tab == .songs, !model.songs.isEmpty {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(isSelecting ? "完成" : "多选") { toggleSelectionMode() }
-                        .accessibilityIdentifier("searchMultiSelectButton")
-                }
-            }
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button { showsRecognition = true } label: {
-                    Label("听歌识曲", systemImage: "waveform")
-                }
-                .accessibilityLabel("听歌识曲")
-            }
-        }
-        #endif
-        .sheet(isPresented: $showsRecognition) {
-            SongRecognitionView()
-        }
-        // 查询变了 / 离开单曲 tab，旧的勾选就失效了（被选中的歌已经
-        // 不在列表里 / 当前 tab 没有可勾选的行）：直接退出多选，不留
-        // stale 的勾选集。
-        .onChange(of: model.query) { _ in exitSelectionMode() }
-        .onChange(of: model.tab) { newTab in
-            if newTab != .songs { exitSelectionMode() }
-        }
-        .trackMultiSelectBar(isSelecting: isSelecting, tracks: model.songs,
-                             selectedIDs: $selectedIDs, owner: "search:\(model.query)",
-                             name: String(localized: "搜索结果")) {
-            exitSelectionMode()
-        }
-    }
-
-    /// 进入 / 退出多选下载（item 17，与 LikedSongsView 同款）：进出都
-    /// 先清勾选集， stale 的勾选绝不带进下一次。
-    private func toggleSelectionMode() {
-        withAnimation(AppAnimation.spring) {
-            isSelecting.toggle()
-            selectedIDs.removeAll()
-        }
-    }
-
-    private func exitSelectionMode() {
-        guard isSelecting || !selectedIDs.isEmpty else { return }
-        withAnimation(AppAnimation.spring) {
-            isSelecting = false
-            selectedIDs.removeAll()
-        }
     }
 
     @ViewBuilder
@@ -1378,17 +1315,11 @@ struct SearchView: View {
                     }
                 }
             } rows: { layout in
-                TrackListView(tracks: model.songs, selection: isSelecting ? $selectedIDs : nil,
+                TrackListView(tracks: model.songs, selection: nil,
                               layout: layout, versions: model.songVersions)
                     .padding(.horizontal, Theme.Layout.contentInset - 10)
             } footer: {
                 resultsFootnote
-                if isSelecting {
-                    // Room for the multi-select bar, so the last rows
-                    // scroll clear of it (the clearance spacer below
-                    // only covers the mini player / tab bar).
-                    Color.clear.frame(height: TrackMultiSelectBar.reservedHeight)
-                }
                 // 16pt below the spacer, the bottom breathing every
                 // browsing page uses (rows→spacer gap is `spacing` above).
                 PlayerClearanceSpacer()
@@ -1436,12 +1367,6 @@ struct SearchView: View {
                 } else {
                     emptySearchPrompt
                 }
-                if isSelecting {
-                    // Room for the multi-select bar, so the last rows
-                    // scroll clear of it (the clearance spacer below
-                    // only covers the mini player / tab bar).
-                    Color.clear.frame(height: TrackMultiSelectBar.reservedHeight)
-                }
                 PlayerClearanceSpacer()
             }
             // Same bottom breathing as the home page (contentInset − 8
@@ -1453,7 +1378,7 @@ struct SearchView: View {
 
     private var tabPicker: some View {
         Picker("", selection: $model.tab) {
-            ForEach(SearchViewModel.Tab.allCases.filter { SearchViewModel.supports($0, provider: MusicProviderContext.shared.current) }) { tab in
+            ForEach([SearchViewModel.Tab.songs, .playlists].filter { SearchViewModel.supports($0, provider: MusicProviderContext.shared.current) }) { tab in
                 Text(LocalizedStringKey(tab.rawValue)).tag(tab)
             }
         }
@@ -1583,11 +1508,7 @@ struct SearchView: View {
                     .shelfEdgeClip()
                 }
             }
-            if MusicProviderContext.shared.current == .qq, !model.hotWords.isEmpty {
-                hotSearchSection
-            }
-            if history.records.isEmpty
-                && (MusicProviderContext.shared.current != .qq || model.hotWords.isEmpty) {
+            if history.records.isEmpty {
                 // Bare empty state: no slogan, no hint. The search field
                 // above is the affordance; recents appear here once they exist.
                 EmptyStateView(icon: "magnifyingglass", title: "搜索")
@@ -1599,59 +1520,6 @@ struct SearchView: View {
         // carries the page-top padding there.
         .padding(.top, Theme.Layout.pageTopPadding)
         #endif
-        .task(id: MusicProviderContext.shared.authenticationKey) {
-            await model.loadHotWordsIfNeeded()
-        }
-    }
-
-    /// QQ hot search: a numbered list (Apple Music trending style), one
-    /// row per word. Only rendered for QQ with a loaded list — every other
-    /// platform has no real hot-search endpoint, so no block at all.
-    private var hotSearchSection: some View {
-        VStack(alignment: .leading, spacing: Theme.Layout.sectionHeaderSpacing) {
-            SectionHeader(title: "热门搜索", auxiliary: true)
-                .padding(.horizontal, Theme.Layout.contentInset)
-            VStack(spacing: 0) {
-                ForEach(Array(model.hotWords.enumerated()), id: \.offset) { index, word in
-                    Button { runSearch(word) } label: {
-                        HStack(spacing: Theme.Spacing.control) {
-                            Text("\(index + 1)")
-                                .font(index < 3
-                                      ? .system(.title3, design: .rounded).weight(.bold).monospacedDigit()
-                                      : .system(.body, design: .rounded).weight(.semibold).monospacedDigit())
-                                .foregroundStyle(index < 3 ? Theme.accentText : Color.secondary)
-                                .frame(width: 28, alignment: .leading)
-                            Text(word)
-                                .font(Theme.Typography.body.weight(.semibold))
-                                .tracking(-0.2)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Spacer()
-                            Image(systemName: "arrow.up.left")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                        }
-                        .padding(.horizontal, Theme.Spacing.component)
-                        .padding(.vertical, Theme.Spacing.control)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.interactiveRow)
-                    if index < model.hotWords.count - 1 {
-                        Divider()
-                            .padding(.leading, Theme.Spacing.component + 28 + Theme.Spacing.control)
-                    }
-                }
-            }
-            .padding(.vertical, Theme.Spacing.tight)
-            .background(Theme.Surface.cardFill,
-                        in: RoundedRectangle(cornerRadius: Theme.Radius.detail, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.detail, style: .continuous)
-                    .strokeBorder(Theme.Surface.glassRim, lineWidth: 0.5)
-            )
-            .themeShadow(Theme.Shadow.card)
-            .padding(.horizontal, Theme.Layout.contentInset)
-        }
     }
 
     /// Suggestion rows for the current query, shown only while this tab
@@ -1860,7 +1728,7 @@ struct SearchView: View {
                 EmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
                     .frame(minHeight: 300)
             } else {
-                TrackListView(tracks: model.songs, selection: isSelecting ? $selectedIDs : nil,
+                TrackListView(tracks: model.songs, selection: nil,
                               versions: model.songVersions)
                     .padding(.horizontal, Theme.Layout.contentInset - 10)
                 if model.hasMoreSongs {
@@ -1945,8 +1813,9 @@ struct SearchView: View {
                 EmptyStateView(icon: "magnifyingglass", title: "没有找到相关结果")
                     .frame(minHeight: 300)
             } else {
-                CardGrid {
-                    playlistCards(model.playlists)
+                // Soda: playlists as a plain vertical list.
+                VStack(spacing: 0) {
+                    playlistRows(model.playlists)
                 }
                 .padding(.horizontal, Theme.Layout.contentInset)
                 loadMoreRow(tab: .playlists, hasMore: model.hasMorePlaylists)
@@ -2052,6 +1921,38 @@ struct SearchView: View {
                         PlatformMark.OnCover(providers: [provider], side: Theme.Layout.cardSize)
                     }
                 }
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func playlistRows(_ items: some Collection<PlaylistSummary>) -> some View {
+        let providerByID = Dictionary(
+            model.playlistProviders.map { ($0.key.id, $0.value) },
+            uniquingKeysWith: { first, _ in first })
+        return ForEach(Array(items)) { playlist in
+            NavigationLink(value: Destination.playlist(playlist.id, providerByID[playlist.id])) {
+                HStack(spacing: Theme.Spacing.control) {
+                    CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(160))
+                        .frame(width: 52, height: 52)
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+                    VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
+                        Text(playlist.name)
+                            .font(Theme.Typography.body.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text("\(playlist.trackCount) 首歌曲")
+                            .font(Theme.Typography.secondary)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, Theme.Spacing.small)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }

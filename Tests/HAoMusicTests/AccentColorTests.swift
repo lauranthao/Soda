@@ -45,7 +45,7 @@ final class AccentColorTests: XCTestCase {
     // MARK: - Resolver
 
     func testResolveAccentDefaultsToRed() {
-        XCTAssertEqual(Theme.resolveAccent(customHex: nil).toHexString(), "#EC4949")
+        XCTAssertEqual(Theme.resolveAccent(customHex: nil).toHexString(), "#0A9CC6")
     }
 
     func testResolveAccentUsesCustomHex() {
@@ -53,7 +53,7 @@ final class AccentColorTests: XCTestCase {
     }
 
     func testResolveAccentFallsBackOnInvalidHex() {
-        XCTAssertEqual(Theme.resolveAccent(customHex: "not-a-color").toHexString(), "#EC4949")
+        XCTAssertEqual(Theme.resolveAccent(customHex: "not-a-color").toHexString(), "#0A9CC6")
     }
 
     // MARK: - Presets

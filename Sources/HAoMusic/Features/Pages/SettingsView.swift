@@ -196,16 +196,6 @@ struct SettingsView: View {
             if showsAccountSection {
                 MusicAccountsSection(presentation: accountsPresentation)
             }
-            #if os(macOS)
-            // macOS has no .searchable in this window's toolbar: a plain
-            // search row at the top of the home does the same filtering.
-            Section {
-                PlaylistSearchBar(text: $searchText,
-                                  placeholder: String(localized: "搜索设置"),
-                                  identifier: "settingsSearch")
-            }
-            .settingsGlassRow()
-            #endif
             ForEach(filteredGroups) { group in
                 Section(group.title) {
                     ForEach(group.items) { item in
@@ -245,9 +235,6 @@ struct SettingsView: View {
         // settingsGlassRow 的玻璃面（round 2 leg 4）。
         .scrollContentBackground(.hidden)
         .tint(Theme.accentText)
-        #if os(iOS)
-        .searchable(text: $searchText, prompt: "搜索设置")
-        #endif
         #if os(macOS)
         .navigationDestination(for: SettingsPage.self) { page in
             Group {

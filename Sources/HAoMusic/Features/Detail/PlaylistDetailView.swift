@@ -317,6 +317,7 @@ struct PlaylistDetailView: View {
                     canShuffle: !playable.isEmpty,
                     shareText: detailShareText,
                     showsSaveButton: !isOwnPlaylist && account.isLoggedIn,
+                    showsShareButton: false,
                     saveAccessibilityLabel: detail.subscribed ? String(localized: "取消收藏歌单") : String(localized: "收藏歌单")
                 ) {
                     Menu {
@@ -324,12 +325,6 @@ struct PlaylistDetailView: View {
                             Button { showFullDescription = true } label: {
                                 Label("歌单简介", systemImage: "text.alignleft")
                             }
-                        }
-                        if isLikedList {
-                            Button(action: startHeartbeat) {
-                                Label("心动模式", systemImage: "heart.circle")
-                            }
-                            .disabled(playable.isEmpty)
                         }
                         if isOwnPlaylist, !isLikedList {
                             Button("删除歌单", role: .destructive) { showDeleteConfirm = true }
@@ -374,13 +369,6 @@ struct PlaylistDetailView: View {
             }
             .sheetWallpaperBackground()
             .sheetChrome()
-        }
-        .sheet(isPresented: $showMessageShare) {
-            MessageShareSheet(resource: .playlist(
-                id: playlistID,
-                name: isLikedList ? String(localized: "我喜欢的音乐") : detail.name,
-                coverURL: detail.coverImgUrl,
-                creatorName: creatorName(for: detail)))
         }
         .alert("删除歌单", isPresented: $showDeleteConfirm) {
             Button("删除", role: .destructive) { deletePlaylist() }
@@ -437,11 +425,7 @@ struct PlaylistDetailView: View {
                 playShuffled()
             }
 
-            if isLikedList {
-                DetailSecondaryButton(title: String(localized: "心动模式"), systemImage: "heart.circle") {
-                    startHeartbeat()
-                }
-            } else if !isOwnPlaylist, account.isLoggedIn {
+            if !isLikedList, !isOwnPlaylist, account.isLoggedIn {
                 DetailSecondaryButton(
                     title: detail.subscribed ? String(localized: "已收藏") : String(localized: "收藏"),
                     systemImage: detail.subscribed ? "checkmark" : "plus"
@@ -451,9 +435,6 @@ struct PlaylistDetailView: View {
             }
 
             downloadButton(detail)
-
-            DetailShareButton(shareText: detailShareText)
-
 
             #if os(macOS)
             Spacer()

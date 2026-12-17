@@ -118,139 +118,28 @@ struct TrackMoreMenu: View {
     var plainLabel: Bool = false
 
     @EnvironmentObject private var player: PlayerService
-    @EnvironmentObject private var settings: SettingsManager
+    @EnvironmentObject private var account: AccountStore
     @State private var showAddToPlaylist = false
-    @State private var showPoster = false
-    @State private var commentsTrack: Track?
-    #if os(iOS)
-    @State private var ringtoneTrack: Track?
-    #endif
 
     var body: some View {
         Menu {
+            // Soda: download / favorite / add to playlist / sleep timer only.
             TrackDownloadActions(track: track, showsIcons: true)
-            TrackBlacklistMenu(track: track, showsIcons: true)
-            SongCommentsMenuButton(track: track, showsIcons: true) {
-                commentsTrack = track
-            }
-            Divider()
             Button {
-                player.addToPlayNext(track)
+                Task { await account.toggleLike(trackID: track.id) }
             } label: {
-                Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
+                Label(account.isLiked(track.id) ? "取消收藏" : "收藏",
+                      systemImage: account.isLiked(track.id) ? "heart.fill" : "heart")
             }
-
-            #if os(iOS)
-            ManualMixMenuButton(player: player)
-
-            Button {
-                ringtoneTrack = track
-            } label: {
-                Label("截取铃声…", systemImage: "bell.fill")
-            }
-            #endif
-
             Button {
                 showAddToPlaylist = true
             } label: {
                 Label("加入歌单…", systemImage: "music.note.list")
             }
-
-            Menu {
-                ForEach(1...5, id: \.self) { star in
-                    Button {
-                        TrackRatingStore.shared.setRating(star, for: track)
-                    } label: {
-                        Label(String(repeating: "★", count: star),
-                              systemImage: TrackRatingStore.shared.rating(for: track) == star
-                                  ? "checkmark" : "star")
-                    }
-                }
-                if TrackRatingStore.shared.rating(for: track) > 0 {
-                    Divider()
-                    Button(role: .destructive) {
-                        TrackRatingStore.shared.setRating(0, for: track)
-                    } label: {
-                        Label("清除评分", systemImage: "star.slash")
-                    }
-                }
-            } label: {
-                Label(TrackRatingStore.shared.rating(for: track) > 0
-                      ? "评分 \(TrackRatingStore.shared.rating(for: track)) 星"
-                      : "五星评分",
-                      systemImage: "star")
-            }
-
-            if player.lyrics?.isEmpty == false {
-                Button {
-                    showPoster = true
-                } label: {
-                    Label("歌词海报…", systemImage: "photo.artframe")
-                }
-            }
-
-            Divider()
-
             #if os(iOS)
+            Divider()
             SleepTimerMenu(player: player)
-
-            Divider()
             #endif
-
-            Button {
-                onOpenSoundEffects()
-            } label: {
-                Label("音效", systemImage: "waveform")
-            }
-
-            PlaybackPlatformMenuContent(track: track)
-            Button {
-                onOpenSourcePicker()
-            } label: {
-                Label("音源优选", systemImage: "arrow.up.arrow.down")
-            }
-
-            Button {
-                onOpenRecognition()
-            } label: {
-                Label("听歌识曲", systemImage: "waveform.badge.magnifyingglass")
-            }
-
-            if track.isNetEaseResolvable {
-                Button {
-                    onOpenSongWiki(track)
-                } label: {
-                    Label("歌曲百科", systemImage: "book")
-                }
-            }
-
-            #if os(iOS)
-            ListenTogetherMenuButton()
-            #endif
-
-            Menu {
-                Picker("模式", selection: $settings.visualizerMode) {
-                    ForEach(VisualizerMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                Toggle("显示可视化", isOn: $settings.visualizerEnabled)
-            } label: {
-                Label("可视化", systemImage: "waveform.circle")
-            }
-
-            Divider()
-
-            if track.id > 0 {
-                Button {
-                    Platform.copyToPasteboard(
-                        string: Upstream.songPageURL(id: track.id)?.absoluteString ?? ""
-                    )
-                    ToastCenter.shared.show(String(localized: "链接已复制"))
-                } label: {
-                    Label("复制链接", systemImage: "link")
-                }
-            }
         } label: {
             if plainLabel {
                 PlayerPlainActionLabel(systemImage: "ellipsis")
@@ -264,22 +153,6 @@ struct TrackMoreMenu: View {
         .sheet(isPresented: $showAddToPlaylist) {
             AddToPlaylistSheet(track: track)
         }
-        .sheet(item: $commentsTrack) { track in
-            SongCommentsView(track: track)
-        }
-        .sheet(isPresented: $showPoster) {
-            if let lyrics = player.lyrics, !lyrics.lines.isEmpty {
-                LyricsPosterSheet(
-                    track: track,
-                    allLines: lyrics.lines,
-                    centerIndex: lyrics.activeIndex(at: player.progress) ?? 0)
-            }
-        }
-        #if os(iOS)
-        .sheet(item: $ringtoneTrack) { track in
-            RingtoneTrimView(track: track)
-        }
-        #endif
     }
 }
 
@@ -487,79 +360,23 @@ struct MinimalTrackInfoRow: View {
 
     private func moreMenu(for track: Track) -> some View {
         Menu {
+            // Soda: download / favorite / add to playlist / sleep timer only.
             TrackDownloadActions(track: track, showsIcons: true)
-            TrackBlacklistMenu(track: track, showsIcons: true)
-            SongCommentsMenuButton(track: track, showsIcons: true) {
-                onOpenComments(track)
-            }
-            Divider()
             Button {
-                airPlayRequest += 1
+                Task { await account.toggleLike(trackID: track.id) }
             } label: {
-                Label("AirPlay", systemImage: "airplayaudio")
+                Label(account.isLiked(track.id) ? "取消收藏" : "收藏",
+                      systemImage: account.isLiked(track.id) ? "heart.fill" : "heart")
             }
-
-            Button {
-                player.addToPlayNext(track)
-            } label: {
-                Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
-            }
-
-            #if os(iOS)
-            ManualMixMenuButton(player: player)
-
-            Button {
-                ringtoneTrack = track
-            } label: {
-                Label("截取铃声…", systemImage: "bell.fill")
-            }
-            #endif
-
             Button {
                 onOpenAddToPlaylist()
             } label: {
                 Label("加入歌单…", systemImage: "music.note.list")
             }
-
-            Divider()
-
             #if os(iOS)
+            Divider()
             SleepTimerMenu(player: player)
-
-            Divider()
             #endif
-
-            Button {
-                onOpenSoundEffects()
-            } label: {
-                Label("音效", systemImage: "waveform")
-            }
-
-            ListenTogetherMenuButton()
-
-            Menu {
-                Picker("模式", selection: $settings.visualizerMode) {
-                    ForEach(VisualizerMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                Toggle("显示可视化", isOn: $settings.visualizerEnabled)
-            } label: {
-                Label("可视化", systemImage: "waveform.circle")
-            }
-
-            Divider()
-
-            if track.id > 0 {
-                Button {
-                    Platform.copyToPasteboard(
-                        string: Upstream.songPageURL(id: track.id)?.absoluteString ?? ""
-                    )
-                    ToastCenter.shared.show(String(localized: "链接已复制"))
-                } label: {
-                    Label("复制链接", systemImage: "link")
-                }
-            }
         } label: {
             PlayerPlainActionLabel(systemImage: "ellipsis")
         }

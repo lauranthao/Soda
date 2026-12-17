@@ -57,7 +57,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>2</string>
+	<string>3</string>
 	<key>HAoMusicDistribution</key>
 	<string>sideload</string>
 	<key>LSRequiresIPhoneOS</key>
@@ -88,28 +88,12 @@
 			</dict>
 		</dict>
 	</dict>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>听歌识曲需要使用麦克风，录下周围正在播放的音乐来识别。录音只在识别时进行，不会保存或上传录音本身。</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>用于把分享的评论卡片保存到相册。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>当歌词时间轴与正在播放的录音对不上时，用设备端语音识别听一遍已下载或已缓存的歌曲，把歌词逐行重新对齐。识别只在本机进行，音频不会上传。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
-		<key>UISceneConfigurations</key>
-		<dict>
-			<key>CPTemplateApplicationSceneSessionRoleApplication</key>
-			<array>
-				<dict>
-					<key>UISceneConfigurationName</key>
-					<string>CarPlay</string>
-					<key>UISceneDelegateClassName</key>
-					<string>$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate</string>
-				</dict>
-			</array>
-		</dict>
 	</dict>
 	<key>UIBackgroundModes</key>
 	<array>

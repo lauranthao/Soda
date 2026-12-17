@@ -8,13 +8,13 @@ import UIKit
 
 /// Design tokens: color, radius, spacing, layout metrics.
 enum Theme {
-    /// The default accent red (#EC4949), tuned slightly warmer for macOS.
-    static let defaultAccentHex = "EC4949"
-    static let defaultAccent = Color(red: 0.925, green: 0.286, blue: 0.286) // #EC4949
+    /// The fixed Soda accent, a cyan blue (#0A9CC6).
+    static let defaultAccentHex = "0A9CC6"
+    static let defaultAccent = Color(red: 0.039, green: 0.612, blue: 0.776) // #0A9CC6
     /// Deep end of the default accent gradient (#C92929).
-    static let defaultAccentDeep = Color(red: 0.788, green: 0.161, blue: 0.161) // #C92929
+    static let defaultAccentDeep = Color(red: 0.027, green: 0.467, blue: 0.608) // #07779B
     /// Light end of the default accent gradient (#F75959).
-    static let defaultAccentLight = Color(red: 0.973, green: 0.357, blue: 0.357) // #F75959
+    static let defaultAccentLight = Color(red: 0.180, green: 0.714, blue: 0.863) // #2EB6DC
 
     /// The app's accent color (chen 2026-12-02: customizable in
     /// 设置 → 外观 → 强调色). Reads the stored custom color; without one
@@ -23,7 +23,7 @@ enum Theme {
     /// root when the stored color changes. Reads UserDefaults through
     /// `storedCustomAccentHex`, not the @MainActor singleton — a nonisolated
     /// static cannot touch MainActor-isolated state (primary #74).
-    static var accent: Color { resolveAccent(customHex: SettingsManager.storedCustomAccentHex) }
+    static var accent: Color { defaultAccent }
 
     /// Pure resolver so tests can cover it without the settings singleton.
     /// A stored custom colour is clamped on the way out (no purple,
@@ -59,7 +59,7 @@ enum Theme {
     /// Deep end of the accent. The fixed deep red for the default accent
     /// (unchanged look); a derived darkening for a custom accent.
     static var accentDeep: Color {
-        SettingsManager.hasStoredCustomAccent ? accent.darker(by: 0.15) : defaultAccentDeep
+        defaultAccentDeep
     }
 
     /// Text-safe accent: the color for accent *text and icons* — every
@@ -83,16 +83,12 @@ enum Theme {
     /// Text-safe destructive red: the same derivation as `accentText` but
     /// always from the default red — destructive actions never follow the
     /// custom accent (see `Theme.destructive`).
-    static var destructiveText: Color { textColor(baseHex: defaultAccentHex) }
+    static var destructiveText: Color { textColor(baseHex: "EC4949") }
 
     /// The effective accent as a hex string: the stored custom hex when it
     /// parses, else the default red.
     private static var effectiveAccentHex: String {
-        if let hex = SettingsManager.storedCustomAccentHex,
-           let clamped = Color.clampedAccentHex(for: hex) {
-            return clamped
-        }
-        return defaultAccentHex
+        defaultAccentHex
     }
 
     /// Builds a scheme-aware Color from the light/dark text-safe variants
@@ -131,7 +127,7 @@ enum Theme {
     /// Semantic red for errors and destructive actions. The app red
     /// (Theme.defaultAccent #EC4949), NOT system .red — and NOT the custom
     /// accent: deleting something must stay red whatever the accent is.
-    static let destructive = defaultAccent
+    static let destructive = Color(red: 0.925, green: 0.286, blue: 0.286) // #EC4949
 
     /// Card fill / stroke washes, from the two primary opacities the
     /// app already used everywhere: `wash` (0.06) is the resting
@@ -236,8 +232,7 @@ enum Theme {
     static var accentGradient: LinearGradient {
         LinearGradient(
             colors: [
-                SettingsManager.hasStoredCustomAccent
-                    ? accent.lighter(by: 0.08) : defaultAccentLight,
+                defaultAccentLight,
                 accentDeep,
             ],
             startPoint: .topLeading, endPoint: .bottomTrailing
@@ -757,12 +752,8 @@ extension View {
     /// keep a clear row background — glass under a card would
     /// double the surface.
     func settingsGlassRow() -> some View {
-        listRowBackground(
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                Rectangle().fill(Theme.Surface.settingsGlassFill)
-            }
-        )
+        // Soda: plain grouped rows, no glass face.
+        listRowBackground(Theme.Surface.cardFill)
     }
 }
 

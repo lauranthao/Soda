@@ -104,16 +104,16 @@ enum SettingsCatalog {
             SettingsCatalogGroup(title: "播放器", items: [
                 SettingsCatalogItem(
                     route: .playback, icon: "waveform", title: "播放",
-                    subtitle: "音质、音效、播放行为",
-                    keywords: ["音质", "音效", "常亮", "摇一摇", "优选", "续播", "码率", "自动续播", "实测码率"]),
+                    subtitle: "音质",
+                    keywords: ["音质"]),
                 SettingsCatalogItem(
                     route: .playerAppearance, icon: "paintbrush", title: "播放器外观",
                     subtitle: "播放页模式、可视化、背景画质",
                     keywords: ["播放页模式", "横屏", "可视化", "背景画质", "封面", "专辑"]),
                 SettingsCatalogItem(
                     route: .lyrics, icon: "quote.bubble", title: "歌词",
-                    subtitle: "翻译、逐字、风格、提前量",
-                    keywords: ["翻译", "逐字", "读音", "风格", "渲染", "提前量", "AirPlay", "评论", "文字 PV"]),
+                    subtitle: "翻译、逐字",
+                    keywords: ["翻译", "逐字"]),
             ]),
             SettingsCatalogGroup(title: "系统歌词", items: [
                 SettingsCatalogItem(
@@ -329,60 +329,6 @@ struct SettingsPlaybackPage: View {
                 Text("无损与 Hi-Res 未开通时自动回落到可用音质")
             }
             .settingsGlassRow()
-            #if os(iOS)
-            Section {
-                NavigationLink(value: SettingsView.SettingsPage.soundEffects) {
-                    HStack {
-                        Text("音效")
-                        Spacer()
-                        Text(settings.soundEffectPreset.displayName)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityValue(settings.soundEffectPreset.displayName)
-                .accessibilityIdentifier("settingsSoundEffectsButton")
-                Toggle("播放页常亮", isOn: $settings.keepNowPlayingAwake)
-            }
-            .settingsGlassRow()
-            Section {
-                Toggle("摇一摇切换横竖屏", isOn: $settings.shakeToRotate)
-            } footer: {
-                Text("开启后系统的摇一摇撤销将不可用")
-            }
-            .settingsGlassRow()
-            // Batch leg A item 13 相似歌曲自动播放：default OFF; never
-            // while 心动模式 / 私人漫游 / offline queue — the player
-            // enforces that, this is only the switch.
-            Section {
-                Toggle("播完自动续播相似歌曲", isOn: $settings.similarAutoplay)
-            } footer: {
-                Text("心动模式、私人漫游、离线队列下不触发")
-            }
-            .settingsGlassRow()
-            // Smart shuffle + same-album gapless. The smart switch
-            // also lives on the queue page next to the mode buttons;
-            // both switches here are the same settings.
-            Section {
-                Toggle("智能随机", isOn: $settings.smartShuffleEnabled)
-                Toggle("同专辑无缝衔接", isOn: $settings.albumGaplessEnabled)
-            } footer: {
-                Text("智能随机在随机播放时每 3 首穿插 1 首相似歌曲；无缝衔接只在顺序播放同专辑相邻曲时生效，AutoMix 开启时以 AutoMix 为准")
-            }
-            .settingsGlassRow()
-            // Batch leg A opt 6 智能音质选择：measured bitrate beats
-            // the declared tier (see PlayerService.measuredQuality).
-            Section {
-                Toggle("按实测码率显示音质", isOn: $settings.smartQualityMeasured)
-            } footer: {
-                Text("按实际码率定档位，不轻信平台标注")
-            }
-            .settingsGlassRow()
-            #endif
-            #if os(macOS)
-            AutoMixSettingsSection()
-            #elseif os(iOS)
-            AutoMixSettingsSectionIOS()
-            #endif
         }
     }
 }
@@ -463,91 +409,12 @@ struct SettingsLyricsPage: View {
 
     var body: some View {
         SettingsSubPage(title: "歌词") {
-            #if os(iOS)
-            Section {
-                Toggle("左滑歌词查看评论", isOn: $settings.swipeToComments)
-            } footer: {
-                Text("关闭后仍可在播放页菜单中「查看评论」")
-            }
-            .settingsGlassRow()
-            #endif
             Section {
                 Toggle("显示歌词翻译", isOn: $settings.showLyricsTranslation)
                 Toggle("逐字歌词（卡拉OK）", isOn: $settings.verbatimLyrics)
-                Picker("歌词简繁", selection: $settings.lyricScript) {
-                    ForEach(LyricScript.allCases) { script in
-                        Text(script.displayName).tag(script)
-                    }
-                }
-                Picker("日文歌词读音", selection: $settings.lyricsAnnotation) {
-                    ForEach(LyricsAnnotation.allCases) { annotation in
-                        Text(annotation.displayName).tag(annotation)
-                    }
-                }
-                // Batch leg A (2026-12-06): lyric style / renderer / offset.
-                Picker("歌词风格", selection: $settings.lyricStyle) {
-                    ForEach(LyricStyle.allCases) { style in
-                        Text(style.displayName).tag(style)
-                    }
-                }
-                if settings.lyricStyle == .textPV {
-                    Picker("文字 PV 模板", selection: $settings.textPVTemplate) {
-                        ForEach(SettingsManager.textPVTemplateNames.indices, id: \.self) { index in
-                            Text(SettingsManager.textPVTemplateNames[index]).tag(index)
-                        }
-                    }
-                }
-                Picker("歌词渲染", selection: $settings.lyricRenderer) {
-                    ForEach(LyricRenderer.allCases) { renderer in
-                        Text(renderer.displayName).tag(renderer)
-                    }
-                }
-                // One line: label, value, stepper.
-                HStack(spacing: Theme.Spacing.small) {
-                    Text("歌词提前量")
-                    Spacer()
-                    SettingsValueCapsule(text: lyricOffsetLabel)
-                    Stepper("歌词提前量", value: $settings.lyricOffsetMs,
-                            in: SettingsManager.lyricOffsetRangeMs,
-                            step: SettingsManager.lyricOffsetStepMs)
-                        .labelsHidden()
-                        .fixedSize()
-                }
-                // One line: label, slider, value.
-                HStack(spacing: Theme.Spacing.small) {
-                    Text("歌词字号")
-                    Slider(value: $settings.lyricsFontScale,
-                           in: SettingsManager.lyricsFontScaleRange,
-                           step: SettingsManager.lyricsFontScaleStep) { editing in
-                        // The value previews live; the disk write
-                        // waits for the finger to lift.
-                        if !editing { settings.flushDeferredSettingsWrites() }
-                    }
-                        .labelsHidden()
-                    SettingsValueCapsule(text: lyricsFontScaleLabel)
-                }
-                #if os(iOS)
-                // Batch leg A opt 3 AirPlay 歌词延迟自动对齐。
-                Toggle("AirPlay 时按输出延迟对齐歌词", isOn: $settings.airPlayLyricLatency)
-                #endif
-            } footer: {
-                Text("歌词会自动按实际音频对齐；提前量是在自动对齐之上的手动微调：正值歌词更早，负值歌词延后")
             }
             .settingsGlassRow()
         }
-    }
-
-    /// Lyric offset label: "自动" at zero (automatic alignment only),
-    /// else the manual trim on top of it.
-    private var lyricOffsetLabel: String {
-        let ms = settings.lyricOffsetMs
-        if ms == 0 { return "自动" }
-        return ms > 0 ? "提前 \(ms)ms" : "延后 \(-ms)ms"
-    }
-
-    /// Lyrics font size label: "1.0×" at the default.
-    private var lyricsFontScaleLabel: String {
-        String(format: "%.1f×", settings.lyricsFontScale)
     }
 }
 

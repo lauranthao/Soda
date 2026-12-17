@@ -657,149 +657,38 @@ struct TrackRow: View {
 
     @ViewBuilder
     private var contextMenuItems: some View {
+        // Soda: play / download / favorite / add to playlist only.
+        // Local songs keep 移除 and own playlists keep 删除 — without
+        // them those songs could not be managed at all.
+        Button("播放") { onPlay() }
         if isLocal {
-            // A song imported on this device: only play, play next, and
-            // remove. Download / like / add-to-playlist / share have no
-            // meaning for it; the remaining entries below are already
-            // excluded for it by their own guards (negative id, album id 0,
-            // artist id 0), so they are not listed here either.
-            Button("播放") { onPlay() }
-            Button("下一首播放") {
-                PlayerService.shared.addToPlayNext(track)
-            }
             if let onRemove {
                 Button("移除", role: .destructive) { onRemove() }
             }
         } else {
-        Button("播放") { onPlay() }
-        TrackDownloadActions(track: track)
-        Button("下一首播放") {
-            PlayerService.shared.addToPlayNext(track)
-        }
-        // Other platforms' copies of this recording (merged search):
-        // one entry per platform that has it, never the shown copy.
-        // No section when this is the only copy — a version menu with
-        // a single entry would only restate the row itself.
-        let otherVersions = versions.filter { $0.item.id != track.id }
-        if !otherVersions.isEmpty, let onPlayVersion {
-            Divider()
-            ForEach(otherVersions, id: \.item.id) { hit in
-                Button("在\(hit.provider.name)播放") {
-                    onPlayVersion(hit.item)
-                }
+            TrackDownloadActions(track: track)
+            Button(rowState.isLiked ? "取消收藏" : "收藏") {
+                Task { await AccountStore.shared.toggleLike(trackID: track.id) }
             }
-        }
-        Divider()
-        Button("收藏到歌单…") {
-            addToPlaylistTrack = track
-        }
-        if let pid = removableFromPlaylistID {
-            Button("从歌单中删除", role: .destructive) {
-                Task {
-                    do {
-                        try await MusicAPI.playlistTracks(op: "del", playlistID: pid, trackIDs: [track.id])
-                        onRemoved?()
-                        ToastCenter.shared.show(String(localized: "已从歌单中删除"))
-                    } catch {
-                        ToastCenter.shared.show(error.localizedDescription)
-                    }
-                }
+            Button("加入歌单…") {
+                addToPlaylistTrack = track
             }
-        }
-        // 不感兴趣 / 屏蔽歌手: HAo's local list (BlockedContentStore),
-        // consulted by 推荐 / 漫游 / 搜索 only — a playlist or artist
-        // page the listener opened still shows the song. Local songs
-        // never enter those feeds, so they get no entry. On the daily
-        // recommendations the same tap also asks NetEase for a
-        // replacement, as before; the local block lands either way, so
-        // a failed replacement request never loses the mark.
-        if !isLocal {
-            if BlockedContentStore.shared.isSongBlocked(track) {
-                Button(String(localized: "取消不感兴趣")) {
-                    BlockedContentStore.shared.unblockSong(matching: track)
-                    ToastCenter.shared.show(String(localized: "已取消不感兴趣"))
-                }
-            } else {
-                Button(String(localized: "不感兴趣")) {
-                    BlockedContentStore.shared.blockSong(track)
-                    if !rowState.isLiked, let onRecommendationReplaced {
-                        guard !isReplacingRecommendation else { return }
-                        let trackID = track.id
-                        replacingRecommendationIDs.insert(trackID)
-                        Task {
-                            defer { replacingRecommendationIDs.remove(trackID) }
-                            do {
-                                let replacement = try await MusicAPI.dislikeRecommendedSong(id: track.id)
-                                onRecommendationReplaced(replacement)
-                                ToastCenter.shared.show(String(localized: "已减少推荐"))
-                            } catch {
-                                ToastCenter.shared.show(error.localizedDescription)
-                            }
-                        }
-                    } else {
-                        ToastCenter.shared.show(String(localized: "已加入不感兴趣，推荐、漫游和搜索不再出现"))
-                    }
-                }
-                .disabled(isReplacingRecommendation)
-            }
-            let blockableArtists = track.artists.filter {
-                !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }
-            if !blockableArtists.isEmpty {
-                Menu {
-                    // Artist ids can repeat (0 on some platforms'
-                    // search tracks), so identity is the position.
-                    ForEach(Array(blockableArtists.enumerated()), id: \.offset) { _, artist in
-                        if BlockedContentStore.shared.isArtistBlocked(name: artist.name) {
-                            Button(String(localized: "解除屏蔽：\(artist.name)")) {
-                                BlockedContentStore.shared.unblockArtist(named: artist.name)
-                                ToastCenter.shared.show(String(localized: "已解除屏蔽 \(artist.name)"))
-                            }
-                        } else {
-                            Button(String(localized: "屏蔽歌手：\(artist.name)")) {
-                                BlockedContentStore.shared.blockArtist(
-                                    artist, provider: track.provider ?? .netease)
-                                ToastCenter.shared.show(String(localized: "已屏蔽 \(artist.name)，推荐、漫游和搜索不再出现"))
-                            }
+            if let pid = removableFromPlaylistID {
+                Button("从歌单中删除", role: .destructive) {
+                    Task {
+                        do {
+                            try await MusicAPI.playlistTracks(op: "del", playlistID: pid, trackIDs: [track.id])
+                            onRemoved?()
+                            ToastCenter.shared.show(String(localized: "已从歌单中删除"))
+                        } catch {
+                            ToastCenter.shared.show(error.localizedDescription)
                         }
                     }
-                } label: {
-                    Text("屏蔽歌手")
                 }
             }
-        }
-        TrackBlacklistMenu(track: track)
-        SongCommentsMenuButton(track: track) {
-            commentsTrack = track
-        }
-        // 歌曲百科（batch 腿 A item 9）：只对网易歌曲开放——百科端点是
-        // 网易的，非网易曲目不出现，绝不留点了没反应的死入口。
-        if track.isNetEaseResolvable {
-            Button("歌曲百科") { songWikiTrack = track }
-        }
-        Divider()
-        if track.album.id != 0 {
-            Button("查看专辑") {
-                openDestination(.album(track.album.id, nil))
-            }
-        }
-        ForEach(track.artists.filter { $0.id != 0 && !$0.name.isEmpty }.prefix(3)) { artist in
-            Button("查看歌手：\(artist.name)") {
-                openDestination(.artist(artist.id, nil))
-            }
-        }
-        Divider()
-        // The shared link is a NetEase song page: platform tracks carry
-        // stable negative ids, for which that URL is a dead link, so the
-        // entry only appears for NetEase ids.
-        if track.id > 0 {
-            Button("复制链接") {
-                Platform.copyToPasteboard(string: Upstream.songPageURL(id: track.id)?.absoluteString ?? "")
-                ToastCenter.shared.show(String(localized: "链接已复制"))
-            }
-        }
         }
     }
+
 }
 
 // MARK: - Playing indicator

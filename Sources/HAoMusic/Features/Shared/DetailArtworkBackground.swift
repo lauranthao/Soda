@@ -148,7 +148,7 @@ struct DetailArtworkBackground: ViewModifier {
     }
 
     /// No artwork, no background: the page keeps its existing surface.
-    private var isActive: Bool { enabled && artworkURL != nil }
+    private var isActive: Bool { false } // Soda: no cover tint
 
     func body(content: Content) -> some View {
         content

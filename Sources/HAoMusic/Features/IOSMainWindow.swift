@@ -107,9 +107,8 @@ public struct IOSMainWindow: View {
     /// player, so turning the phone never strands the listener
     /// with no way to switch tabs or reach the player.
     private var isCoverFlowOnScreen: Bool {
-        isPhoneLandscape
-            && PhoneCoverFlow.Page(tab: selectedTab,
-                                   path: binding(for: selectedTab).wrappedValue) != nil
+        // Soda: no landscape cover flow.
+        false
     }
 
     /// The app's intended scheme, read on this ancestor so the search-active
@@ -175,9 +174,8 @@ public struct IOSMainWindow: View {
     public init() {}
 
     private func refreshDynamicTint() {
-        dynamicTint = artworkStore.trackID == nil ? nil
-            : DynamicArtworkTint.make(from: artworkStore.colors,
-                                      darkScheme: resolvedColorScheme == .dark)
+        // Soda: no cover tint on the chrome.
+        dynamicTint = nil
     }
 
     public var body: some View {
@@ -632,38 +630,6 @@ public struct IOSMainWindow: View {
                 // and it never touches the status bar.
                 .overlay {
                     CoverFlightOverlay(store: coverFlightStore)
-                }
-                // Landscape Cover Flow (Phase 9, N11; 2026-12-06): the view
-                // is mounted whenever the stack's
-                // top page has a row — portrait and landscape — and the
-                // row itself gates on the laid-out size. Mounting it only
-                // in landscape rebuilt the row at every rotation, so a
-                // queue that landed while portrait never reached the row.
-                // The push runs on the same 0.38s curve as a page push.
-                .overlay {
-                    let path = binding(for: selectedTab)
-                    Group {
-                        if let page = PhoneCoverFlow.Page(tab: selectedTab, path: path.wrappedValue) {
-                            PhoneCoverFlow(
-                                page: page,
-                                previous: path.wrappedValue.isEmpty ? nil
-                                    : PhoneCoverFlow.Page(tab: selectedTab, path: Array(path.wrappedValue.dropLast())),
-                                onBack: path.wrappedValue.isEmpty ? nil : { _ = path.wrappedValue.popLast() },
-                                current: coverFlowShortcut(path: path.wrappedValue),
-                                onShortcut: applyShortcut,
-                                onLeaveShortcut: applyShortcut,
-                                pageAfter: coverFlowPage(after:),
-                                selectedTab: selectedTab,
-                                path: path,
-                                openDestination: openDestination)
-                                .transition(coverFlowTransition)
-                        }
-                    }
-                    // Cover Flow is pushed over ordinary pages as it comes and goes, as the pages below are.
-                    .animation(reduceMotion ? Animation.easeInOut(duration: 0.25)
-                                : Animation.timingCurve(0.32, 0.72, 0, 1,
-                                                       duration: CoverFlowFlip.Timing.slide),
-                               value: PhoneCoverFlow.Page(tab: selectedTab, path: path.wrappedValue) != nil)
                 }
         }
     }

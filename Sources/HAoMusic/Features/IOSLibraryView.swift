@@ -565,23 +565,41 @@ struct IOSLibraryView: View {
         smartPlaylists.applyRecents(plays)
     }
 
-    private func createdPlaylistList(_ playlists: [PlaylistSummary], provider: MusicProvider? = nil) -> some View {
-        SectionShelfScroll(rowHeight: Theme.Layout.coverShelfHeight) {
-            ForEach(playlists) { playlist in
-                NavigationLink(value: Destination.playlist(playlist.id, provider)) {
-                    CoverCardBody(
-                        coverURL: playlist.coverURL?.resizedImageURL(384),
-                        coverFlight: true,
-                        title: playlist.name,
-                        subtitle: "\(playlist.trackCount) 首",
-                        playCount: playlist.playCount,
-                        titleLineLimit: Theme.Layout.shelfTitleLineLimit,
-                        titleFont: Theme.Typography.homeCardTitle
-                    )
+    // Soda: playlists as plain vertical rows, not cover shelves.
+    private func playlistRow(_ playlist: PlaylistSummary, provider: MusicProvider? = nil) -> some View {
+        NavigationLink(value: Destination.playlist(playlist.id, provider)) {
+            HStack(spacing: Theme.Spacing.control) {
+                CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(160))
+                    .frame(width: 52, height: 52)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
+                VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
+                    Text(playlist.name)
+                        .font(Theme.Typography.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("\(playlist.trackCount) 首歌曲")
+                        .font(Theme.Typography.secondary)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.interactiveCard)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, Theme.Spacing.small)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func createdPlaylistList(_ playlists: [PlaylistSummary], provider: MusicProvider? = nil) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(playlists) { playlist in
+                playlistRow(playlist, provider: provider)
             }
         }
+        .padding(.horizontal, Theme.Layout.contentInset)
     }
 
     private func smartPlaylistList(_ playlists: [SmartPlaylist]) -> some View {
@@ -629,43 +647,22 @@ struct IOSLibraryView: View {
         .padding(.horizontal, Theme.Layout.contentInset)
     }
 
-    /// One flat shelf across platforms; each card names its platform
-    /// and opens under that platform.
     private func mergedPlaylistShelf(_ items: [(MusicProvider, PlaylistSummary)]) -> some View {
-        SectionShelfScroll(rowHeight: Theme.Layout.coverShelfHeight) {
+        LazyVStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                NavigationLink(value: Destination.playlist(item.1.id, item.0)) {
-                    CoverCardBody(
-                        coverURL: item.1.coverURL?.resizedImageURL(384),
-                        coverFlight: true,
-                        title: item.1.name,
-                        subtitle: "\(item.0.shortName) · \(item.1.trackCount) 首",
-                        playCount: item.1.playCount,
-                        titleLineLimit: Theme.Layout.shelfTitleLineLimit,
-                        titleFont: Theme.Typography.homeCardTitle
-                    )
-                }
-                .buttonStyle(.interactiveCard)
+                playlistRow(item.1, provider: item.0)
             }
         }
+        .padding(.horizontal, Theme.Layout.contentInset)
     }
 
     private func playlistShelf(_ playlists: [PlaylistSummary], provider: MusicProvider? = nil) -> some View {
-        SectionShelfScroll(rowHeight: Theme.Layout.coverShelfHeight) {
+        LazyVStack(spacing: 0) {
             ForEach(playlists) { playlist in
-                NavigationLink(value: Destination.playlist(playlist.id, provider)) {
-                    CoverCardBody(
-                        coverURL: playlist.coverURL?.resizedImageURL(384),
-                        coverFlight: true,
-                        title: playlist.name,
-                        playCount: playlist.playCount,
-                        titleLineLimit: Theme.Layout.shelfTitleLineLimit,
-                        titleFont: Theme.Typography.homeCardTitle
-                    )
-                }
-                .buttonStyle(.interactiveCard)
+                playlistRow(playlist, provider: provider)
             }
         }
+        .padding(.horizontal, Theme.Layout.contentInset)
     }
 
     private func aggregateAlbumShelf(_ albums: [CollectedItem<AlbumSummary>]) -> some View {

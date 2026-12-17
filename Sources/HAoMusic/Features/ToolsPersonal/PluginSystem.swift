@@ -302,22 +302,9 @@ final class PluginStore: ObservableObject {
     /// 播放状态入口：由 App 根视图监听 currentTrack / isPlaying
     /// 后转发进来。同歌重复通知不重复触发 onTrackChange。
     func playbackChanged(track: Track?, isPlaying: Bool) {
-        if let track, track.id != lastTrackID {
-            lastTrackID = track.id
-            let payload: [String: Any] = [
-                "id": track.id,
-                "name": track.name,
-                "artists": track.artistNames,
-                "album": track.album.name,
-                "duration": track.duration,
-            ]
-            dispatch(hook: "onTrackChange", argument: payload)
-        }
-        if isPlaying != lastPlaying {
-            lastPlaying = isPlaying
-            dispatch(hook: "onPlayStateChange",
-                     argument: ["isPlaying": isPlaying, "trackID": track?.id ?? 0])
-        }
+        // Soda: plugin hooks are stopped; only the last-seen state is kept.
+        if let track { lastTrackID = track.id }
+        lastPlaying = isPlaying
     }
 
     private func dispatch(hook: String, argument: [String: Any]) {
