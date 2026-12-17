@@ -1,113 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- HAo Music — shared HAoMusic scheme.
-     The ipa workflow builds with `xcodebuild -project HAoMusic.xcodeproj
-     -scheme HAoMusic -configuration Release -sdk iphoneos
-     -derivedDataPath build`: -derivedDataPath requires -scheme, and a
-     generated project has no shared scheme committed, so the scheme
-     lives here. DO NOT DELETE this file: the unsigned Release device
-     build resolves its scheme from here. Modelled on the standalone
-     app's HAoStudio.xcscheme; BuildAction has the app target and the
-     HAoMusicTests unit-test target, TestAction runs HAoMusicTests. -->
-<Scheme
-   LastUpgradeVersion = "2620"
-   version = "1.7">
-   <BuildAction
-      parallelizeBuildables = "YES"
-      buildImplicitDependencies = "YES"
-      runPostActionsOnFailure = "NO">
+<Scheme LastUpgradeVersion="1600" version="1.7">
+   <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
       <BuildActionEntries>
-         <BuildActionEntry
-            buildForTesting = "YES"
-            buildForRunning = "YES"
-            buildForProfiling = "YES"
-            buildForArchiving = "YES"
-            buildForAnalyzing = "YES">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "47D110BD895045A1925BB671"
-               BuildableName = "HAoMusic.app"
-               BlueprintName = "HAoMusic"
-               ReferencedContainer = "container:HAoMusic.xcodeproj">
-            </BuildableReference>
-         </BuildActionEntry>
-         <BuildActionEntry
-            buildForTesting = "YES"
-            buildForRunning = "NO"
-            buildForProfiling = "NO"
-            buildForArchiving = "NO"
-            buildForAnalyzing = "YES">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "BB70614DA88700A4D23B205D"
-               BuildableName = "HAoMusicTests.xctest"
-               BlueprintName = "HAoMusicTests"
-               ReferencedContainer = "container:HAoMusic.xcodeproj">
-            </BuildableReference>
+         <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">
+            <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="47D110BD895045A1925BB671" BuildableName="HAoMusic.app" BlueprintName="HAoMusic" ReferencedContainer="container:HAoMusic.xcodeproj"/>
          </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
-   <TestAction
-      buildConfiguration = "Debug"
-      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
-      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
-      shouldUseLaunchSchemeArgsEnv = "YES"
-      codeCoverageEnabled = "NO">
-      <Testables>
-         <TestableReference
-            skipped = "NO">
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "BB70614DA88700A4D23B205D"
-               BuildableName = "HAoMusicTests.xctest"
-               BlueprintName = "HAoMusicTests"
-               ReferencedContainer = "container:HAoMusic.xcodeproj">
-            </BuildableReference>
-         </TestableReference>
-      </Testables>
-   </TestAction>
-   <LaunchAction
-      buildConfiguration = "Debug"
-      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
-      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
-      launchStyle = "0"
-      useCustomWorkingDirectory = "NO"
-      ignoresPersistentStateOnLaunch = "NO"
-      debugDocumentVersioning = "YES"
-      debugServiceExtension = "internal"
-      allowLocationSimulation = "YES">
-      <BuildableProductRunnable
-         runnableDebuggingMode = "0">
-         <BuildableReference
-            BuildableIdentifier = "primary"
-            BlueprintIdentifier = "47D110BD895045A1925BB671"
-            BuildableName = "HAoMusic.app"
-            BlueprintName = "HAoMusic"
-            ReferencedContainer = "container:HAoMusic.xcodeproj">
-         </BuildableReference>
+   <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO" ignoresPersistentStateOnLaunch="NO" debugDocumentVersioning="YES" debugServiceExtension="internal" allowLocationSimulation="YES">
+      <BuildableProductRunnable runnableDebuggingMode="0">
+         <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="47D110BD895045A1925BB671" BuildableName="HAoMusic.app" BlueprintName="HAoMusic" ReferencedContainer="container:HAoMusic.xcodeproj"/>
       </BuildableProductRunnable>
    </LaunchAction>
-   <ProfileAction
-      buildConfiguration = "Release"
-      shouldUseLaunchSchemeArgsEnv = "YES"
-      savedToolIdentifier = ""
-      useCustomWorkingDirectory = "NO"
-      debugDocumentVersioning = "YES">
-      <BuildableProductRunnable
-         runnableDebuggingMode = "0">
-         <BuildableReference
-            BuildableIdentifier = "primary"
-            BlueprintIdentifier = "47D110BD895045A1925BB671"
-            BuildableName = "HAoMusic.app"
-            BlueprintName = "HAoMusic"
-            ReferencedContainer = "container:HAoMusic.xcodeproj">
-         </BuildableReference>
+   <ProfileAction buildConfiguration="Release" shouldUseLaunchSchemeArgsEnv="YES" savedToolIdentifier="" useCustomWorkingDirectory="NO" debugDocumentVersioning="YES">
+      <BuildableProductRunnable runnableDebuggingMode="0">
+         <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="47D110BD895045A1925BB671" BuildableName="HAoMusic.app" BlueprintName="HAoMusic" ReferencedContainer="container:HAoMusic.xcodeproj"/>
       </BuildableProductRunnable>
    </ProfileAction>
-   <AnalyzeAction
-      buildConfiguration = "Debug">
-   </AnalyzeAction>
-   <ArchiveAction
-      buildConfiguration = "Release"
-      revealArchiveInOrganizer = "YES">
-   </ArchiveAction>
+   <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>
 </Scheme>

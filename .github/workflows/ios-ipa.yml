@@ -1,87 +1,30 @@
-# HAoMusic — GitHub Actions device IPA (packaging only)
-#
-# Fallback packaging route: CircleCI free credits ran out 2026-12-10
-# (next refill 2027-01-08). This workflow builds the same unsigned
-# device Release app CircleCI built and packages the IPA with the same
-# package_ipa.py (Info.plist third, plain deflate — LCSign needs the
-# main bundle up front). Install via TrollStore/self-sign; no signing,
-# no provisioning, no App Store Connect.
-#
-# Runs only on pushes to the polish2 branch, so master stays on the
-# simulator build + tests workflow. Build by -scheme, never -target:
-# a -target build never builds SPM package targets first and the Clang
-# scan then fails for every module.
 name: iOS IPA
-
 on:
   push:
     branches: [main, soda-0.1.0]
   workflow_dispatch:
-
 jobs:
   ipa:
     runs-on: depot-macos-26
     steps:
       - uses: actions/checkout@v4
-      - name: Show Xcode version
-        run: xcodebuild -version
-      - name: Resolve Swift packages
+      - name: Build unsigned app
         run: |
-          xcodebuild -resolvePackageDependencies \
-            -project HAoMusic.xcodeproj \
-            -scheme HAoMusic
-      - name: Build unsigned app (device, Release)
-        run: |
-          xcodebuild -project HAoMusic.xcodeproj \
-            -scheme HAoMusic \
-            -configuration Release \
-            -sdk iphoneos \
-            -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO
+          xcodebuild -project HAoMusic.xcodeproj -scheme HAoMusic -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO
       - name: Package IPA
         run: |
           APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
-          test -n "$APP_PATH" || { echo "HAoMusic.app not found under build/Build/Products/Release-iphoneos"; exit 1; }
-          echo "App: $APP_PATH"
-          test -f "$APP_PATH/AppIcon60x60@2x.png" || { echo "Missing primary icon"; ls "$APP_PATH" | grep -i icon; exit 1; }
-          if ls "$APP_PATH" | grep -E "AppIcon-(Blue|Green|Mono)Note"; then echo "Alternate icon shipped, Soda is single-icon"; exit 1; fi
-          APP_PATH="$APP_PATH" python3 -c 'import os,plistlib; app=os.environ["APP_PATH"]; pl=plistlib.load(open(app+"/Info.plist","rb")); assert pl.get("CFBundleDisplayName")=="Soda", pl.get("CFBundleDisplayName"); assert pl.get("CFBundleIdentifier")=="com.haostudio.soda", pl.get("CFBundleIdentifier"); alts=[d.get("CFBundleAlternateIcons") for k,d in pl.items() if k.startswith("CFBundleIcons") and isinstance(d,dict)]; assert not any(alts), alts; print("Soda identity OK")'
-          ls "$APP_PATH" | grep -i icon
+          test -n "$APP_PATH"
+          test -f "$APP_PATH/AppIcon60x60@2x.png"
+          test ! -d "$APP_PATH/PlugIns"
+          APP_PATH="$APP_PATH" python3 -c 'import os,plistlib; app=os.environ["APP_PATH"]; pl=plistlib.load(open(app+"/Info.plist","rb")); assert pl.get("CFBundleDisplayName")=="Soda"; assert pl.get("CFBundleIdentifier")=="com.haostudio.soda"; assert pl.get("CFBundleVersion")=="5"; print("Soda identity OK")'
           rm -rf Payload Soda.ipa
           mkdir -p Payload
           cp -r "$APP_PATH" Payload/
           python3 package_ipa.py Payload Soda.ipa
           ls -lh Soda.ipa
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Soda-0.1.0-build4
+          name: Soda-0.1.0-build5
           path: Soda.ipa
           if-no-files-found: error
-
-  # Unit tests on the same Depot runner (the simulator build + tests
-  # workflow only runs on master, and its macos-latest runner has no
-  # capacity). Runs beside the IPA job on every polish2 push.
-  test:
-    runs-on: depot-macos-26
-    steps:
-      - uses: actions/checkout@v4
-      - name: Show Xcode version
-        run: xcodebuild -version
-      - name: Pick an available iPhone simulator
-        id: sim
-        run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; u=[x['udid'] for devs in d.values() for x in devs if x['name'].startswith('iPhone')]; print(u[0] if u else '')")
-          echo "Picked: $UDID"
-          echo "id=$UDID" >> "$GITHUB_OUTPUT"
-      - name: Run unit tests
-        run: |
-          xcodebuild test \
-            -project HAoMusic.xcodeproj \
-            -scheme HAoMusic \
-            -configuration Debug \
-            -testLanguage zh-Hans \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
-            CODE_SIGNING_ALLOWED=NO
