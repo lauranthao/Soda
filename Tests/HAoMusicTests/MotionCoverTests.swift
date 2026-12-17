@@ -219,7 +219,7 @@ final class MotionCoverTests: XCTestCase {
 
     @MainActor
     func testWidgetChannelConstants() {
-        XCTAssertEqual(WidgetBridge.appGroupID, "group.com.haostudio.music")
+        XCTAssertEqual(WidgetBridge.appGroupID, "group.com.haostudio.soda")
         XCTAssertEqual(WidgetBridge.snapshotKey, "widget.nowPlaying.v2")
         XCTAssertEqual(WidgetBridge.widgetKind, "HAoNowPlayingWidget")
         let status = WidgetBridge.probe()

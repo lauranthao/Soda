@@ -262,7 +262,7 @@ struct HAoNowPlayingWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "HAoNowPlayingWidget", provider: NowPlayingWidgetProvider()) { entry in
             NowPlayingWidgetView(entry: entry)
-                .widgetURL(URL(string: "haomusic://nowplaying"))
+                .widgetURL(URL(string: "soda://nowplaying"))
         }
         .configurationDisplayName("正在播放 · 歌词")
         .description("封面、歌词与播放控制，点按打开播放页")
@@ -280,7 +280,7 @@ struct HAoCoverWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "HAoCoverWidget", provider: NowPlayingWidgetProvider()) { entry in
             NowPlayingWidgetView(entry: entry, style: .cover)
-                .widgetURL(URL(string: "haomusic://nowplaying"))
+                .widgetURL(URL(string: "soda://nowplaying"))
         }
         .configurationDisplayName("正在播放 · 封面大图")
         .description("封面满幅，歌名与播放控制")
@@ -293,7 +293,7 @@ struct HAoMinimalWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "HAoMinimalWidget", provider: NowPlayingWidgetProvider()) { entry in
             NowPlayingWidgetView(entry: entry, style: .minimal)
-                .widgetURL(URL(string: "haomusic://nowplaying"))
+                .widgetURL(URL(string: "soda://nowplaying"))
         }
         .configurationDisplayName("正在播放 · 极简")
         .description("纯文字与歌词，干净克制")
@@ -306,7 +306,7 @@ struct HAoVinylWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "HAoVinylWidget", provider: NowPlayingWidgetProvider()) { entry in
             NowPlayingWidgetView(entry: entry, style: .vinyl)
-                .widgetURL(URL(string: "haomusic://nowplaying"))
+                .widgetURL(URL(string: "soda://nowplaying"))
         }
         .configurationDisplayName("正在播放 · 唱片")
         .description("圆形唱片封面与歌词")
@@ -320,7 +320,7 @@ struct HAoGlassWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "HAoGlassWidget", provider: NowPlayingWidgetProvider()) { entry in
             NowPlayingWidgetView(entry: entry, style: .glass)
-                .widgetURL(URL(string: "haomusic://nowplaying"))
+                .widgetURL(URL(string: "soda://nowplaying"))
         }
         .configurationDisplayName("正在播放 · 毛玻璃")
         .description("封面模糊背景与玻璃卡片")
@@ -333,7 +333,7 @@ struct HAoBigLyricWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "HAoBigLyricWidget", provider: NowPlayingWidgetProvider()) { entry in
             NowPlayingWidgetView(entry: entry, style: .bigLyric)
-                .widgetURL(URL(string: "haomusic://nowplaying"))
+                .widgetURL(URL(string: "soda://nowplaying"))
         }
         .configurationDisplayName("正在播放 · 歌词大字")
         .description("大号歌词占满，歌名小字")
@@ -346,7 +346,7 @@ struct HAoProgressWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "HAoProgressWidget", provider: NowPlayingWidgetProvider()) { entry in
             NowPlayingWidgetView(entry: entry, style: .progress)
-                .widgetURL(URL(string: "haomusic://nowplaying"))
+                .widgetURL(URL(string: "soda://nowplaying"))
         }
         .configurationDisplayName("正在播放 · 进度")
         .description("封面、进度条、剩余时间与音质")
@@ -359,7 +359,7 @@ struct HAoLockLyricWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "HAoLockLyricWidget", provider: NowPlayingWidgetProvider()) { entry in
             NowPlayingWidgetView(entry: entry, style: .lockLyric)
-                .widgetURL(URL(string: "haomusic://nowplaying"))
+                .widgetURL(URL(string: "soda://nowplaying"))
         }
         .configurationDisplayName("锁屏 · 歌词")
         .description("锁屏显示当前歌词行与播放按钮")

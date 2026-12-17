@@ -69,28 +69,26 @@ final class HomeCustomizationTests: XCTestCase {
     // MARK: - Tabs
 
     func testHideTabAndRefuseHidingTheLastVisibleTab() {
-        XCTAssertTrue(store.setTabVisible(key: "fm", visible: false))
-        XCTAssertFalse(store.isTabVisible(key: "fm"))
+        // Soda ships two tabs: search and library.
+        XCTAssertTrue(store.setTabVisible(key: "search", visible: false))
+        XCTAssertFalse(store.isTabVisible(key: "search"))
 
-        for key in ["home", "explore", "search", "library"] where key != "library" {
-            XCTAssertTrue(store.setTabVisible(key: key, visible: false))
-        }
         // One tab left: hiding it is refused, and the guard says so.
         XCTAssertFalse(store.canHideTab(key: "library"))
         XCTAssertFalse(store.setTabVisible(key: "library", visible: false))
         XCTAssertTrue(store.isTabVisible(key: "library"))
 
         // Re-showing a hidden tab is always allowed.
-        XCTAssertTrue(store.setTabVisible(key: "fm", visible: true))
+        XCTAssertTrue(store.setTabVisible(key: "search", visible: true))
     }
 
     func testMoveTabReorders() {
         // List onMove's destination counts the moved items when they
-        // sit before it (same rule as CustomSourceStore.move): moving
-        // index 0 to offset 2 lands it at final index 1, swapping
-        // with "explore" — it does NOT land at index 2.
+        // sit before it (same rule as CustomSourceStore.move): with
+        // the two shipped tabs, moving index 0 to offset 2 lands it
+        // at final index 1, swapping "search" with "library".
         store.moveTab(from: IndexSet(integer: 0), to: 2)
-        XCTAssertEqual(store.tabOrder, ["explore", "home", "fm", "search", "library"])
+        XCTAssertEqual(store.tabOrder, ["library", "search"])
     }
 
     func testGarbageStoredOrderFallsBackToDefault() {
@@ -105,7 +103,7 @@ final class HomeCustomizationTests: XCTestCase {
         store.setShelfVisible(.radarPlaylists, visible: false)
         store.setLibrarySectionVisible(.recents, visible: false)
         XCTAssertTrue(store.setTabVisible(key: "search", visible: false))
-        store.moveTab(from: IndexSet(integer: 4), to: 0)
+        store.moveTab(from: IndexSet(integer: 1), to: 0)
 
         store.resetToPlanC()
 

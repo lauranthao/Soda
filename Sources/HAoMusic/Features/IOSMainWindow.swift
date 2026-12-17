@@ -918,8 +918,8 @@ public struct IOSMainWindow: View {
     /// permission alive for the whole batch. This is the app's only
     /// `.onOpenURL` (Info.plist already declares the audio document types).
     private func handleOpenURL(_ url: URL) {
-        // 小组件点按：haomusic://nowplaying 打开播放页。
-        if url.scheme == "haomusic" {
+        // 小组件点按：soda://nowplaying 打开播放页。
+        if url.scheme == "soda" {
             if player.currentTrack != nil {
                 player.showNowPlaying = true
             }
