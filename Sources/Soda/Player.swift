@@ -10,6 +10,9 @@ import UIKit
 /// observe the clock now.
 @MainActor
 final class PlaybackClock: ObservableObject {
+    @Published var position: Double = 0
+    @Published var duration: Double = 0
+    @Published var activeLyricIndex: Int?
     var stamp = Date()
 }
 
@@ -33,11 +36,8 @@ final class Player: ObservableObject {
     @Published var queue: [Song] = []
     @Published var isPlaying = false
     @Published var isLoading = false
-    @Published var position: Double = 0
-    @Published var duration: Double = 0
     @Published var lyrics = SodaLyrics()
     @Published var lyricsLoading = false
-    @Published var activeLyricIndex: Int?
     @Published var error: String?
     @Published var shuffle = false
     @Published var eqPreset: EQPreset = EQPreset(rawValue: UserDefaults.standard.string(forKey: "eqPreset") ?? "") ?? .off {
