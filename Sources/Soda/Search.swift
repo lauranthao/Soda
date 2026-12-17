@@ -48,12 +48,22 @@ struct SearchPage {
     var songs: [Song] = []
     var failedPlatforms: [String] = []
     var hasMore = false
+    /// Next page to request per platform name; -1 means that platform is
+    /// exhausted. A failed platform keeps its page so retrying load-more
+    /// never skips a page of its results.
+    var nextPages: [String: Int] = [:]
+}
+
+struct PlatformPage {
+    var songs: [Song] = []
+    var rawCount = 0
+    var total = 0
 }
 
 enum SearchService {
     private static var cache: [String: (Date, [Song])] = [:]
     private static let cacheLock = NSLock()
-    static let pageSize = 20
+    static let pageSize = 30
 
     static func cached(_ keyword: String) -> [Song]? {
         cacheLock.lock(); defer { cacheLock.unlock() }
@@ -67,29 +77,60 @@ enum SearchService {
     /// can still return the full list.
     static func searchPage(_ keyword: String, page: Int,
                            onPartial: (@Sendable ([Song]) -> Void)? = nil) async -> SearchPage {
-        if page == 0, let hit = cached(keyword) {
+        await searchPage(keyword, pages: ["网易云": page, "QQ音乐": page, "酷狗": page],
+                         onPartial: onPartial)
+    }
+
+    /// One page per platform, each at its own page number. Platforms marked
+    /// -1 are exhausted and skipped; a platform that fails keeps its page
+    /// number in nextPages so the next load-more retries the same page
+    /// instead of silently skipping those songs. Partial results are never
+    /// cached, so a retry can still return the full list.
+    static func searchPage(_ keyword: String, pages: [String: Int],
+                           onPartial: (@Sendable ([Song]) -> Void)? = nil) async -> SearchPage {
+        let firstPage = pages.values.allSatisfy { $0 == 0 }
+        if firstPage, let hit = cached(keyword) {
             onPartial?(hit)
-            return SearchPage(songs: hit, failedPlatforms: [], hasMore: true)
+            return SearchPage(songs: hit, failedPlatforms: [], hasMore: true,
+                              nextPages: ["网易云": 1, "QQ音乐": 1, "酷狗": 1])
         }
         var groups: [[Song]] = []
         var failed: [String] = []
-        var anyFull = false
-        await withTaskGroup(of: (String, [Song]?).self) { group in
-            group.addTask { ("网易云", try? await netease(keyword, page: page)) }
-            group.addTask { ("QQ音乐", try? await qq(keyword, page: page)) }
-            group.addTask { ("酷狗", try? await kugou(keyword, page: page)) }
-            for await (name, songs) in group {
-                if let songs {
-                    if songs.count >= pageSize { anyFull = true }
-                    if !songs.isEmpty { groups.append(songs); onPartial?(merge(groups)) }
-                } else { failed.append(name) }
+        var nextPages: [String: Int] = [:]
+        await withTaskGroup(of: (String, Int, PlatformPage?).self) { group in
+            for (name, page) in pages where page >= 0 {
+                group.addTask {
+                    switch name {
+                    case "网易云": return (name, page, try? await neteasePage(keyword, page: page))
+                    case "QQ音乐": return (name, page, try? await qqPage(keyword, page: page))
+                    default: return (name, page, try? await kugouPage(keyword, page: page))
+                    }
+                }
+            }
+            for await (name, page, result) in group {
+                if let result {
+                    // hasMore is judged on the raw count before filtering,
+                    // and on the platform total when it reports one, so a
+                    // page with a few unusable rows does not end the list.
+                    let fetched = (page + 1) * pageSize
+                    let exhausted = result.rawCount < pageSize ||
+                        (result.total > 0 && fetched >= result.total)
+                    nextPages[name] = exhausted ? -1 : page + 1
+                    if !result.songs.isEmpty { groups.append(result.songs); onPartial?(merge(groups)) }
+                } else {
+                    failed.append(name)
+                    nextPages[name] = page
+                }
             }
         }
+        for (name, page) in pages where page < 0 { nextPages[name] = -1 }
         let out = merge(groups)
-        if page == 0, failed.isEmpty, !out.isEmpty {
+        if firstPage, failed.isEmpty, !out.isEmpty {
             cacheLock.lock(); cache[keyword.lowercased()] = (Date(), out); cacheLock.unlock()
         }
-        return SearchPage(songs: out, failedPlatforms: failed.sorted(), hasMore: anyFull)
+        let hasMore = nextPages.values.contains { $0 >= 0 }
+        return SearchPage(songs: out, failedPlatforms: failed.sorted(),
+                          hasMore: hasMore, nextPages: nextPages)
     }
 
     static func searchAll(_ keyword: String,
@@ -111,25 +152,36 @@ enum SearchService {
     }
 
     static func netease(_ keyword: String, page: Int = 0) async throws -> [Song] {
+        try await neteasePage(keyword, page: page).songs
+    }
+
+    static func neteasePage(_ keyword: String, page: Int = 0) async throws -> PlatformPage {
         let url = Net.url("https://music.163.com/api/cloudsearch/pc",
                           [("s", keyword), ("type", "1"), ("offset", "\(page * pageSize)"), ("limit", "\(pageSize)")])
         let json = try await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5)
         let songs = Net.list(Net.dict(json["result"])["songs"])
-        return songs.map { item in
+        let mapped = songs.map { item in
             let artists = Net.list(item["artists"].map { $0 } ?? item["ar"]).map { Net.str($0["name"]) }.joined(separator: " / ")
             let album = Net.dict(item["album"] ?? item["al"])
             return Song(name: Net.str(item["name"]), artist: artists, album: Net.str(album["name"]),
                         cover: Net.str(album["picUrl"]).isEmpty ? nil : Net.str(album["picUrl"]),
                         durationMS: Net.int(item["duration"] ?? item["dt"]), platform: .netease, handle: Net.str(item["id"]))
         }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
+        return PlatformPage(songs: mapped, rawCount: songs.count,
+                            total: Net.int(Net.dict(json["result"])["songCount"]))
     }
 
     static func qq(_ keyword: String, page: Int = 0) async throws -> [Song] {
+        try await qqPage(keyword, page: page).songs
+    }
+
+    static func qqPage(_ keyword: String, page: Int = 0) async throws -> PlatformPage {
         let url = Net.url("https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp",
                           [("format", "json"), ("w", keyword), ("n", "\(pageSize)"), ("p", "\(page + 1)"), ("t", "0")])
         let json = try await Net.json(url, headers: ["Referer": "https://y.qq.com/portal/player.html"], timeout: 5)
-        let list = Net.list(Net.dict(Net.dict(json["data"])["song"])["list"])
-        return list.map { item in
+        let songNode = Net.dict(Net.dict(json["data"])["song"])
+        let list = Net.list(songNode["list"])
+        let mapped = list.map { item in
             let artists = Net.list(item["singer"]).map { Net.str($0["name"]) }.joined(separator: " / ")
             let albumMid = Net.str(item["albummid"])
             let file = Net.dict(item["file"])
@@ -140,14 +192,20 @@ enum SearchService {
                         mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
                         numericID: Net.str(item["songid"]))
         }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
+        return PlatformPage(songs: mapped, rawCount: list.count,
+                            total: Net.int(songNode["totalnum"]))
     }
 
     static func kugou(_ keyword: String, page: Int = 0) async throws -> [Song] {
+        try await kugouPage(keyword, page: page).songs
+    }
+
+    static func kugouPage(_ keyword: String, page: Int = 0) async throws -> PlatformPage {
         let url = Net.url("https://songsearch.kugou.com/song_search_v2",
                           [("keyword", keyword), ("page", "\(page + 1)"), ("pagesize", "\(pageSize)")])
         let json = try await Net.json(url, timeout: 5)
         let list = Net.list(Net.dict(json["data"])["lists"])
-        return list.map { item in
+        let mapped = list.map { item in
             var cover = Net.str(item["Image"])
             cover = cover.replacingOccurrences(of: "{size}", with: "300")
             return Song(name: Net.str(item["SongName"]), artist: Net.str(item["SingerName"]),
@@ -155,6 +213,8 @@ enum SearchService {
                         durationMS: Net.int(item["Duration"]) * 1000, platform: .kugou,
                         handle: Net.str(item["FileHash"]))
         }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
+        return PlatformPage(songs: mapped, rawCount: list.count,
+                            total: Net.int(Net.dict(json["data"])["total"]))
     }
 
     // MARK: Playlist import (link or text)
@@ -299,7 +359,7 @@ extension SearchService {
 
     static func searchArtists(_ keyword: String) async -> [ArtistHit] {
         let url = Net.url("https://music.163.com/api/cloudsearch/pc",
-                          [("s", keyword), ("type", "100"), ("offset", "0"), ("limit", "10")])
+                          [("s", keyword), ("type", "100"), ("offset", "0"), ("limit", "50")])
         guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5) else { return [] }
         return Net.list(Net.dict(json["result"])["artists"]).map { item in
             ArtistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),
@@ -310,7 +370,7 @@ extension SearchService {
 
     static func searchAlbums(_ keyword: String) async -> [AlbumHit] {
         let url = Net.url("https://music.163.com/api/cloudsearch/pc",
-                          [("s", keyword), ("type", "10"), ("offset", "0"), ("limit", "10")])
+                          [("s", keyword), ("type", "10"), ("offset", "0"), ("limit", "50")])
         guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5) else { return [] }
         return Net.list(Net.dict(json["result"])["albums"]).map { item in
             let artist = Net.str(Net.dict(item["artist"])["name"])
@@ -322,7 +382,7 @@ extension SearchService {
 
     static func searchPlaylists(_ keyword: String) async -> [PlaylistHit] {
         let url = Net.url("https://music.163.com/api/cloudsearch/pc",
-                          [("s", keyword), ("type", "1000"), ("offset", "0"), ("limit", "10")])
+                          [("s", keyword), ("type", "1000"), ("offset", "0"), ("limit", "50")])
         guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5) else { return [] }
         return Net.list(Net.dict(json["result"])["playlists"]).map { item in
             PlaylistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),

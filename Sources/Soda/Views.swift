@@ -178,9 +178,10 @@ struct SearchView: View {
     @State private var searched = false
     @State private var generation = 0
     @State private var tab = 0
-    @State private var page = 0
+    @State private var platformPages: [String: Int] = [:]
     @State private var hasMore = false
     @State private var loadingMore = false
+    @State private var loadMoreStalled = false
     @State private var failedPlatforms: [String] = []
     var body: some View {
         NavigationStack {
@@ -269,12 +270,34 @@ struct SearchView: View {
                     }
                 default:
                     if results.isEmpty && !searching { Text("没搜到歌曲").foregroundStyle(.secondary) }
-                    ForEach(results) { song in SongRow(song: song, list: results) }
-                    if hasMore {
-                        Button(loadingMore ? "加载中…" : "加载更多") { loadMore() }
-                            .disabled(loadingMore)
-                            .frame(maxWidth: .infinity)
+                    if !results.isEmpty {
+                        Text("已显示 \(results.count) 首\(hasMore ? "，下滑继续加载" : "")")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
+                    ForEach(results) { song in
+                        SongRow(song: song, list: results)
+                            .onAppear {
+                                // Infinite scroll: start the next page when
+                                // one of the last rows appears, no manual
+                                // button hunt under the mini player.
+                                if hasMore, !loadingMore, !loadMoreStalled,
+                                   let idx = results.firstIndex(where: { $0.id == song.id }),
+                                   idx >= results.count - 8 {
+                                    loadMore()
+                                }
+                            }
+                    }
+                    if hasMore {
+                        HStack {
+                            Spacer()
+                            if loadingMore { ProgressView() }
+                            Button(loadingMore ? "加载中…" : "加载更多") { loadMoreStalled = false; loadMore() }
+                                .disabled(loadingMore)
+                            Spacer()
+                        }
+                        .onAppear { if !loadingMore, !loadMoreStalled { loadMore() } }
+                    }
+                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 }
             }.listStyle(.plain)
         }
@@ -283,13 +306,13 @@ struct SearchView: View {
         let key = keyword.trimmingCharacters(in: .whitespaces)
         guard !key.isEmpty else {
             results = []; artists = []; albums = []; playlists = []
-            searched = false; failedPlatforms = []; hasMore = false; page = 0
+            searched = false; failedPlatforms = []; hasMore = false; platformPages = [:]
             return
         }
         generation += 1
         let gen = generation
         searched = true
-        page = 0; hasMore = false; failedPlatforms = []
+        platformPages = [:]; hasMore = false; failedPlatforms = []; loadMoreStalled = false
         if let hit = SearchService.cached(key) { results = hit; searching = false; hasMore = true }
         searching = results.isEmpty
         Task {
@@ -308,6 +331,7 @@ struct SearchView: View {
             if gen == generation {
                 results = found.songs; searching = false
                 failedPlatforms = found.failedPlatforms; hasMore = found.hasMore
+                platformPages = found.nextPages
             }
         }
     }
@@ -316,14 +340,22 @@ struct SearchView: View {
         guard !key.isEmpty, hasMore, !loadingMore else { return }
         loadingMore = true
         let gen = generation
-        let nextPage = page + 1
+        let pages = platformPages.isEmpty
+            ? ["网易云": 1, "QQ音乐": 1, "酷狗": 1] : platformPages
         Task {
-            let found = await SearchService.searchPage(key, page: nextPage)
+            let found = await SearchService.searchPage(key, pages: pages)
             if gen == generation {
                 var seen = Set(results.map(\.id))
-                results += found.songs.filter { seen.insert($0.id).inserted }
-                page = nextPage
-                hasMore = found.hasMore && !found.songs.isEmpty
+                let added = found.songs.filter { seen.insert($0.id).inserted }
+                results += added
+                // A round that added nothing because a platform failed
+                // must not auto-retry in a loop; manual tap retries it.
+                loadMoreStalled = added.isEmpty && !found.failedPlatforms.isEmpty
+                platformPages = found.nextPages
+                // Keep paging while any platform still has pages, even if
+                // this round added nothing new (failed platform retries
+                // its own page; exhausted ones are skipped).
+                hasMore = found.hasMore
                 failedPlatforms = found.failedPlatforms
             }
             loadingMore = false
