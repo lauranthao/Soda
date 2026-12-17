@@ -147,6 +147,7 @@ struct ContentView: View {
         }
         .tint(sodaColor)
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
         .alert("提示", isPresented: Binding(get: { player.error != nil }, set: { if !$0 { player.error = nil } })) {
             Button("好") { player.error = nil }
@@ -227,20 +228,27 @@ struct CoverImage: View {
 struct MiniPlayerAccessory: ViewModifier {
     @EnvironmentObject var player: Player
     @Binding var showPlayer: Bool
+    // HAoMusic behaviour: attach the accessory only while a track is
+    // loaded. Leaving tabViewBottomAccessory on with empty content still
+    // renders an empty translucent platter above the tab bar when idle,
+    // so the whole modifier switches off instead. The modifier keeps
+    // the TabView identity stable across the toggle.
+    @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.tabViewBottomAccessory {
-                if player.current != nil {
+        if player.current != nil {
+            if #available(iOS 26.0, *) {
+                content.tabViewBottomAccessory {
                     InlineAwareMiniPlayer { showPlayer = true }
+                }
+            } else {
+                content.safeAreaInset(edge: .bottom) {
+                    MiniPlayer { showPlayer = true }
+                        .padding(.bottom, 52)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
         } else {
-            content.safeAreaInset(edge: .bottom) {
-                if player.current != nil {
-                    MiniPlayer { showPlayer = true }
-                        .padding(.bottom, 52)
-                }
-            }
+            content
         }
     }
 }
