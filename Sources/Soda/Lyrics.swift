@@ -398,6 +398,7 @@ enum SodaLyricsParser {
 /// mask that fades the lyrics out under the floating controls.
 struct LyricsView: View {
     @EnvironmentObject var player: Player
+    @ObservedObject var clock = Player.shared.clock
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorSchemeContrast) var contrast
     var bottomOverlayHeight: CGFloat = 0
@@ -594,8 +595,9 @@ struct LyricsView: View {
             : (browsing || contrast == .increased) ? 0.72
             : distance < 0 ? 0.30
             : max(0.30, 0.58 - Double(abs(distance)) * 0.055)
-        let blur: CGFloat = (isActive || isSeekTarget || browsing || contrast == .increased)
-            ? 0 : min(3.5, CGFloat(abs(distance)) * 0.65)
+        let blur: CGFloat = (isActive || isSeekTarget || browsing || contrast == .increased
+                             || abs(distance) > 4)
+            ? 0 : min(2.4, CGFloat(abs(distance)) * 0.6)
         let annotationSize = UIFont.preferredFont(forTextStyle: .title3).pointSize
         return Button {
             // The release after a long press ends the share

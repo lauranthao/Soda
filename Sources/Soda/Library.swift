@@ -23,6 +23,7 @@ final class Library: ObservableObject {
         if let data = try? Data(contentsOf: file),
            let s = try? JSONDecoder().decode(Store.self, from: data) {
             liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
+            likedIDs = Set(s.liked.map(\.id))
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""
         }
     }
@@ -30,9 +31,14 @@ final class Library: ObservableObject {
         let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: file, options: .atomic) }
     }
-    func isLiked(_ song: Song) -> Bool { liked.contains { $0.id == song.id } }
+    private var likedIDs: Set<String> = []
+    func isLiked(_ song: Song) -> Bool { likedIDs.contains(song.id) }
     func toggleLike(_ song: Song) {
-        if isLiked(song) { liked.removeAll { $0.id == song.id } } else { liked.insert(song, at: 0) }
+        if isLiked(song) {
+            liked.removeAll { $0.id == song.id }; likedIDs.remove(song.id)
+        } else {
+            liked.insert(song, at: 0); likedIDs.insert(song.id)
+        }
         save()
         Player.shared.syncLiveActivity(force: true)
     }

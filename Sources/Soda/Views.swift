@@ -148,7 +148,6 @@ struct ContentView: View {
             SettingsView().tabItem { Label("设置", systemImage: "gearshape") }
         }
         .tint(sodaColor)
-        .overlay { CoverFlowOverlay() }
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
@@ -185,16 +184,11 @@ final class CoverCache {
             image.draw(in: CGRect(origin: .zero, size: size))
         }
     }
+    /// Memory only: disk read + decode here ran on the main
+    /// thread from every row and now-playing write.
     func peek(_ raw: String?, large: Bool = false) -> UIImage? {
         guard let url = Self.normalized(raw, large: large) else { return nil }
-        if let hit = cache.object(forKey: url.absoluteString as NSString) { return hit }
-        let disk = Self.diskURL(for: url.absoluteString)
-        if let data = try? Data(contentsOf: disk), data.count <= 8 * 1024 * 1024,
-           let img = UIImage(data: data) {
-            let small = Self.downsampled(img)
-            store(small, for: url.absoluteString as NSString); return small
-        }
-        return nil
+        return cache.object(forKey: url.absoluteString as NSString)
     }
     func image(for raw: String?, large: Bool = false) async -> UIImage? {
         guard let url = Self.normalized(raw, large: large) else { return nil }
@@ -224,12 +218,16 @@ final class CoverCache {
     private func fetch(_ url: URL) async -> UIImage? {
         let key = url.absoluteString as NSString
         if let hit = cache.object(forKey: key) { return hit }
-        let disk = Self.diskURL(for: key as String)
-        if let data = try? Data(contentsOf: disk), data.count <= 8 * 1024 * 1024,
-           let img = UIImage(data: data) {
-            let small = Self.downsampled(img)
-            store(small, for: key); return small
-        }
+        // Disk read, decode and downsample off the main thread:
+        // scrolling rows used to decode 500px covers inline.
+        let diskHit = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let disk = Self.diskURL(for: key as String)
+            guard let data = try? Data(contentsOf: disk),
+                  data.count <= 8 * 1024 * 1024,
+                  let img = UIImage(data: data) else { return nil }
+            return Self.downsampled(img)
+        }.value
+        if let diskHit { store(diskHit, for: key); return diskHit }
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         if let host = url.host {
@@ -239,11 +237,15 @@ final class CoverCache {
         }
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               data.count <= 8 * 1024 * 1024,
-              (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
-              let img = UIImage(data: data) else { return nil }
-        let small = Self.downsampled(img)
+              (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true
+        else { return nil }
+        let small = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let img = UIImage(data: data) else { return nil }
+            try? data.write(to: Self.diskURL(for: key as String), options: .atomic)
+            return Self.downsampled(img)
+        }.value
+        guard let small else { return nil }
         store(small, for: key)
-        try? data.write(to: disk, options: .atomic)
         return small
     }
     static func diskURL(for key: String) -> URL {
@@ -291,6 +293,13 @@ struct CoverImage: View {
     let cover: String?
     var large = false
     @State private var image: UIImage?
+    init(cover: String?, large: Bool = false) {
+        self.cover = cover
+        self.large = large
+        // Seed from memory so cached covers paint on first frame
+        // instead of flashing the placeholder and re-rendering.
+        _image = State(initialValue: CoverCache.shared.peek(cover, large: large))
+    }
     var body: some View {
         Group {
             if let image {
@@ -851,6 +860,19 @@ private struct MiniControlButtonStyle: ButtonStyle {
     }
 }
 
+private struct MiniProgress: View {
+    @ObservedObject var clock: PlaybackClock
+    var body: some View {
+        GeometryReader { geo in
+            let fraction = clock.duration > 0
+                ? min(max(clock.position / clock.duration, 0), 1) : 0
+            Rectangle().fill(sodaGradient)
+                .frame(width: geo.size.width * fraction, height: 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
 struct MiniPlayer: View {
     @EnvironmentObject var player: Player
     let open: () -> Void
@@ -946,14 +968,7 @@ struct MiniPlayer: View {
         .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 4)
         .frame(maxWidth: .infinity)
         .overlay(alignment: .bottom) {
-            GeometryReader { geo in
-                let fraction = player.duration > 0
-                    ? min(max(player.position / player.duration, 0), 1) : 0
-                Rectangle().fill(sodaGradient)
-                    .frame(width: geo.size.width * fraction, height: 2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(height: 2)
+            MiniProgress(clock: player.clock).frame(height: 2)
         }
         .simultaneousGesture(DragGesture(minimumDistance: 8).onEnded { value in
             if value.translation.height < -24 { open() }
@@ -1167,7 +1182,6 @@ struct PlayerView: View {
     @State private var artistMessage: String?
     @State private var comments: [SongComment] = []
     @State private var commentsLoading = false
-    @State private var positionStamp = Date()
     @State private var backdropPrimary: Color = .black
     @State private var backdropSecondary: Color = .black
     @State private var backdropDrift = false
@@ -1221,7 +1235,6 @@ struct PlayerView: View {
                                            set: { if !$0 { artistMessage = nil } })) {
             Button("好") { artistMessage = nil }
         } message: { Text(artistMessage ?? "") }
-        .onChange(of: player.position) { _ in positionStamp = Date() }
         .onChange(of: player.current?.id) { _ in
             scrubbing = nil
             registerControlsActivity()
@@ -1338,7 +1351,7 @@ struct PlayerView: View {
         .onAppear { backdropDrift = backdropShouldDrift }
         .onChange(of: scenePhase) { _ in backdropDrift = backdropShouldDrift }
         .onChange(of: reduceMotion) { _ in backdropDrift = backdropShouldDrift }
-        .animation(backdropDrift ? .easeInOut(duration: 18).repeatForever(autoreverses: true) : .default,
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.6),
                    value: backdropDrift)
         .task(id: player.current?.id) { await loadBackdropColors() }
     }
@@ -1994,11 +2007,28 @@ struct PlayerView: View {
     }
 
     private func scrubber(metrics: AppleControlMetrics) -> some View {
-        TimelineView(.animation(minimumInterval: nil,
+        PlayerScrubber(clock: player.clock, metrics: metrics,
+                       scrubbing: $scrubbing,
+                       onActivity: registerControlsActivity)
+    }
+}
+
+private struct PlayerScrubber: View {
+    @EnvironmentObject var player: Player
+    @ObservedObject var clock: PlaybackClock
+    let metrics: AppleControlMetrics
+    @Binding var scrubbing: Double?
+    let onActivity: () -> Void
+    private var glassRim: LinearGradient {
+        LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.06), .primary.opacity(0.05)],
+                       startPoint: .top, endPoint: .bottom)
+    }
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0,
                                 paused: !player.isPlaying || scrubbing != nil)) { _ in
             let total = max(player.duration, 1)
             let interpolated = player.isPlaying
-                ? min(player.position + min(Date().timeIntervalSince(positionStamp), 0.5),
+                ? min(player.position + min(Date().timeIntervalSince(player.clock.stamp), 0.5),
                       player.duration)
                 : player.position
             let value = scrubbing ?? interpolated
@@ -2007,22 +2037,22 @@ struct PlayerView: View {
                 AppleSlider(fraction: fraction, fillColor: .white,
                            trackColor: .white.opacity(AppleSliderStyle.trackOpacity),
                            trackHeight: metrics.trackHeight, onChanged: { value in
-                    registerControlsActivity()
+                    onActivity()
                     scrubbing = value * total
                 }, onEnded: { value in
                     player.seek(value * total)
                     scrubbing = nil
-                    registerControlsActivity()
+                    onActivity()
                 }, onCancelled: {
                     scrubbing = nil
                 })
                 .frame(height: 24)
                 HStack {
-                    Text(timeText(value))
+                    Text(Self.timeText(value))
                     Spacer()
                     qualityBadge
                     Spacer()
-                    Text("−" + timeText(max(player.duration - value, 0)))
+                    Text("−" + Self.timeText(max(player.duration - value, 0)))
                 }
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))
@@ -2055,6 +2085,13 @@ struct PlayerView: View {
         .accessibilityLabel("选择音质，当前\(player.quality.name)")
     }
 
+    private static func timeText(_ s: Double) -> String {
+        let total = max(0, Int(s.isFinite ? s : 0))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+extension PlayerView {
     private func transport(width: CGFloat, height: CGFloat) -> some View {
         let glyphScale = min(1, width / 280)
         let slot = width / 5

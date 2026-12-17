@@ -3,8 +3,31 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 
+/// Playback clock, split out of Player: position/duration/lyric
+/// index change several times a second, and every view observing
+/// Player used to re-render on each tick (the whole TabView and
+/// every song row). Only the mini progress, scrubber and lyrics
+/// observe the clock now.
+@MainActor
+final class PlaybackClock: ObservableObject {
+    var stamp = Date()
+}
+
 @MainActor
 final class Player: ObservableObject {
+    let clock = PlaybackClock()
+    var position: Double {
+        get { clock.position }
+        set { clock.position = newValue; clock.stamp = Date() }
+    }
+    var duration: Double {
+        get { clock.duration }
+        set { if clock.duration != newValue { clock.duration = newValue } }
+    }
+    var activeLyricIndex: Int? {
+        get { clock.activeLyricIndex }
+        set { if clock.activeLyricIndex != newValue { clock.activeLyricIndex = newValue } }
+    }
     static let shared = Player()
     @Published var current: Song?
     @Published var queue: [Song] = []
@@ -470,7 +493,7 @@ final class Player: ObservableObject {
                 // the rate, and flipping isPlaying there made the
                 // UI (and every isPlaying gate) treat a buffering
                 // song as paused.
-                self.isPlaying = self.wantsPlay
+                if self.isPlaying != self.wantsPlay { self.isPlaying = self.wantsPlay }
                 self.checkStall(at: now, item: item)
                 if (self.duration > 0 && abs(self.duration - self.publishedDuration) > 0.5)
                     || self.publishedPlaying != self.isPlaying {
