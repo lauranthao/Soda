@@ -1,0 +1,4 @@
+module HAoObjC {
+    header "HAoObjC.h"
+    export *
+}

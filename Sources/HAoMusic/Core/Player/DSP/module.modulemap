@@ -1,0 +1,4 @@
+module HAoAudioDSP {
+    header "HAoAudioDSP.h"
+    export *
+}

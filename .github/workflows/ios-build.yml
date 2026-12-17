@@ -1,0 +1,51 @@
+name: iOS Build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version
+      - name: Build for simulator (unsigned)
+        run: |
+          xcodebuild -project HAoMusic.xcodeproj \
+            -target HAoMusic \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+  # The 400+ unit tests only ran on the developer's machine before this job:
+  # nothing in CI caught a broken test, and the shared scheme already lists
+  # HAoMusicTests in its TestAction, so `xcodebuild test` works as committed.
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show Xcode version
+        run: xcodebuild -version
+      # The runner image changes with every Xcode release, so the simulator
+      # name is discovered instead of hard-coded ("iPhone 16" does not exist
+      # on every image).
+      - name: Pick an available iPhone simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; u=[x['udid'] for devs in d.values() for x in devs if x['name'].startswith('iPhone')]; print(u[0] if u else '')")
+          echo "Picked: $UDID"
+          echo "id=$UDID" >> "$GITHUB_OUTPUT"
+      - name: Run unit tests
+        run: |
+          xcodebuild test \
+            -project HAoMusic.xcodeproj \
+            -scheme HAoMusic \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
+            CODE_SIGNING_ALLOWED=NO

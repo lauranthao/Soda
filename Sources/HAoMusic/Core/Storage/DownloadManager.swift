@@ -1,0 +1,1643 @@
+import Combine
+import Foundation
+import Network
+#if os(iOS)
+import UIKit
+#endif
+
+/// One job's byte counts. A download-task row observes only its
+/// own job's state: progress events for other jobs never reach it.
+@MainActor
+final class DownloadJobProgressState: ObservableObject {
+    @Published private(set) var value: DownloadProgress.Value?
+    fileprivate func apply(_ new: DownloadProgress.Value?) {
+        if new != value { value = new }
+    }
+}
+
+/// Live byte counts for every running transfer.
+///
+/// The dictionary itself is not published: it used to be one
+/// @Published whole, so every progress event (four a second per
+/// job) re-rendered every visible download row and every
+/// collection button, each re-scanning the dictionary for its own
+/// entry. Rows now observe a per-job state, collection buttons a
+/// per-collection fraction; this store only fans each event out
+/// to the one state it belongs to.
+@MainActor
+final class DownloadProgress {
+    struct Value: Equatable { let received: Int64; let expected: Int64 }
+    private(set) var values: [UUID: Value] = [:]
+
+    private struct WeakState { weak var state: DownloadJobProgressState? }
+    private var states: [UUID: WeakState] = [:]
+
+    /// The observable state for one job, created on demand and
+    /// seeded with the current counts. Held weakly: it dies with
+    /// the last row showing it.
+    func state(for jobID: UUID) -> DownloadJobProgressState {
+        if let existing = states[jobID]?.state { return existing }
+        let state = DownloadJobProgressState()
+        state.apply(values[jobID])
+        states[jobID] = WeakState(state: state)
+        return state
+    }
+
+    func set(_ value: Value?, for jobID: UUID) {
+        values[jobID] = value
+        if let state = states[jobID]?.state {
+            state.apply(value)
+        } else {
+            states.removeValue(forKey: jobID)
+        }
+    }
+
+    func removeAll(for jobIDs: Set<UUID>) {
+        for jobID in jobIDs { set(nil, for: jobID) }
+    }
+
+    func fraction(for job: DownloadJob) -> Double? {
+        if [.verifying, .complete].contains(job.status) { return 1 }
+        let value = values[job.id]
+        let expected = max(value?.expected ?? 0, job.expectedBytes)
+        guard expected > 0 else { return nil }
+        return min(1, max(0, Double(value?.received ?? job.receivedBytes) / Double(expected)))
+    }
+}
+
+/// One collection's overall fraction, for its download button.
+/// Quantised to half-percent steps: the ring cannot show finer
+/// movement, and finer publishes only re-render the button.
+@MainActor
+final class DownloadCollectionProgressState: ObservableObject {
+    @Published private(set) var fraction: Double?
+    fileprivate func apply(_ new: Double?) {
+        let quantized = new.map { ($0 * 200).rounded() / 200 }
+        if quantized != fraction { fraction = quantized }
+    }
+}
+
+/// One track's transfer fraction, split off `TrackDownloadState` so the byte
+/// counter that ticks four times a second only redraws its own progress ring.
+@MainActor
+final class TrackProgressState: ObservableObject {
+    @Published private(set) var fraction: Double?
+    fileprivate func apply(_ value: Double?) { if value != fraction { fraction = value } }
+}
+
+/// One track's download state. Rows observe this instead of the whole manager,
+/// so another track's progress event cannot re-evaluate every visible row.
+@MainActor
+final class TrackDownloadState: ObservableObject {
+    struct Value: Equatable {
+        var jobID: UUID?
+        var status: DownloadStatus?
+        var isDownloaded = false
+        var isOffline = false
+        var needsNetwork = false
+    }
+    let trackID: Int
+    let progress = TrackProgressState()
+    @Published private(set) var value = Value()
+
+    var jobID: UUID? { value.jobID }
+    /// The pending job's status, or nil when the track has no unfinished job.
+    var status: DownloadStatus? { value.status }
+    var isDownloaded: Bool { value.isDownloaded }
+    var isOffline: Bool { value.isOffline }
+    var needsNetwork: Bool { value.needsNetwork }
+
+    fileprivate init(trackID: Int) { self.trackID = trackID }
+    fileprivate func apply(_ new: Value) { if new != value { value = new } }
+}
+
+@MainActor
+final class DownloadManager: ObservableObject {
+    /// Downloads belong to the device, not to an account (Phase 2): every
+    /// record, job and metadata folder is keyed by this constant scope, so
+    /// downloads survive an account switch. One-time migration of older
+    /// account-scoped data runs in `restore()` via `adoptAccountDownloads()`.
+    static let scope = "device"
+
+    static let shared: DownloadManager = {
+        let root = OfflineStore.shared.directory.appendingPathComponent("downloads", isDirectory: true)
+        let manager = DownloadManager(store: .shared, metadata: .shared, persistence: DownloadCatalogStore(directory: root),
+                                      transport: BackgroundDownloadTransport(inbox: root.appendingPathComponent("inbox")))
+        manager.observeForeground()
+        if !HAoPaths.isOfflineUITest { manager.monitorNetwork() }
+        Task { await manager.start() }
+        return manager
+    }()
+
+    /// (track, level, skipUnlockSource) — the flag is set on the
+    /// verification-failure retry, which asks only the track's own
+    /// platform (see `DownloadJob.triedCustomSources`).
+    typealias Resolver = (Track, String, Bool) async throws -> OfflineAudioResource
+    typealias MetadataFetcher = (Track, String) async -> Void
+    @Published private(set) var jobs: [DownloadJob] = []
+    @Published private(set) var collections: [DownloadCollection] = []
+    @Published private(set) var offlineTracks: [OfflineLibraryTrack] = [] {
+        didSet { rebuildDownloadIndex() }
+    }
+    @Published private(set) var isReady = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var network = DownloadNetworkState.unknown
+    private(set) var downloadedTracks: [OfflineLibraryTrack] = []
+    private(set) var downloadedTrackIDs: Set<Int> = []
+    private(set) var offlineTracksByID: [Int: OfflineLibraryTrack] = [:]
+    /// Songs the platform's song cache can play without the network. Downloads
+    /// know nothing about the cache, but a row offline needs one answer.
+    private(set) var cachedTrackIDs: Set<Int> = []
+    private(set) var jobsByTrackID: [Int: DownloadJob] = [:]
+    private(set) var pendingJobsByTrackID: [Int: DownloadJob] = [:]
+    func isDownloaded(trackID: Int) -> Bool { downloadedTrackIDs.contains(trackID) }
+    var pendingJobs: [DownloadJob] {
+        jobs.filter { !$0.owners.isEmpty && $0.status != .complete && $0.status != .cancelled }
+    }
+
+    var storageAssetIDs: Set<String> {
+        Set(catalog.jobs.filter { !$0.owners.isEmpty }.flatMap { [$0.assetID, $0.descriptor?.identity.id].compactMap { $0 } })
+    }
+
+    func downloadedSongs(in collectionID: String? = nil) -> [Track] {
+        guard let collectionID else { return downloadedTracks.map(\.track) }
+        guard let collection = collections.first(where: { $0.id == collectionID }) else { return [] }
+        let available = Set(downloadedTracks.map(\.id))
+        var seen: Set<Int> = []
+        return collection.tracks.filter { available.contains($0.id) && seen.insert($0.id).inserted }
+    }
+
+    /// Metadata already held by the phone, shared by all playback entry points.
+    func localTracks(for context: PlayContext, likedTrackIDs: Set<Int> = []) -> [Track] {
+        if let id = context.downloadCollectionID,
+           let collection = collections.first(where: { $0.id == id }) {
+            return collection.tracks
+        }
+        switch context.kind {
+        case .playlist:
+            return offlineTracks.map(\.track).filter { likedTrackIDs.contains($0.id) }
+        case .album:
+            return offlineTracks.map(\.track).filter { $0.album.id == context.id }.sorted { $0.trackNo < $1.trackNo }
+        case .artist:
+            return offlineTracks.map(\.track).filter { $0.artists.contains { $0.id == context.id } }
+        case .cloud:
+            return offlineTracks.map(\.track).filter(\.isCloud)
+        case .recents:
+            return offlineTracks.compactMap { item -> (Track, Date)? in
+                guard let played = item.assets.compactMap(\.lastPlayed).max() else { return nil }
+                return (item.track, played)
+            }.sorted { $0.1 > $1.1 }.map(\.0)
+        default:
+            return []
+        }
+    }
+    let progress = DownloadProgress()
+    private let store: OfflineStore
+    private let metadata: OfflineMetadataStore
+    private let persistence: DownloadCatalogStore
+    private let transport: any DownloadTransport
+    private let resolver: Resolver
+    private let metadataFetcher: MetadataFetcher
+    private let metadataReader: (Int, String) async -> Track?
+    private let cachedTracks: () async -> Set<Int>
+    private let retrySleep: (Duration) async throws -> Void
+    private var catalog = DownloadCatalog()
+    private var networkRetries: [UUID: Int] = [:]
+    /// Last receivedBytes value written to the catalog per job, so
+    /// progress persists at most every megabyte instead of never
+    /// (a kill mid-download kept a stale offset) or every event.
+    private var persistedProgress: [UUID: Int64] = [:]
+    private var networkRetryTasks: [UUID: Task<Void, Never>] = [:]
+    private var workers: [UUID: (attempt: UUID, task: Task<Void, Never>)] = [:]
+    private var displayWorkers: [UUID: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var restoration: Task<Void, Never>?
+    private var eventTask: Task<Void, Never>?
+    private var monitor: NWPathMonitor?
+    private var backgroundCompletion: (() -> Void)?
+    private var backgroundEventsDelivered = false
+    private var libraryScanID = UUID()
+    /// Songs merged while the current scan runs; their entries are newer than
+    /// the scan's snapshot, so the scan keeps them when it publishes.
+    private var libraryMergedTrackIDs: Set<Int> = []
+    private var batchOperations = 0
+    private var preparationSuspended = false
+    private var foregroundObserver: NSObjectProtocol?
+    /// Weak so an entry dies with the last row showing it; the view that asked
+    /// for it holds the only strong reference.
+    private struct WeakTrackState { weak var state: TrackDownloadState? }
+    private var trackStates: [Int: WeakTrackState] = [:]
+    private struct WeakCollectionState { weak var state: DownloadCollectionProgressState? }
+    private var collectionStates: [String: WeakCollectionState] = [:]
+    /// The pending debounced catalog write for progress-only
+    /// updates; see `scheduleProgressPersist`.
+    private var progressPersistTask: Task<Void, Never>?
+
+    init(store: OfflineStore, metadata: OfflineMetadataStore, persistence: DownloadCatalogStore,
+         transport: any DownloadTransport,
+         resolver: @escaping Resolver = { try await MusicAPI.songDownloadResource(track: $0, level: $1, skipUnlockSource: $2) },
+         metadataFetcher: MetadataFetcher? = nil,
+         metadataReader: ((Int, String) async -> Track?)? = nil,
+         cachedTracks: @escaping () async -> Set<Int> = { await DownloadManager.platformCachedTrackIDs() },
+         retrySleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.store = store
+        self.metadata = metadata
+        self.persistence = persistence
+        self.transport = transport
+        self.resolver = resolver
+        self.metadataFetcher = metadataFetcher ?? { await metadata.fetchDisplayData(track: $0, scope: $1) }
+        self.metadataReader = metadataReader ?? { await metadata.track(id: $0, scope: $1) }
+        self.cachedTracks = cachedTracks
+        self.retrySleep = retrySleep
+    }
+
+    func start() async {
+        if let restoration { await restoration.value; return }
+        guard !isReady else { return }
+        let task = Task {
+            await self.restore()
+            self.restoration = nil
+        }
+        restoration = task
+        if eventTask == nil {
+            let events = transport.events
+            eventTask = Task { [weak self] in
+                for await event in events {
+                    guard let self, !Task.isCancelled else { return }
+                    await self.restoration?.value
+                    if self.isReady { await self.handle(event) }
+                    else if case .backgroundEventsFinished = event {
+                        self.backgroundEventsDelivered = true
+                        self.finishBackgroundEventsIfPossible()
+                    }
+                    // Completed receipts remain on disk until restoration can
+                    // read the catalog. Drain transient progress in the meantime.
+                }
+            }
+        }
+        await task.value
+    }
+
+    private func restore() async {
+        do {
+            catalog = try await persistence.load()
+            await adoptAccountDownloads()
+            let discarded = catalog.jobs.filter { $0.owners.isEmpty && $0.status == .cancelled }
+            catalog.jobs.removeAll { $0.owners.isEmpty && $0.status == .cancelled }
+            for job in discarded { try? await persistence.saveResumeData(nil, jobID: job.id) }
+            let received = await transport.restoreTasks()
+            let existing = Set(received.keys)
+            let receipts = try transport.completedDownloads()
+            let receiptTokens = Set(receipts.map(\.token))
+            let validTokens = Set(catalog.jobs.filter { !$0.owners.isEmpty }.compactMap(\.token))
+            // Cancelling a stale attempt token makes URLSession deliver its
+            // resume data through didCompleteWithError; handle(.failed)
+            // banks that data by job id (token prefix) instead of dropping
+            // the event, so a kill mid-download resumes instead of
+            // restarting from zero.
+            for token in existing.subtracting(validTokens) { transport.cancel(token: token) }
+            // A crash between moving a finished file into the inbox and
+            // writing its receipt leaves audio nobody claims; sweep it.
+            await cleanupInboxOrphans(receiptTokens: receiptTokens)
+            for i in catalog.jobs.indices {
+                guard !catalog.jobs[i].owners.isEmpty, catalog.jobs[i].status != .complete else { continue }
+                let job = catalog.jobs[i]
+                if ![.paused, .cancelled, .failed, .unavailable].contains(job.status),
+                          !existing.contains(job.token ?? ""), !receiptTokens.contains(job.token ?? "") {
+                    catalog.jobs[i].status = .queued
+                    catalog.jobs[i].attempt = nil
+                }
+            }
+            // Existing completed files recover a crash between importing audio
+            // and saving a complete job. No second download is necessary.
+            await reconcileCompletedAssets()
+            try? await store.removeUnretained(keeping: storageAssetIDs)
+            for job in catalog.jobs {
+                guard let token = job.token, let receivedBytes = received[token],
+                      !receiptTokens.contains(token) else { continue }
+                guard current(job), [.resolving, .downloading, .waitingNetwork, .verifying].contains(job.status),
+                      let descriptor = job.descriptor else {
+                    transport.cancel(token: token)
+                    continue
+                }
+                do {
+                    try await store.reserveDownload(token: token, bytes: max(0, descriptor.byteCount - receivedBytes))
+                    guard current(job), let i = index(job.id) else {
+                        transport.cancel(token: token)
+                        await store.releaseDownloadReservation(token: token)
+                        continue
+                    }
+                    catalog.jobs[i].receivedBytes = receivedBytes
+                    catalog.jobs[i].expectedBytes = descriptor.byteCount
+                } catch {
+                    transport.cancel(token: token)
+                    await fail(job: job, error: error)
+                }
+            }
+            for receipt in receipts { await handle(.finished(receipt)) }
+            try await persist()
+            isReady = true
+            errorMessage = nil
+            publish()
+            await refreshLibrary()
+            backfillDocumentsMirror()
+            setNetwork(network)
+        } catch {
+            errorMessage = String(localized: "无法读取下载记录，请重试")
+        }
+    }
+
+    /// One-time migration (Phase 2): folds account-scoped audio, metadata
+    /// and catalog entries into the device scope, the first time a build
+    /// with device-scoped downloads launches. Later launches find nothing
+    /// to move and return early. A job whose descriptor still names an
+    /// account scope is re-keyed to the device scope, and its asset id is
+    /// fixed through the store's old → new map; collections saved under
+    /// two accounts collapse to one.
+    private func adoptAccountDownloads() async {
+        try? await metadata.adoptScopes(into: Self.scope)
+        guard (try? await store.metadataTrackIDs().keys.contains { $0 != Self.scope }) == true
+                || catalog.jobs.contains(where: { $0.descriptor.map { $0.identity.accountScope != Self.scope } ?? false }) else { return }
+        let moved = (try? await store.adoptScope(Self.scope)) ?? [:]
+        for i in catalog.jobs.indices {
+            guard let old = catalog.jobs[i].descriptor, old.identity.accountScope != Self.scope else { continue }
+            let id = old.identity
+            var identity = OfflineAudioIdentity(accountScope: Self.scope, trackID: id.trackID, source: id.source,
+                                                quality: id.quality, format: id.format, contentMD5: id.contentMD5)
+            identity.md5Provisional = id.md5Provisional
+            catalog.jobs[i].descriptor = OfflineAudioDescriptor(identity: identity,
+                                                                byteCount: old.byteCount, duration: old.duration)
+            if let assetID = catalog.jobs[i].assetID {
+                catalog.jobs[i].assetID = moved[assetID] ?? catalog.jobs[i].descriptor?.identity.id
+            }
+        }
+        var seen = Set<String>()
+        catalog.collections.removeAll { !seen.insert($0.id).inserted }
+        try? await persist()
+    }
+
+    func enqueue(track: Track, quality: String, allowsMetered: Bool, pin: CustomSourcePin? = nil) async {
+        await enqueue(tracks: [track], owner: "single:\(track.id)", name: nil, quality: quality, allowsMetered: allowsMetered, pin: pin)
+    }
+
+    @discardableResult
+    func enqueue(tracks: [Track], owner: String, name: String?, quality: String, allowsMetered: Bool, pin: CustomSourcePin? = nil) async -> Bool {
+        await start()
+        guard isReady else { return false }
+        guard !tracks.isEmpty else { return false }
+        if let name {
+            catalog.collections.removeAll { $0.id == owner }
+            catalog.collections.append(.init(id: owner, name: name, tracks: tracks,
+                                             savedAt: Date()))
+        }
+        var seen: Set<Int> = []
+        var resumableIDs: Set<UUID> = []
+        for track in tracks where seen.insert(track.id).inserted {
+            if let i = catalog.jobs.firstIndex(where: { $0.track.id == track.id && $0.quality == quality }) {
+                catalog.jobs[i].owners.insert(owner)
+                let job = catalog.jobs[i]
+                // A new explicit request resumes a paused/waiting shared job.
+                // Active requests can gain approval from another owner without
+                // revoking the networks their existing owner already allowed.
+                // A live transfer keeps its bytes: its request is only rebuilt
+                // once the path turns metered (see setNetwork).
+                if job.status.canResume {
+                    resumableIDs.insert(job.id)
+                } else if allowsMetered && !job.allowsMetered {
+                    if job.status == .downloading { catalog.jobs[i].allowsMetered = true }
+                    else { resumableIDs.insert(job.id) }
+                }
+            } else { catalog.jobs.append(DownloadJob(track: track, quality: quality, owner: owner, allowsMetered: allowsMetered, pin: pin)) }
+        }
+        if name != nil {
+            let obsolete = catalog.jobs.filter { $0.owners.contains(owner) && !seen.contains($0.track.id) }.map(\.id)
+            for id in obsolete {
+                guard let i = index(id) else { continue }
+                catalog.jobs[i].owners.remove(owner)
+                if catalog.jobs[i].owners.isEmpty { await cancel(id) }
+            }
+        }
+        // Attach every owner before restarting shared jobs, so the scheduler
+        // always sees the complete collection request.
+        await resumeJobs(resumableIDs, allowsMetered: allowsMetered, restartingActive: true)
+        RuntimeLog.shared.log(RuntimeLog.Category.download,
+                              "加入下载 \(seen.count) 首 quality=\(quality)")
+        publish()
+        do { try await persist(); errorMessage = nil; schedule(); return true }
+        catch { errorMessage = String(localized: "无法保存下载任务"); return false }
+    }
+
+    func pause(_ id: UUID) async {
+        await pauseJobs([id])
+    }
+
+    func pauseAll() async { await pauseJobs(Set(pendingJobs.map(\.id))) }
+
+    func pauseCollection(_ owner: String) async {
+        await pauseJobs(Set(pendingJobs.filter { $0.owners.contains(owner) }.map(\.id)))
+    }
+
+    private func pauseJobs(_ ids: Set<UUID>) async {
+        var paused: [(job: DownloadJob, stamp: UUID)] = []
+        for i in catalog.jobs.indices where ids.contains(catalog.jobs[i].id) {
+            let job = catalog.jobs[i]
+            guard [.queued, .resolving, .downloading, .waitingNetwork].contains(job.status) else { continue }
+            let stamp = UUID()
+            paused.append((job, stamp))
+            cancelNetworkRetry(job.id)
+            workers.removeValue(forKey: job.id)?.task.cancel()
+            catalog.jobs[i].status = .paused
+            catalog.jobs[i].attempt = stamp
+        }
+        guard !paused.isEmpty else { return }
+        batchOperations += 1
+        defer { batchOperations -= 1; schedule() }
+        publish()
+        try? await persist()
+        for (job, stamp) in paused {
+            guard let token = job.token else { continue }
+            let data = await transport.pause(token: token)
+            await store.releaseDownloadReservation(token: token)
+            if let i = index(job.id), catalog.jobs[i].attempt == stamp, catalog.jobs[i].status == .paused {
+                if let data { try? await persistence.saveResumeData(data, jobID: job.id) }
+            }
+        }
+    }
+
+    func resume(_ id: UUID, allowsMetered: Bool? = nil) async {
+        await resumeJobs([id], allowsMetered: allowsMetered)
+    }
+
+    func resumeAll(failedOnly: Bool = false, allowsMetered: Bool? = nil) async {
+        let jobs = pendingJobs.filter { !failedOnly || [.failed, .unavailable].contains($0.status) }
+        await resumeJobs(Set(jobs.map(\.id)), allowsMetered: allowsMetered)
+    }
+
+    func resumeCollection(_ owner: String, allowsMetered: Bool? = nil) async {
+        await resumeJobs(Set(pendingJobs.filter { $0.owners.contains(owner) }.map(\.id)), allowsMetered: allowsMetered)
+    }
+
+    private func resumeJobs(_ ids: Set<UUID>, allowsMetered: Bool? = nil, restartingActive: Bool = false) async {
+        var resumed: [DownloadJob] = []
+        for i in catalog.jobs.indices where ids.contains(catalog.jobs[i].id) {
+            let job = catalog.jobs[i]
+            guard job.status.canResume || (restartingActive && [.queued, .resolving, .downloading].contains(job.status)) else { continue }
+            // A job waiting for the network keeps its session task and its bytes;
+            // changing its network policy in either direction must rebuild the
+            // task, because the request and resume data carry the old limits.
+            let policy = allowsMetered ?? job.allowsMetered
+            if job.status == .waitingNetwork, job.attempt != nil, policy == job.liveTransferAllowsMetered {
+                continue
+            }
+            resumed.append(job)
+            cancelNetworkRetry(job.id)
+            workers.removeValue(forKey: job.id)?.task.cancel()
+            if job.status == .cancelled { catalog.jobs[i].resetTransferState() }
+            catalog.jobs[i].attempt = nil
+            catalog.jobs[i].status = .queued
+            catalog.jobs[i].errorMessage = nil
+            catalog.jobs[i].retries = 0
+            catalog.jobs[i].authRetries = nil
+            catalog.jobs[i].incompleteRetries = nil
+            catalog.jobs[i].busyRetries = nil
+            catalog.jobs[i].serverRetries = nil
+            catalog.jobs[i].triedCustomSources = nil
+            if let allowsMetered { catalog.jobs[i].allowsMetered = allowsMetered }
+            if catalog.jobs[i].owners.isEmpty { catalog.jobs[i].owners.insert("single:\(job.track.id)") }
+            if let token = job.token { transport.cancel(token: token) }
+        }
+        guard !resumed.isEmpty else { return }
+        batchOperations += 1
+        defer { batchOperations -= 1; schedule() }
+        publish()
+        try? await persist()
+        for job in resumed {
+            if let token = job.token { await store.releaseDownloadReservation(token: token) }
+            // Resume blobs contain the previous request's network restrictions.
+            if (allowsMetered ?? job.allowsMetered) != job.liveTransferAllowsMetered {
+                try? await persistence.saveResumeData(nil, jobID: job.id)
+            }
+        }
+    }
+
+    func cancel(_ id: UUID) async {
+        await cancelJobs([id])
+    }
+
+    func cancelAll() async {
+        await cancelJobs(Set(pendingJobs.map(\.id)))
+    }
+
+    func cancelCollection(_ owner: String) async {
+        await cancelJobs(Set(pendingJobs.filter { $0.owners.contains(owner) }.map(\.id)), owner: owner)
+    }
+
+    @discardableResult
+    private func cancelJobs(_ ids: Set<UUID>, owner: String? = nil, deletingTracks: Set<Int> = []) async -> Bool {
+        var cancelled: [DownloadJob] = []
+        var changed = false
+        // Invalidate every selected attempt before yielding so completion and
+        // retry callbacks cannot advance the queue while it is being cancelled.
+        for i in catalog.jobs.indices where ids.contains(catalog.jobs[i].id) {
+            let job = catalog.jobs[i]
+            if let owner {
+                guard catalog.jobs[i].owners.remove(owner) != nil else { continue }
+                changed = true
+                if !catalog.jobs[i].owners.isEmpty { continue }
+            }
+            changed = true
+            cancelled.append(job)
+            cancelNetworkRetry(job.id)
+            workers.removeValue(forKey: job.id)?.task.cancel()
+            displayWorkers.removeValue(forKey: job.id)?.task.cancel()
+            catalog.jobs[i].resetTransferState()
+            catalog.jobs[i].status = .cancelled
+            catalog.jobs[i].owners = []
+            if let token = job.token { transport.cancel(token: token) }
+        }
+        guard changed || !deletingTracks.isEmpty else { return true }
+        batchOperations += 1
+        defer { batchOperations -= 1; schedule() }
+        let cancelledIDs = Set(cancelled.map(\.id))
+        catalog.jobs.removeAll { cancelledIDs.contains($0.id) }
+        progress.removeAll(for: cancelledIDs)
+        if !deletingTracks.isEmpty { offlineTracks.removeAll { deletingTracks.contains($0.id) } }
+        publish()
+        try? await persist()
+        for job in cancelled {
+            if let token = job.token { await store.releaseDownloadReservation(token: token) }
+            if deletingTracks.isEmpty {
+                if let assetID = job.assetID { try? await store.removeRetention(id: assetID, owner: job.retentionOwner) }
+                if job.status != .complete, let descriptor = job.descriptor { try? await store.remove(id: descriptor.identity.id) }
+            }
+            try? await persistence.saveResumeData(nil, jobID: job.id)
+        }
+        var succeeded = true
+        if !deletingTracks.isEmpty {
+            do { try await store.removeDownloads(trackIDs: deletingTracks, accountScope: Self.scope) }
+            catch { succeeded = false }
+        }
+        if !cancelled.isEmpty || !deletingTracks.isEmpty { await refreshLibrary() }
+        await pruneCollections()
+        return succeeded
+    }
+
+    /// A saved collection must not outlive its content: once none of its songs
+    /// has a job of its own or audio on disk, its page would only ever be empty.
+    private func pruneCollections() async {
+        let owners = Set(catalog.jobs.flatMap(\.owners))
+        let stale = Set(catalog.collections.filter {
+            !owners.contains($0.id)
+                && !$0.tracks.contains { downloadedTrackIDs.contains($0.id) }
+        }.map(\.id))
+        guard !stale.isEmpty else { return }
+        catalog.collections.removeAll { stale.contains($0.id) }
+        publish()
+        try? await persist()
+    }
+
+    func removeDownloads(trackID: Int) async {
+        await cancelJobs(Set(jobs.filter { $0.track.id == trackID && !$0.owners.isEmpty }.map(\.id)))
+        await DocumentsDownloadMirror.shared.removeMirror(trackID: trackID)
+    }
+
+    func deleteLocalAudio(trackID: Int) async {
+        await deleteLocalAudio(trackIDs: [trackID])
+    }
+
+    @discardableResult
+    func deleteLocalAudio(trackIDs: Set<Int>) async -> Bool {
+        guard !trackIDs.isEmpty else { return true }
+        let ids = Set(jobs.filter { trackIDs.contains($0.track.id) && !$0.owners.isEmpty }.map(\.id))
+        let succeeded = await cancelJobs(ids, deletingTracks: trackIDs)
+        if succeeded {
+            for trackID in trackIDs {
+                await DocumentsDownloadMirror.shared.removeMirror(trackID: trackID)
+            }
+        }
+        return succeeded
+    }
+
+    func setNetwork(_ value: DownloadNetworkState) {
+        network = value
+        let metered = value.connected && (value.expensive || value.constrained)
+        // Transfers approved for cellular after their Wi-Fi-only request started
+        // would stall here; rebuild them with the approved policy.
+        let widened = Set(catalog.jobs.filter {
+            metered && !$0.owners.isEmpty && $0.attempt != nil
+                && [.downloading, .waitingNetwork].contains($0.status) && $0.allowsMetered && !$0.liveTransferAllowsMetered
+        }.map(\.id))
+        if !widened.isEmpty { Task { await resumeJobs(widened, restartingActive: true) } }
+        for i in catalog.jobs.indices where !catalog.jobs[i].owners.isEmpty {
+            if !value.permits(catalog.jobs[i]) { cancelNetworkRetry(catalog.jobs[i].id) }
+            if !value.permits(catalog.jobs[i]), catalog.jobs[i].status == .resolving {
+                workers.removeValue(forKey: catalog.jobs[i].id)?.task.cancel()
+                catalog.jobs[i].attempt = nil
+                catalog.jobs[i].status = .waitingNetwork
+            }
+            if !value.permits(catalog.jobs[i]), [.queued, .downloading].contains(catalog.jobs[i].status) {
+                catalog.jobs[i].status = .waitingNetwork
+            } else if value.permits(catalog.jobs[i]), catalog.jobs[i].status == .waitingNetwork,
+                      networkRetryTasks[catalog.jobs[i].id] == nil {
+                catalog.jobs[i].status = catalog.jobs[i].attempt == nil ? .queued : .downloading
+            }
+        }
+        publish()
+        if value.isKnown, !value.connected { Task { await refreshCachedTracks() } }
+        if isReady { Task { try? await persist() } }
+        if isReady {
+            for job in catalog.jobs where job.status == .complete && job.metadataPending { fetchMetadata(job) }
+        }
+        schedule()
+    }
+
+    func shutdown() {
+        isReady = false
+        networkRetryTasks.values.forEach { $0.cancel() }
+        networkRetryTasks.removeAll()
+        eventTask?.cancel()
+        workers.values.forEach { $0.task.cancel() }
+        displayWorkers.values.forEach { $0.task.cancel() }
+        monitor?.cancel()
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
+    }
+
+    func preparationExpired(jobID: UUID, attempt: UUID) {
+        guard let i = index(jobID),
+              [.resolving, .downloading].contains(catalog.jobs[i].status),
+              catalog.jobs[i].attempt == attempt, workers[jobID]?.attempt == attempt else { return }
+        preparationSuspended = true
+        let token = catalog.jobs[i].token
+        workers.removeValue(forKey: jobID)?.task.cancel()
+        catalog.jobs[i].attempt = nil
+        catalog.jobs[i].status = network.permits(catalog.jobs[i]) ? .queued : .waitingNetwork
+        publish()
+        Task {
+            if let token { await store.releaseDownloadReservation(token: token) }
+            try? await persist()
+        }
+    }
+
+    func resumeAfterForeground() {
+        preparationSuspended = false
+        if !isReady { Task { await start() }; return }
+        setNetwork(network)
+    }
+
+    private func schedule() {
+        guard isReady, batchOperations == 0, !preparationSuspended else { return }
+        var running = catalog.jobs.filter { $0.status.isWorking || ($0.status == .waitingNetwork && $0.attempt != nil && network.permits($0)) }.count
+        let limit = network.expensive ? 1 : 2
+        var changed = false
+        for i in catalog.jobs.indices where running < limit {
+            let job = catalog.jobs[i]
+            guard !job.owners.isEmpty,
+                  job.status == .queued else { continue }
+            // Cached audio can be promoted even without a connection.
+            catalog.jobs[i].status = .resolving
+            let attempt = UUID()
+            catalog.jobs[i].attempt = attempt
+            let scheduled = catalog.jobs[i]
+            running += 1
+            changed = true
+            workers[job.id] = (attempt, Task { await self.prepare(scheduled) })
+        }
+        if changed { publish() }
+    }
+
+    private func prepare(_ job: DownloadJob) async {
+        defer {
+            if workers[job.id]?.attempt == job.attempt { workers[job.id] = nil; schedule() }
+        }
+        guard let token = job.token else { return }
+        #if os(iOS)
+        let activity = DownloadPreparationActivity { [weak self] in
+            if let attempt = job.attempt { self?.preparationExpired(jobID: job.id, attempt: attempt) }
+        }
+        defer { activity.end() }
+        #endif
+        guard current(job) else { return }
+        do {
+            try await persist()
+            try await metadata.save(track: job.track, scope: Self.scope)
+            if let local = try await store.reusableDescriptor(accountScope: Self.scope, trackID: job.track.id, quality: job.quality,
+                                                              retainingFor: job.retentionOwner) {
+                guard current(job) else {
+                    try? await store.removeRetention(id: local.identity.id, owner: job.retentionOwner)
+                    return
+                }
+                await complete(job: job, descriptor: local)
+                return
+            }
+            guard current(job), let i = index(job.id) else { return }
+            guard network.permits(catalog.jobs[i]) else {
+                catalog.jobs[i].status = .waitingNetwork
+                catalog.jobs[i].attempt = nil
+                publish()
+                try await persist()
+                return
+            }
+            // A pinned job re-asks its pin (Phase 7, N14): the same
+            // script, platform and tier, every time — a retry never
+            // silently re-races to another source. The injected
+            // resolver only serves automatic jobs.
+            let resource: OfflineAudioResource
+            if let pin = job.pin {
+                resource = try await MusicAPI.songDownloadResource(track: job.track, level: job.quality, pin: pin)
+            } else {
+                resource = try await resolver(job.track, job.quality, job.triedCustomSources == true)
+            }
+            guard current(job), let i = index(job.id) else { return }
+            guard network.permits(catalog.jobs[i]) else {
+                catalog.jobs[i].status = .waitingNetwork
+                catalog.jobs[i].attempt = nil
+                publish()
+                try await persist()
+                return
+            }
+            if let local = try await store.reusableDescriptor(accountScope: Self.scope, trackID: job.track.id,
+                                                               quality: job.quality, retainingFor: job.retentionOwner) {
+                guard current(job) else {
+                    try? await store.removeRetention(id: local.identity.id, owner: job.retentionOwner)
+                    return
+                }
+                await complete(job: job, descriptor: local)
+                return
+            }
+            guard current(job) else { return }
+            var resumeData = await persistence.resumeData(jobID: job.id)
+            guard current(job), let i = index(job.id) else { return }
+            let received = catalog.jobs[i].receivedBytes
+            // Resume data embeds the old signed URL, which may have
+            // expired; keeping it is a request to continue, not proof
+            // the CDN will. Identity is judged on source, track,
+            // quality, format, byte count and duration together
+            // (resumeMatch) — provisional descriptors change every
+            // resolve because their checksum placeholder is the old
+            // URL itself. A mismatch discards the breakpoint; a
+            // best-effort match keeps it and is marked as such, with
+            // completion verification as the final word. An expired
+            // URL surfaces as 401/403/416 on the receipt path, which
+            // drops the resume data and retries fresh once.
+            let match = catalog.jobs[i].descriptor?.resumeMatch(with: resource.descriptor) ?? .mismatch
+            if resumeData != nil,
+               match == .mismatch || received < 0 || received > resource.descriptor.byteCount {
+                resumeData = nil
+                try await persistence.saveResumeData(nil, jobID: job.id)
+            }
+            guard current(job), let i = index(job.id) else { return }
+            catalog.jobs[i].resumeBestEffort = resumeData != nil && match == .bestEffort ? true : nil
+            if resumeData == nil {
+                catalog.jobs[i].receivedBytes = 0
+                persistedProgress[job.id] = 0
+                progress.set(nil, for: job.id)
+            }
+            // Valid resume bytes already occupy disk space; reserve only what
+            // is still missing, alongside the other active transfers.
+            let remainingBytes = resource.descriptor.byteCount - catalog.jobs[i].receivedBytes
+            try await store.reserveDownload(token: token, bytes: remainingBytes)
+            guard current(job), let i = index(job.id) else { await store.releaseDownloadReservation(token: token); return }
+            catalog.jobs[i].descriptor = resource.descriptor
+            catalog.jobs[i].expectedBytes = resource.descriptor.byteCount
+            catalog.jobs[i].status = .downloading
+            catalog.jobs[i].transferAllowsMetered = catalog.jobs[i].allowsMetered
+            publish()
+            try await persist()
+            guard current(job), let i = index(job.id) else { await store.releaseDownloadReservation(token: token); return }
+            transport.start(resource: resource, token: token, allowsMetered: catalog.jobs[i].liveTransferAllowsMetered, resumeData: resumeData)
+            fetchMetadata(job)
+        } catch {
+            await fail(job: job, error: error)
+        }
+    }
+
+    private func handle(_ event: DownloadTransportEvent) async {
+        switch event {
+        case let .progress(token, received, expected):
+            guard let i = index(token: token) else { return }
+            progress.set(.init(received: received, expected: expected), for: catalog.jobs[i].id)
+            catalog.jobs[i].receivedBytes = received
+            if received - (persistedProgress[catalog.jobs[i].id] ?? 0) >= 1_000_000 {
+                persistedProgress[catalog.jobs[i].id] = received
+                scheduleProgressPersist()
+            }
+            refreshCollectionStates(owners: catalog.jobs[i].owners)
+            if catalog.jobs[i].status == .waitingNetwork, network.permits(catalog.jobs[i]) {
+                catalog.jobs[i].status = .downloading; publish()
+            }
+            // Only this track's ring, so a transfer cannot redraw the whole list.
+            trackStates[catalog.jobs[i].track.id]?.state?.progress.apply(progress.fraction(for: catalog.jobs[i]))
+            let total = max(expected, catalog.jobs[i].descriptor?.byteCount ?? catalog.jobs[i].expectedBytes)
+            await store.updateDownloadReservation(token: token, remainingBytes: max(0, total - received))
+        case let .waiting(token):
+            guard let i = index(token: token), [.downloading, .waitingNetwork].contains(catalog.jobs[i].status) else { return }
+            catalog.jobs[i].status = .waitingNetwork
+            publish()
+            try? await persist()
+        case let .finished(receipt):
+            // Attempt guard: a receipt from a superseded attempt must
+            // not complete the current one. The job-id fallback only
+            // applies when the job has no live attempt (relaunch
+            // recovery), never while a newer attempt is running.
+            let exact = index(token: receipt.token)
+            let fallback = exact == nil ? index(jobIDFromToken: receipt.token) : nil
+            if let fallback, catalog.jobs[fallback].attempt != nil {
+                transport.acknowledge(receipt)
+                return
+            }
+            guard let i = exact ?? fallback,
+                  !catalog.jobs[i].owners.isEmpty, let descriptor = catalog.jobs[i].descriptor else {
+                transport.acknowledge(receipt)
+                return
+            }
+            let job = catalog.jobs[i]
+            if job.status == .complete { transport.acknowledge(receipt); return }
+            guard [200, 206].contains(receipt.statusCode), descriptor.identity.format.accepts(mimeType: receipt.mimeType) else {
+                transport.acknowledge(receipt)
+                if [401, 403, 404, 416].contains(receipt.statusCode), (job.authRetries ?? 0) < 1 {
+                    try? await persistence.saveResumeData(nil, jobID: job.id)
+                    guard current(job), let i = index(job.id) else { return }
+                    catalog.jobs[i].authRetries = (catalog.jobs[i].authRetries ?? 0) + 1
+                    catalog.jobs[i].receivedBytes = 0
+                    persistedProgress[job.id] = 0
+                    catalog.jobs[i].attempt = nil
+                    catalog.jobs[i].status = .queued
+                    await store.releaseDownloadReservation(token: receipt.token)
+                    publish(); try? await persist(); schedule()
+                } else if (500..<600).contains(receipt.statusCode), (job.serverRetries ?? 0) < 2 {
+                    // Server error: bounded backoff, breakpoint kept,
+                    // error body never reaches verification as success.
+                    guard current(job), let i = index(job.id) else { return }
+                    let attempt = (catalog.jobs[i].serverRetries ?? 0) + 1
+                    catalog.jobs[i].serverRetries = attempt
+                    catalog.jobs[i].attempt = nil
+                    catalog.jobs[i].status = .queued
+                    await store.releaseDownloadReservation(token: receipt.token)
+                    publish(); try? await persist()
+                    let jobID = job.id
+                    Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(attempt) * 2_000_000_000)
+                        guard let self, self.index(jobID) != nil else { return }
+                        self.schedule()
+                    }
+                } else { await fail(job: job, error: RejectedResponse(statusCode: receipt.statusCode, mimeType: receipt.mimeType)) }
+                return
+            }
+            catalog.jobs[i].status = .verifying
+            catalog.jobs[i].receivedBytes = descriptor.byteCount
+            catalog.jobs[i].expectedBytes = descriptor.byteCount
+            progress.set(.init(received: descriptor.byteCount, expected: descriptor.byteCount), for: job.id)
+            publish()
+            try? await persist()
+            guard current(job) else { transport.acknowledge(receipt); return }
+            do {
+                // The stored descriptor may differ from the resolved one: a
+                // provisional (QQ/unlock) descriptor is finalized while
+                // verifying, and the job must retain the finalized form.
+                let storedDescriptor = try await store.importDownload(at: transport.inbox.appendingPathComponent(receipt.fileName), descriptor: descriptor)
+                if current(job) { await complete(job: job, descriptor: storedDescriptor) }
+                else { try? await store.remove(id: storedDescriptor.identity.id) }
+            } catch {
+                // Verification failure is differentiated: a truncated
+                // file (incomplete) retries the same source once with
+                // the breakpoint dropped; a wrong-content file
+                // (checksum/invalid) will not heal by re-asking the
+                // same race, so one retry asks only the track's own
+                // platform. A busy store (the previous copy is still
+                // leased by playback while deleting) requeues instead
+                // of failing. Pinned jobs keep their no-fallback rule.
+                // No path marks an unverified file as success.
+                if let offlineError = error as? OfflineAudioError, offlineError == .busy,
+                   current(job), let i = index(job.id), (catalog.jobs[i].busyRetries ?? 0) < 3 {
+                    catalog.jobs[i].busyRetries = (catalog.jobs[i].busyRetries ?? 0) + 1
+                    catalog.jobs[i].attempt = nil
+                    catalog.jobs[i].status = .queued
+                    catalog.jobs[i].errorMessage = nil
+                    publish(); try? await persist()
+                    let jobID = job.id
+                    Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        guard let self, self.index(jobID) != nil else { return }
+                        self.schedule()
+                    }
+                } else if let offlineError = error as? OfflineAudioError, offlineError == .incomplete,
+                   current(job), let i = index(job.id), (catalog.jobs[i].incompleteRetries ?? 0) < 1 {
+                    catalog.jobs[i].incompleteRetries = (catalog.jobs[i].incompleteRetries ?? 0) + 1
+                    catalog.jobs[i].resetTransferState()
+                    persistedProgress[job.id] = 0
+                    catalog.jobs[i].status = .queued
+                    catalog.jobs[i].errorMessage = nil
+                    progress.set(nil, for: job.id)
+                    try? await persistence.saveResumeData(nil, jobID: job.id)
+                    publish(); try? await persist(); schedule()
+                } else if job.pin == nil, job.triedCustomSources != true,
+                   current(job), let i = index(job.id) {
+                    catalog.jobs[i].triedCustomSources = true
+                    catalog.jobs[i].resetTransferState()
+                    catalog.jobs[i].status = .queued
+                    catalog.jobs[i].errorMessage = nil
+                    progress.set(nil, for: job.id)
+                    try? await persistence.saveResumeData(nil, jobID: job.id)
+                    publish(); try? await persist(); schedule()
+                } else {
+                    await fail(job: job, error: error)
+                }
+            }
+            transport.acknowledge(receipt)
+            await store.releaseDownloadReservation(token: receipt.token)
+        case let .failed(token, domain, code, resumeData):
+            guard let i = index(token: token) else {
+                // No job carries this exact attempt token any more: the
+                // task belonged to a previous launch (killed app) or to a
+                // pause, whose attempt stamp has since moved on. The token
+                // is "<jobID>.<attempt>", so the job is still identifiable
+                // by its first half — bank the resume data under that job
+                // instead of dropping the event, or the breakpoint is lost
+                // and the song restarts from zero. Nothing else happens
+                // here: no retry, no status change for a job this event
+                // does not own.
+                // Attempt guard: bank only when the job has no live
+                // attempt (killed-app recovery, where restore cleared
+                // the stamp). A live or paused attempt owns its own
+                // breakpoint; a late failure from an older attempt
+                // must never overwrite it. Job id alone never decides
+                // which attempt a callback belongs to.
+                if let resumeData, let j = index(jobIDFromToken: token),
+                   catalog.jobs[j].attempt == nil,
+                   [.queued, .resolving, .downloading, .waitingNetwork].contains(catalog.jobs[j].status) {
+                    try? await persistence.saveResumeData(resumeData, jobID: catalog.jobs[j].id)
+                }
+                return
+            }
+            guard ![.complete, .paused, .cancelled].contains(catalog.jobs[i].status) else { return }
+            let job = catalog.jobs[i]
+            transport.cancel(token: token)
+            await store.releaseDownloadReservation(token: token)
+            guard current(job) else { return }
+            if let resumeData { try? await persistence.saveResumeData(resumeData, jobID: job.id) }
+            guard current(job) else { return }
+            if ConnectivityFailure.matches(NSError(domain: domain, code: code)) {
+                await fail(job: job, error: NSError(domain: domain, code: code))
+            } else {
+                let hadResumeData = await persistence.resumeData(jobID: job.id) != nil
+                guard current(job) else { return }
+                if hadResumeData, (job.authRetries ?? 0) < 1 {
+                    try? await persistence.saveResumeData(nil, jobID: job.id)
+                    guard current(job), let i = index(job.id) else { return }
+                    catalog.jobs[i].authRetries = (catalog.jobs[i].authRetries ?? 0) + 1
+                    catalog.jobs[i].receivedBytes = 0
+                    persistedProgress[job.id] = 0
+                    catalog.jobs[i].attempt = nil
+                    catalog.jobs[i].status = .queued
+                    publish(); try? await persist(); schedule()
+                } else { await fail(job: job, error: NSError(domain: domain, code: code)) }
+            }
+        case .backgroundEventsFinished:
+            // Register the next small batch with the system before handing
+            // execution back to iOS; metadata work does not delay this handoff.
+            let preparing = Array(workers.values)
+            for worker in preparing { await worker.task.value }
+            try? await persist()
+            backgroundEventsDelivered = true
+            finishBackgroundEventsIfPossible()
+        }
+    }
+
+    private func complete(job: DownloadJob, descriptor: OfflineAudioDescriptor) async {
+        guard current(job) else { return }
+        do {
+            try await store.retain(id: descriptor.identity.id, owner: job.retentionOwner)
+            guard current(job), let i = index(job.id) else {
+                try? await store.removeRetention(id: descriptor.identity.id, owner: job.retentionOwner)
+                return
+            }
+            catalog.jobs[i].assetID = descriptor.identity.id
+            catalog.jobs[i].descriptor = descriptor
+            catalog.jobs[i].receivedBytes = descriptor.byteCount
+            catalog.jobs[i].expectedBytes = descriptor.byteCount
+            catalog.jobs[i].status = .complete
+            RuntimeLog.shared.log(RuntimeLog.Category.download,
+                                  "下载完成 track=\(job.track.id) bytes=\(descriptor.byteCount)")
+            cancelNetworkRetry(job.id)
+            catalog.jobs[i].errorMessage = nil
+            publish()
+            try await persist()
+            guard current(job), let i = index(job.id) else { return }
+            // Move only the overlapping collection/single-song intentions to
+            // the new version after it is complete. Other collections keep
+            // their existing download, and failed upgrades leave it intact.
+            let oldIDs = catalog.jobs.filter {
+                $0.id != job.id && $0.track.id == job.track.id
+                    && !$0.owners.isDisjoint(with: catalog.jobs[i].owners)
+            }.map(\.id)
+            for oldID in oldIDs {
+                guard current(job), let oldIndex = index(oldID), let newIndex = index(job.id) else { break }
+                catalog.jobs[oldIndex].owners.subtract(catalog.jobs[newIndex].owners)
+                if catalog.jobs[oldIndex].owners.isEmpty { await cancel(oldID) }
+            }
+            guard current(job) else { return }
+            try await persist()
+            try? await persistence.saveResumeData(nil, jobID: job.id)
+            if let token = job.token { await store.releaseDownloadReservation(token: token) }
+            await mergeLibraryEntry(trackID: job.track.id)
+            // The merge updated offlineTracks from sqlite; rebuild the
+            // index now so the track shows as downloaded from the store
+            // itself (the json leg is gone — see rebuildDownloadIndex).
+            publish()
+            guard current(job), let i = index(job.id) else { return }
+            mirrorToDocuments(track: job.track)
+            fetchMetadata(catalog.jobs[i])
+            if workers[job.id]?.attempt == job.attempt { workers[job.id] = nil }
+            schedule()
+        } catch {
+            // The sqlite retention was already taken above: a failure
+            // after it (a persist that threw, a job cancelled mid-way)
+            // must give it back, or sqlite keeps saying the track is
+            // downloaded while the job row says failed. Removing this
+            // job's own owner never touches another job's retention.
+            try? await store.removeRetention(id: descriptor.identity.id, owner: job.retentionOwner)
+            await fail(job: job, error: error)
+        }
+    }
+
+    private func fail(job: DownloadJob, error: Error) async {
+        guard current(job) else { return }
+        if let token = job.token { await store.releaseDownloadReservation(token: token) }
+        guard current(job), let i = index(job.id) else { return }
+        let delays: [Duration] = [.seconds(1), .seconds(2), .seconds(4)]
+        let retries = networkRetries[job.id, default: 0]
+        let waitsForNetwork = ConnectivityFailure.matches(error)
+            && (!network.permits(catalog.jobs[i]) || retries < delays.count)
+        catalog.jobs[i].status = waitsForNetwork ? .waitingNetwork : ((error as? OfflineAudioError) == .unavailable ? .unavailable : .failed)
+        RuntimeLog.shared.log(RuntimeLog.Category.download,
+                              "下载\(waitsForNetwork ? "等待网络" : "失败") track=\(job.track.id) \(error.localizedDescription)")
+        catalog.jobs[i].errorMessage = waitsForNetwork ? nil : Self.message(for: error)
+        catalog.jobs[i].attempt = nil
+        if workers[job.id]?.attempt == job.attempt { workers[job.id] = nil }
+        if waitsForNetwork, network.permits(catalog.jobs[i]) {
+            networkRetries[job.id] = retries + 1
+            networkRetryTasks[job.id] = Task { [weak self, retrySleep] in
+                do { try await retrySleep(delays[retries]) } catch { return }
+                guard let self, !Task.isCancelled, self.isReady,
+                      let i = self.index(job.id),
+                      !self.catalog.jobs[i].owners.isEmpty,
+                      self.catalog.jobs[i].status == .waitingNetwork, self.catalog.jobs[i].attempt == nil else { return }
+                self.networkRetryTasks[job.id] = nil
+                guard self.network.permits(self.catalog.jobs[i]) else { return }
+                self.catalog.jobs[i].status = .queued
+                self.publish()
+                try? await self.persist()
+                self.schedule()
+            }
+        }
+        publish()
+        try? await persist()
+        schedule()
+    }
+
+    private func cancelNetworkRetry(_ id: UUID) {
+        networkRetryTasks.removeValue(forKey: id)?.cancel()
+        networkRetries[id] = nil
+    }
+
+    /// Failures that do not explain themselves carry the underlying code, so
+    /// a failure seen on a device can be traced without its logs.
+    static func message(for error: Error) -> String {
+        if let offline = error as? OfflineAudioError {
+            switch offline {
+            case .unavailable: return String(localized: "此歌曲或所选音质暂不可下载")
+            case .insufficientSpace: return String(localized: "存储空间不足，请释放空间后重试")
+            case .busy: return String(localized: "歌曲正在使用中，请稍后重试")
+            case .checksumMismatch, .invalidAudio, .incomplete, .invalidResponse, .changedResource:
+                return withCode(String(localized: "音频校验失败，请重试"), errorCode(error))
+            default: return withCode(String(localized: "无法保存音频，请重试"), errorCode(error))
+            }
+        }
+        if let rejected = error as? RejectedResponse {
+            if let reason = httpReason(rejected.statusCode) {
+                return withCode(String(localized: "音源拒绝了下载请求：\(reason)"), errorCode(rejected))
+            }
+            return withCode(String(localized: "音源拒绝了下载请求，请重试"), errorCode(rejected))
+        }
+        // Name the cause: the service's own refusal (risk control, region,
+        // login) or the system error code. A bare "check your network" left
+        // reports such as #141 with nothing to go on.
+        if let api = error as? MusicAPIError, let reason = api.errorDescription {
+            return String(localized: "下载失败：\(reason)")
+        }
+        let error = error as NSError
+        if error.code == NSURLErrorCannotFindHost || error.code == NSURLErrorDNSLookupFailed {
+            return withCode(String(localized: "无法解析音源地址，请检查网络后重试"), errorCode(error))
+        }
+        if let reason = urlReason(error) {
+            return withCode(String(localized: "下载失败：\(reason)"), errorCode(error))
+        }
+        return withCode(String(localized: "下载失败（\(error.domain) \(String(error.code))），请检查网络或账号权限后重试"), errorCode(error))
+    }
+
+    /// What a URL loading failure means to the user; the code still follows it.
+    static func urlReason(_ error: NSError) -> String? {
+        guard error.domain == NSURLErrorDomain else { return nil }
+        switch error.code {
+        case NSURLErrorTimedOut: return String(localized: "连接音源超时，请稍后重试")
+        case NSURLErrorCannotConnectToHost: return String(localized: "无法连接音源服务器，请稍后重试")
+        case NSURLErrorNetworkConnectionLost: return String(localized: "网络连接中断，请重试")
+        case NSURLErrorNotConnectedToInternet: return String(localized: "设备未联网，请连接网络后重试")
+        case NSURLErrorInternationalRoamingOff, NSURLErrorDataNotAllowed:
+            return String(localized: "当前网络不允许下载，请检查蜂窝数据设置")
+        case NSURLErrorBadURL, NSURLErrorUnsupportedURL:
+            return String(localized: "音源返回的地址无效，请更换音源")
+        case NSURLErrorBadServerResponse, NSURLErrorZeroByteResource, NSURLErrorCannotDecodeRawData,
+             NSURLErrorCannotDecodeContentData, NSURLErrorCannotParseResponse:
+            return String(localized: "音源返回了无效数据，请重试或更换音源")
+        case NSURLErrorResourceUnavailable, NSURLErrorFileDoesNotExist:
+            return String(localized: "音源文件已失效，请重试或更换音源")
+        case NSURLErrorHTTPTooManyRedirects, NSURLErrorRedirectToNonExistentLocation:
+            return String(localized: "音源地址跳转异常，请更换音源")
+        case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateHasBadDate,
+             NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasUnknownRoot,
+             NSURLErrorServerCertificateNotYetValid, NSURLErrorClientCertificateRejected,
+             NSURLErrorClientCertificateRequired, NSURLErrorAppTransportSecurityRequiresSecureConnection:
+            return String(localized: "与音源的安全连接失败，请检查网络或更换音源")
+        case NSURLErrorBackgroundSessionRequiresSharedContainer, NSURLErrorBackgroundSessionInUseByAnotherProcess,
+             NSURLErrorBackgroundSessionWasDisconnected:
+            return String(localized: "系统后台下载服务不可用，请保持应用在前台后重试")
+        case NSURLErrorCannotCreateFile, NSURLErrorCannotOpenFile, NSURLErrorCannotCloseFile,
+             NSURLErrorCannotWriteToFile, NSURLErrorCannotRemoveFile, NSURLErrorCannotMoveFile:
+            return String(localized: "系统无法保存下载文件，请检查存储空间后重试")
+        case NSURLErrorDownloadDecodingFailedMidStream, NSURLErrorDownloadDecodingFailedToComplete:
+            return String(localized: "下载的数据无法解码，请重试")
+        case NSURLErrorDataLengthExceedsMaximum: return String(localized: "音频文件过大，无法下载")
+        case NSURLErrorCallIsActive: return String(localized: "通话中无法下载，请稍后重试")
+        default: return nil
+        }
+    }
+
+    static func httpReason(_ status: Int) -> String? {
+        switch status {
+        case 401, 403: return String(localized: "无权访问，链接可能已过期，请重试")
+        case 404, 410: return String(localized: "音源文件不存在，请更换音源")
+        case 429: return String(localized: "请求过于频繁，请稍后重试")
+        case 500..<600: return String(localized: "音源服务器出错，请稍后重试")
+        case 200..<300: return String(localized: "返回的不是音频，请更换音源")
+        default: return nil
+        }
+    }
+
+    private static func withCode(_ message: String, _ code: String) -> String {
+        String(localized: "\(message)（错误：\(code)）")
+    }
+
+    /// A short, language-neutral code: the case of our own errors, or the
+    /// domain and code of a system error with the one beneath it.
+    static func errorCode(_ error: Error) -> String {
+        switch error {
+        case let offline as OfflineAudioError:
+            if case .database = offline { return "database" }
+            return String(describing: offline)
+        case let rejected as RejectedResponse:
+            let type = rejected.mimeType.map { " \($0)" } ?? ""
+            return "HTTP \(rejected.statusCode)\(type)"
+        case is CancellationError:
+            return "cancelled"
+        default:
+            var parts: [String] = []
+            var value: NSError? = error as NSError
+            while let current = value, parts.count < 3 {
+                parts.append("\(shortDomain(current.domain)) \(current.code)")
+                value = current.userInfo[NSUnderlyingErrorKey] as? NSError
+            }
+            return parts.joined(separator: " / ")
+        }
+    }
+
+    private static func shortDomain(_ domain: String) -> String {
+        switch domain {
+        case NSURLErrorDomain: return "URL"
+        case NSCocoaErrorDomain: return "Cocoa"
+        case NSPOSIXErrorDomain: return "POSIX"
+        case NSOSStatusErrorDomain: return "OSStatus"
+        default: return domain
+        }
+    }
+
+    /// Mirror a completed download into Documents/下载 under its
+    /// display name, with any lyrics already held. Fire-and-forget:
+    /// the download is complete and playable either way.
+    private func mirrorToDocuments(track: Track) {
+        Task {
+            guard let source = try? await store.exportSource(
+                accountScope: Self.scope, trackID: track.id) else { return }
+            let lyrics = await metadata.lyrics(trackID: track.id, scope: Self.scope)
+            await DocumentsDownloadMirror.shared.mirror(
+                track: track, sourceURL: source.url,
+                format: source.format, lyrics: lyrics)
+        }
+    }
+
+    /// Downloads completed before the mirror existed (or whose
+    /// mirror write failed) appear in the Files app too: one pass
+    /// after restore, only for tracks with no mirrored file.
+    private func backfillDocumentsMirror() {
+        let tracks = downloadedTracks.filter(\.isDownloaded).map(\.track)
+        guard !tracks.isEmpty else { return }
+        Task {
+            for track in tracks {
+                if await DocumentsDownloadMirror.shared.hasMirror(trackID: track.id) {
+                    continue
+                }
+                guard let source = try? await store.exportSource(
+                    accountScope: Self.scope, trackID: track.id) else { continue }
+                let lyrics = await metadata.lyrics(trackID: track.id, scope: Self.scope)
+                await DocumentsDownloadMirror.shared.mirror(
+                    track: track, sourceURL: source.url,
+                    format: source.format, lyrics: lyrics)
+            }
+        }
+    }
+
+    private func fetchMetadata(_ job: DownloadJob) {
+        guard !job.owners.isEmpty, network.permits(job), displayWorkers[job.id] == nil else { return }
+        let workerID = UUID()
+        displayWorkers[job.id] = (workerID, Task {
+            defer { if displayWorkers[job.id]?.id == workerID { displayWorkers[job.id] = nil } }
+            guard !Task.isCancelled else { return }
+            await metadataFetcher(job.track, Self.scope)
+            // Offline lyrics ride with the download: the .lrc lands
+            // beside the mirrored audio in the Files app, and the
+            // stored response is what offline playback reads.
+            if let lyrics = await metadata.lyrics(trackID: job.track.id, scope: Self.scope) {
+                await DocumentsDownloadMirror.shared.mirrorLyrics(
+                    trackID: job.track.id, lyrics: lyrics)
+            }
+            guard !Task.isCancelled, displayWorkers[job.id]?.id == workerID else { return }
+            let available = await metadata.hasDisplayData(track: job.track, scope: Self.scope)
+            guard !Task.isCancelled, displayWorkers[job.id]?.id == workerID else { return }
+            if let i = index(job.id) {
+                catalog.jobs[i].metadataPending = !available
+                publish(); try? await persist()
+            }
+        })
+    }
+
+    private func reconcileCompletedAssets() async {
+        let available = (try? await store.availableRecords(accountScope: Self.scope)) ?? []
+        let ids = Set(available.map(\.id))
+        for job in catalog.jobs where !job.owners.isEmpty {
+            guard let i = index(job.id), !catalog.jobs[i].owners.isEmpty,
+                  let assetID = catalog.jobs[i].assetID ?? catalog.jobs[i].descriptor?.identity.id else { continue }
+            if ids.contains(assetID) {
+                catalog.jobs[i].assetID = assetID
+                catalog.jobs[i].status = .complete
+                try? await store.retain(id: assetID, owner: job.retentionOwner)
+                if index(job.id) == nil { try? await store.removeRetention(id: assetID, owner: job.retentionOwner) }
+            } else if catalog.jobs[i].status == .complete {
+                catalog.jobs[i].status = .failed
+                catalog.jobs[i].errorMessage = String(localized: "本地文件缺失，请重新下载")
+            }
+        }
+    }
+
+    func refreshLibrary() async {
+        let requestID = UUID()
+        libraryScanID = requestID
+        libraryMergedTrackIDs = []
+        let available: [OfflineAudioRecord]
+        do { available = try await store.availableRecords(accountScope: Self.scope) }
+        catch { return }
+        var result: [OfflineLibraryTrack] = []
+        for (trackID, assets) in Dictionary(grouping: available, by: { $0.descriptor.identity.trackID }) {
+            guard libraryScanID == requestID, !Task.isCancelled else { return }
+            if let track = await metadataReader(trackID, Self.scope)
+                ?? catalog.jobs.first(where: { $0.track.id == trackID })?.track {
+                result.append(.init(track: track, assets: assets))
+            }
+        }
+        guard libraryScanID == requestID, !Task.isCancelled else { return }
+        let merged = libraryMergedTrackIDs
+        offlineTracks = (result.filter { !merged.contains($0.id) } + offlineTracks.filter { merged.contains($0.id) })
+            .sorted(by: Self.precedes)
+        // Re-read availability at the end of the scan, not the start:
+        // a file deleted mid-scan (after the opening query) must be
+        // caught now, not survive until the next scan. A job whose
+        // asset is missing from the end set is checked against sqlite
+        // directly: a download that finished after the end query is
+        // available there (just written), while a file deleted
+        // mid-scan is not — so the check, not a start snapshot, is
+        // what tells a fresh completion apart from a deleted file.
+        let endAvailableIDs = Set(((try? await store.availableRecords(accountScope: Self.scope)) ?? available).map(\.id))
+        var changed = false
+        for i in catalog.jobs.indices where catalog.jobs[i].status == .complete {
+            let job = catalog.jobs[i]
+            if let id = job.assetID, !endAvailableIDs.contains(id) {
+                let stillAvailable = (try? await store.availableRecords(accountScope: Self.scope, trackID: job.track.id).contains { $0.id == id }) ?? true
+                guard !stillAvailable else {
+                    if catalog.jobs[i].metadataPending { fetchMetadata(catalog.jobs[i]) }
+                    continue
+                }
+                catalog.jobs[i].status = .failed
+                catalog.jobs[i].attempt = nil
+                catalog.jobs[i].errorMessage = String(localized: "本地文件缺失，请重新下载")
+                changed = true
+            }
+            if catalog.jobs[i].metadataPending { fetchMetadata(catalog.jobs[i]) }
+        }
+        if changed { publish(); try? await persist() }
+        await pruneCollections()
+        await refreshCachedTracks()
+        // Metadata outlives audio only for downloads on their way and for the
+        // songs the cache holds. One device scope holds them all now.
+        var protected: [String: Set<Int>] = [Self.scope: Set(catalog.jobs.filter { !$0.owners.isEmpty && $0.status != .complete }.map(\.track.id))]
+        protected[Self.scope, default: []].formUnion(cachedTrackIDs)
+        try? await metadata.pruneUnused(audio: store, protectedTracks: protected)
+    }
+
+    func refreshCachedTracks() async {
+        let ids = await cachedTracks()
+        guard ids != cachedTrackIDs else { return }
+        cachedTrackIDs = ids
+        refreshTrackStates()
+    }
+
+    static func platformCachedTrackIDs() async -> Set<Int> {
+        #if os(macOS)
+        return await EngineAudioCache.shared.cachedTrackIDs()
+        #else
+        guard SettingsManager.shared.enableAudioCache else { return [] }
+        return (try? await AudioCache.shared.cachedTrackIDs(allowsUnblock: SettingsManager.shared.canResolveUnblockedTracks)) ?? []
+        #endif
+    }
+
+    nonisolated private static func precedes(_ lhs: OfflineLibraryTrack, _ rhs: OfflineLibraryTrack) -> Bool {
+        lhs.track.name.localizedStandardCompare(rhs.track.name) == .orderedAscending
+    }
+
+    /// One finished song must not rescan the library: read that song's records
+    /// and merge its entry where a full refresh would have sorted it. A scan
+    /// running alongside keeps the merged entry, since its snapshot may predate
+    /// this song's retention, and still publishes every other song. A scan that
+    /// starts later makes the merge step aside; its own snapshot covers the song.
+    private func mergeLibraryEntry(trackID: Int) async {
+        let scanID = libraryScanID
+        guard let records = try? await store.availableRecords(accountScope: Self.scope, trackID: trackID) else { return }
+        guard libraryScanID == scanID, !Task.isCancelled else { return }
+        guard !records.isEmpty else {
+            libraryMergedTrackIDs.insert(trackID)
+            offlineTracks.removeAll { $0.id == trackID }
+            return
+        }
+        let stored = await metadataReader(trackID, Self.scope)
+        guard libraryScanID == scanID, !Task.isCancelled else { return }
+        guard let track = stored ?? catalog.jobs.first(where: { $0.track.id == trackID })?.track else { return }
+        let entry = OfflineLibraryTrack(track: track, assets: records)
+        var merged = offlineTracks.filter { $0.id != trackID }
+        merged.insert(entry, at: merged.firstIndex { Self.precedes(entry, $0) } ?? merged.endIndex)
+        libraryMergedTrackIDs.insert(trackID)
+        offlineTracks = merged
+    }
+
+    func registerBackgroundCompletion(_ completion: @escaping () -> Void) {
+        backgroundCompletion = completion
+        finishBackgroundEventsIfPossible()
+    }
+
+    private func finishBackgroundEventsIfPossible() {
+        guard backgroundEventsDelivered, let completion = backgroundCompletion else { return }
+        backgroundCompletion = nil
+        backgroundEventsDelivered = false
+        completion()
+    }
+
+    private func observeForeground() {
+        #if os(iOS)
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.resumeAfterForeground() }
+        }
+        // A debounced progress write must not sit pending while
+        // the app is backgrounded (and possibly killed): flush it
+        // on the way out.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.flushProgressPersist() }
+        }
+        #endif
+    }
+
+    private func monitorNetwork() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let value = DownloadNetworkState(connected: path.status == .satisfied, expensive: path.isExpensive, constrained: path.isConstrained)
+            Task { @MainActor in self?.setNetwork(value) }
+        }
+        monitor.start(queue: DispatchQueue(label: "sb.moe.kumone.download-network"))
+        self.monitor = monitor
+    }
+
+    private func current(_ job: DownloadJob) -> Bool {
+        guard !Task.isCancelled, let i = index(job.id) else { return false }
+        return catalog.jobs[i].attempt == job.attempt && !catalog.jobs[i].owners.isEmpty
+    }
+    private func index(_ id: UUID) -> Int? { catalog.jobs.firstIndex { $0.id == id } }
+    private func index(token: String) -> Int? { catalog.jobs.firstIndex { $0.token == token } }
+    /// Finds a job by the job-id half of a "<jobID>.<attempt>" token, for
+    /// events whose attempt stamp has moved on since the task was created
+    /// (killed app, pause). Only used as a fallback when the exact token
+    /// no longer matches; callers still apply their own status guards.
+    private func index(jobIDFromToken token: String) -> Int? {
+        guard DownloadSessionDelegate.validToken(token),
+              let jobID = UUID(uuidString: String(token.split(separator: ".").first ?? "")) else { return nil }
+        return index(jobID)
+    }
+    /// Deletes inbox audio with no (valid) receipt: a crash between moving
+    /// the finished file in and writing its `<token>.json` receipt leaves
+    /// an orphan nobody claims, and `OfflineStore.removeOrphans` never
+    /// sweeps the inbox. Only files older than an hour are removed, so a
+    /// transfer whose delegate is still writing its receipt is never
+    /// touched; a corrupt receipt is dropped together with its audio and
+    /// the job re-queues on the normal path.
+    private func cleanupInboxOrphans(receiptTokens: Set<String>) async {
+        let inbox = transport.inbox
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: inbox, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]) else { return }
+        let cutoff = Date().addingTimeInterval(-3600)
+        for url in urls where url.pathExtension == "audio" {
+            let token = url.deletingPathExtension().lastPathComponent
+            guard !receiptTokens.contains(token) else { continue }
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            guard modified < cutoff else { continue }
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: inbox.appendingPathComponent("\(token).json"))
+            NSLog("DownloadManager: removed orphan inbox audio \(url.lastPathComponent)")
+        }
+    }
+    /// Rank for the one job a track row shows when several qualities of the
+    /// same track have jobs: the transfer actually running wins over a
+    /// merely queued or failed one; ties keep newest first.
+    private static func jobRank(_ job: DownloadJob) -> Int {
+        if job.status.isWorking { return 0 }
+        if job.status == .queued || job.status == .waitingNetwork { return 1 }
+        return 2
+    }
+    private func publish() {
+        jobs = catalog.jobs.sorted { $0.createdAt > $1.createdAt }
+        let ranked = jobs.sorted {
+            let a = Self.jobRank($0), b = Self.jobRank($1)
+            if a != b { return a < b }
+            return $0.createdAt > $1.createdAt
+        }
+        jobsByTrackID = Dictionary(ranked.filter { !$0.owners.isEmpty }.map { ($0.track.id, $0) }, uniquingKeysWith: { first, _ in first })
+        pendingJobsByTrackID = Dictionary(ranked.filter { !$0.owners.isEmpty && $0.status != .complete }.map { ($0.track.id, $0) }, uniquingKeysWith: { first, _ in first })
+        rebuildDownloadIndex()
+        collections = catalog.collections
+        refreshCollectionStates(owners: nil)
+    }
+    /// The downloaded index, from the sqlite store alone: a track counts
+    /// as downloaded only when the store holds an available record for
+    /// it. The json job rows are not a second truth — a job that says
+    /// complete while its file is gone must not keep the track showing
+    /// as downloaded. (The json leg used to be unioned in here; it is
+    /// gone. A completed job reaches this index through
+    /// mergeLibraryEntry, which runs right after complete().)
+    private func rebuildDownloadIndex() {
+        offlineTracksByID = Dictionary(offlineTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        downloadedTracks = offlineTracks.filter(\.isDownloaded)
+        downloadedTrackIDs = Set(downloadedTracks.map(\.id))
+        refreshTrackStates()
+    }
+
+    /// A track the manager believes is downloaded has no available
+    /// record in sqlite: the file was edited, truncated or removed
+    /// behind the app's back and the lazy check marked it missing.
+    /// Drop it from the cached index and fail its completed job rows,
+    /// so the track stops showing as downloaded until it is downloaded
+    /// again. The sqlite record is the fact; the json row follows it.
+    /// Called from the playback resolution when the offline lease
+    /// fails for a track the index still calls downloaded.
+    func noteOfflineRecordMissing(trackID: Int) {
+        guard downloadedTrackIDs.contains(trackID) else { return }
+        offlineTracks.removeAll { $0.id == trackID }
+        var changed = false
+        for i in catalog.jobs.indices where catalog.jobs[i].track.id == trackID && catalog.jobs[i].status == .complete {
+            catalog.jobs[i].status = .failed
+            catalog.jobs[i].errorMessage = String(localized: "本地文件缺失，请重新下载")
+            changed = true
+        }
+        rebuildDownloadIndex()
+        if changed { Task { try? await persist() } }
+    }
+
+    /// The observable state a single track's rows watch. Created on demand and
+    /// seeded right away, since the previous entry is gone once its rows are.
+    func trackState(for trackID: Int) -> TrackDownloadState {
+        if let existing = trackStates[trackID]?.state { return existing }
+        let state = TrackDownloadState(trackID: trackID)
+        trackStates[trackID] = WeakTrackState(state: state)
+        refresh(state)
+        return state
+    }
+
+    private func refreshTrackStates() {
+        var dropped: [Int] = []
+        for (trackID, box) in trackStates {
+            if let state = box.state { refresh(state) } else { dropped.append(trackID) }
+        }
+        for trackID in dropped { trackStates.removeValue(forKey: trackID) }
+    }
+
+    private func refresh(_ state: TrackDownloadState) {
+        let job = pendingJobsByTrackID[state.trackID]
+        // A cached copy only stands in when the network is gone; online, the
+        // song's own playability decides, as it does upstream.
+        let cachedOffline = network.isKnown && !network.connected && cachedTrackIDs.contains(state.trackID)
+        let isOffline = offlineTracksByID[state.trackID] != nil || cachedOffline
+        state.apply(.init(jobID: job?.id, status: job?.status, isDownloaded: downloadedTrackIDs.contains(state.trackID),
+                          isOffline: isOffline, needsNetwork: network.isKnown && !network.connected && !isOffline))
+        state.progress.apply(job.flatMap { progress.fraction(for: $0) })
+    }
+    /// The observable overall fraction for one collection's
+    /// download button, created on demand and seeded at once.
+    /// Held weakly, like the per-track states.
+    func collectionProgressState(owner: String) -> DownloadCollectionProgressState {
+        if let existing = collectionStates[owner]?.state { return existing }
+        let state = DownloadCollectionProgressState()
+        collectionStates[owner] = WeakCollectionState(state: state)
+        state.apply(collectionFraction(owner: owner))
+        return state
+    }
+
+    /// Recomputes the registered collection fractions — only the
+    /// named owners after a progress event, or all of them after
+    /// a publish. Unregistered owners cost nothing.
+    private func refreshCollectionStates(owners: Set<String>?) {
+        guard !collectionStates.isEmpty else { return }
+        var dropped: [String] = []
+        for (owner, box) in collectionStates {
+            guard let state = box.state else { dropped.append(owner); continue }
+            if let owners, !owners.contains(owner) { continue }
+            state.apply(collectionFraction(owner: owner))
+        }
+        for owner in dropped { collectionStates.removeValue(forKey: owner) }
+    }
+
+    /// A collection's downloaded-plus-in-flight share of its
+    /// tracks. Nil until the collection exists in the catalog or
+    /// nothing has landed yet — the button then shows no ring.
+    private func collectionFraction(owner: String) -> Double? {
+        guard let collection = catalog.collections.first(where: { $0.id == owner }) else {
+            return nil
+        }
+        let ids = Set(collection.tracks.map(\.id))
+        guard !ids.isEmpty else { return nil }
+        let jobs = Dictionary(
+            catalog.jobs.filter { $0.owners.contains(owner) }.map { ($0.track.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        let total = ids.reduce(0.0) { sum, id in
+            sum + (jobs[id].flatMap { progress.fraction(for: $0) }
+                   ?? (downloadedTrackIDs.contains(id) ? 1 : 0))
+        }
+        return total > 0 ? total / Double(ids.count) : nil
+    }
+
+    /// Progress-only catalog writes, debounced: at a megabyte per
+    /// write a fast transfer rewrote the whole catalog JSON many
+    /// times a second. The offset now lands at most every two
+    /// seconds; any status-changing persist supersedes the pending
+    /// write, and backgrounding flushes it (see observeForeground).
+    /// A kill inside the window loses at most two seconds of
+    /// recorded offset — the resume data still banks the real
+    /// breakpoint.
+    private func scheduleProgressPersist() {
+        guard progressPersistTask == nil else { return }
+        progressPersistTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled else { return }
+            progressPersistTask = nil
+            try? await persist()
+        }
+    }
+
+    private func flushProgressPersist() {
+        guard progressPersistTask != nil else { return }
+        progressPersistTask?.cancel()
+        progressPersistTask = nil
+        Task { try? await persist() }
+    }
+
+    private func persist() async throws {
+        progressPersistTask?.cancel()
+        progressPersistTask = nil
+        catalog.revision += 1
+        try await persistence.save(catalog)
+    }
+}
+
+@MainActor
+public enum OfflineDownloadEvents {
+    public static func handleBackgroundSession(identifier: String, completion: @escaping () -> Void) {
+        guard identifier == BackgroundDownloadTransport.identifier else { completion(); return }
+        DownloadManager.shared.registerBackgroundCompletion(completion)
+        Task { await DownloadManager.shared.start() }
+    }
+}

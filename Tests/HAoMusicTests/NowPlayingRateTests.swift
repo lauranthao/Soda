@@ -1,0 +1,183 @@
+import Foundation
+import MediaPlayer
+import XCTest
+
+@testable import HAoMusic
+
+/// Lock-screen playback-rate truth tests (Phase 6, W3).
+///
+/// Xcode-only: `NowPlayingManager` imports AVFoundation, Combine and
+/// MediaPlayer, none of which exists in the Linux Swift toolchain, so these
+/// tests cannot compile on Linux. Run them with `xcodebuild test` (see the
+/// Bitrise plan in the coordinator's report). No audio is ever played here:
+/// the tests only call the real `updateMetadata(for:duration:playbackRate:)`
+/// / `updateElapsed(_:rate:)` on the real `NowPlayingManager.shared` and
+/// read back the center the manager actually publishes to
+/// (`publishedInfoCenter`) — the same surface the lock screen and Control
+/// Center read. NOTE: do NOT read `MPNowPlayingInfoCenter.default()` here:
+/// the test host launches the app, PlayerService attaches with a real
+/// AVPlayer, so a session exists and the manager publishes to the
+/// session's own center, not the default one (primary #19: all 5 tests
+/// failed reading `.default()` — state stopped, rate and title nil).
+///
+/// The track is built with `Track(localID:...)`, whose album has no cover
+/// URL, so `updateMetadata` returns after publishing (no artwork fetch,
+/// no network, no `ImageCache` traffic).
+@MainActor
+final class NowPlayingRateTests: XCTestCase {
+
+    private func makeTrack() -> Track {
+        Track(localID: -999, name: "测试歌曲", artist: "测试歌手", album: "测试专辑", durationMS: 200_000)
+    }
+
+    private var infoCenter: MPNowPlayingInfoCenter { NowPlayingManager.shared.publishedInfoCenter }
+
+    override func setUp() {
+        super.setUp()
+        NowPlayingManager.shared.clear()
+    }
+
+    override func tearDown() {
+        NowPlayingManager.shared.clear()
+        super.tearDown()
+    }
+
+    private func publishedRate() -> Double? {
+        infoCenter.nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double
+    }
+
+    private func publishedQueuePosition() -> (index: Int?, count: Int?) {
+        let info = infoCenter.nowPlayingInfo
+        return (
+            info?[MPNowPlayingInfoPropertyPlaybackQueueIndex] as? Int,
+            info?[MPNowPlayingInfoPropertyPlaybackQueueCount] as? Int
+        )
+    }
+
+    // MARK: - updateMetadata rate truth
+
+    func testRateZeroShowsPausedOnLockScreen() {
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200, playbackRate: 0)
+
+        XCTAssertEqual(infoCenter.playbackState, .paused,
+                       "playbackRate 0 must publish MPNowPlayingPlaybackState.paused — the lock screen must not claim playback while a track is still resolving (05-F10)")
+        XCTAssertEqual(publishedRate(), 0,
+                       "the published MPNowPlayingInfoPropertyPlaybackRate must be 0")
+        XCTAssertEqual(infoCenter.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String, "测试歌曲",
+                       "metadata must still be published (title) even while paused at rate 0")
+    }
+
+    func testRateOneShowsPlayingOnLockScreen() {
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200, playbackRate: 1.0)
+
+        XCTAssertEqual(infoCenter.playbackState, .playing,
+                       "playbackRate 1.0 must publish MPNowPlayingPlaybackState.playing")
+        XCTAssertEqual(publishedRate(), 1.0,
+                       "the published MPNowPlayingInfoPropertyPlaybackRate must be 1.0")
+    }
+
+    func testDefaultRateShowsPlayingOnLockScreen() {
+        // The default parameter (1.0) preserves every existing call site:
+        // omitting playbackRate must behave exactly like passing 1.0.
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200)
+
+        XCTAssertEqual(infoCenter.playbackState, .playing,
+                       "omitting playbackRate must default to playing (rate 1.0)")
+        XCTAssertEqual(publishedRate(), 1.0,
+                       "the default published playback rate must be 1.0")
+    }
+
+    // MARK: - updateElapsed rate truth (same table, resume path)
+
+    func testUpdateElapsedRateZeroShowsPaused() {
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200, playbackRate: 1.0)
+        XCTAssertEqual(infoCenter.playbackState, .playing, "precondition: playing after metadata at rate 1.0")
+
+        NowPlayingManager.shared.updateElapsed(10, rate: 0)
+
+        XCTAssertEqual(infoCenter.playbackState, .paused,
+                       "updateElapsed with rate 0 (pause / queue restore without resume, 05-F2) must show paused")
+        XCTAssertEqual(publishedRate(), 0,
+                       "the published playback rate must drop to 0 after updateElapsed(rate: 0)")
+    }
+
+    func testUpdateElapsedRateOneShowsPlaying() {
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200, playbackRate: 0)
+        XCTAssertEqual(infoCenter.playbackState, .paused, "precondition: paused after metadata at rate 0")
+
+        NowPlayingManager.shared.updateElapsed(10, rate: 1.0)
+
+        XCTAssertEqual(infoCenter.playbackState, .playing,
+                       "updateElapsed with rate 1.0 (resume) must show playing")
+        XCTAssertEqual(publishedRate(), 1.0,
+                       "the published playback rate must rise to 1.0 after updateElapsed(rate: 1.0)")
+    }
+
+    // MARK: - Queue position (Phase 8)
+
+    func testQueuePositionPublishedWhenProvided() {
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200, queueIndex: 2, queueCount: 5)
+
+        let position = publishedQueuePosition()
+        XCTAssertEqual(position.index, 2,
+                       "explicit queueIndex must be published as MPNowPlayingInfoPropertyPlaybackQueueIndex")
+        XCTAssertEqual(position.count, 5,
+                       "explicit queueCount must be published as MPNowPlayingInfoPropertyPlaybackQueueCount")
+    }
+
+    func testQueuePositionIndexZeroIsValid() {
+        // Index 0 is a real position (first track), not "no position":
+        // a `> 0` guard on the index would silently drop it.
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200, queueIndex: 0, queueCount: 1)
+
+        let position = publishedQueuePosition()
+        XCTAssertEqual(position.index, 0)
+        XCTAssertEqual(position.count, 1)
+    }
+
+    func testUpdateElapsedKeepsQueuePosition() {
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200, queueIndex: 1, queueCount: 4)
+
+        NowPlayingManager.shared.updateElapsed(10, rate: 1.0)
+
+        let position = publishedQueuePosition()
+        XCTAssertEqual(position.index, 1,
+                       "updateElapsed touches only elapsed/rate — the queue keys published by updateMetadata must survive the progress tick")
+        XCTAssertEqual(position.count, 4)
+    }
+
+    func testClearDropsQueuePosition() {
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200, queueIndex: 1, queueCount: 4)
+
+        NowPlayingManager.shared.clear()
+
+        XCTAssertNil(infoCenter.nowPlayingInfo,
+                     "clear() must drop the whole published dictionary, queue keys included")
+    }
+
+    func testQueuePositionFallsBackToPlayerState() {
+        // No explicit queue args: the manager reads the position from the
+        // attached player. The assertion is written against the player's
+        // live state (read first, same @MainActor block, no suspension in
+        // between) so it holds whatever the test host restored at launch.
+        let player = PlayerService.shared
+        let expectPresent = !player.isFMMode
+            && player.currentIndex >= 0
+            && !player.activeQueue.isEmpty
+            && player.currentIndex < player.activeQueue.count
+
+        NowPlayingManager.shared.updateMetadata(for: makeTrack(), duration: 200)
+
+        let position = publishedQueuePosition()
+        if expectPresent {
+            XCTAssertEqual(position.index, player.currentIndex,
+                           "without explicit args the published queue index must equal the player's currentIndex")
+            XCTAssertEqual(position.count, player.activeQueue.count,
+                           "without explicit args the published queue count must equal the player's queue size")
+        } else {
+            XCTAssertNil(position.index,
+                         "no queue position (FM / no current item / empty queue) must publish no queue index, never a fabricated one")
+            XCTAssertNil(position.count)
+        }
+    }
+}
