@@ -1251,6 +1251,10 @@ struct SettingsView: View {
     @EnvironmentObject var player: Player
     @State private var quality: Quality = .hires
     @State private var message: String?
+    @State private var updatingSource = false
+    @State private var checkingLines = false
+    @State private var lineResults: [NativeLine: NativeLineProbeResult] = [:]
+    @State private var lastSourceUpdate: Date? = NativeSourceProvider.lastConfigurationUpdate
     var body: some View {
         NavigationStack {
             Form {
@@ -1268,6 +1272,47 @@ struct SettingsView: View {
                         ForEach(EQPreset.allCases) { preset in Text(preset.name).tag(preset) }
                     }
                 }
+                Section("音源") {
+                    Button {
+                        updateSource()
+                    } label: {
+                        HStack {
+                            Text(updatingSource ? "更新中…" : "更新音源")
+                            Spacer()
+                            if updatingSource { ProgressView() }
+                        }
+                    }.disabled(updatingSource)
+                    if let lastSourceUpdate {
+                        HStack {
+                            Text("上次更新").foregroundStyle(.secondary)
+                            Spacer()
+                            Text(lastSourceUpdate.formatted(date: .abbreviated, time: .shortened))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Button {
+                        checkLines()
+                    } label: {
+                        HStack {
+                            Text(checkingLines ? "检测中…" : "检测线路")
+                            Spacer()
+                            if checkingLines { ProgressView() }
+                        }
+                    }.disabled(checkingLines)
+                    ForEach(NativeLine.allCases) { line in
+                        HStack {
+                            Text(line.displayName)
+                            Spacer()
+                            if let result = lineResults[line] {
+                                Text(result.isReachable ? "通 \(result.milliseconds)ms" : "不通")
+                                    .foregroundStyle(result.isReachable ? .green : .red)
+                            } else {
+                                Text(checkingLines ? "检测中" : "未检测")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 Section("关于") {
                     HStack { Text("Soda"); Spacer(); Text("0.1.0").foregroundStyle(.secondary) }
                     Text("无登录，歌单和喜欢都存在本机。")
@@ -1279,6 +1324,34 @@ struct SettingsView: View {
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好") { message = nil }
             } message: { Text(message ?? "") }
+        }
+    }
+    private func updateSource() {
+        updatingSource = true
+        Task {
+            do {
+                let update = try await NativeSourceProvider.refreshConfiguration()
+                lastSourceUpdate = update.updatedAt
+                message = "音源已更新，共 \(update.lines.count) 条线路"
+            } catch {
+                message = "更新失败：\(error.localizedDescription)"
+            }
+            updatingSource = false
+        }
+    }
+    private func checkLines() {
+        checkingLines = true
+        lineResults = [:]
+        Task {
+            await withTaskGroup(of: NativeLineProbeResult.self) { group in
+                for line in NativeLine.allCases {
+                    group.addTask { await NativeSourceProvider.probe(line: line) }
+                }
+                for await result in group {
+                    lineResults[result.line] = result
+                }
+            }
+            checkingLines = false
         }
     }
 }

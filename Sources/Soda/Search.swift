@@ -138,15 +138,21 @@ enum SearchService {
         await searchPage(keyword, page: 0, onPartial: onPartial).songs
     }
 
-    /// Round-robin merge so the top of the list mixes platforms.
+    /// QQ songs first, then NetEase, then KuGou, each platform keeping
+    /// its own relevance order. Groups arrive in finish order, so sort
+    /// by platform priority before concatenating; a partial result that
+    /// gains the QQ group later moves QQ to the top.
     private static func merge(_ groups: [[Song]]) -> [Song] {
-        var seen = Set<String>(); var out: [Song] = []
-        let depth = groups.map(\.count).max() ?? 0
-        for i in 0..<depth {
-            for group in groups where i < group.count {
-                let song = group[i]
-                if seen.insert(song.id).inserted { out.append(song) }
+        func priority(_ group: [Song]) -> Int {
+            switch group.first?.platform {
+            case .qq: return 0
+            case .netease: return 1
+            default: return 2
             }
+        }
+        var seen = Set<String>(); var out: [Song] = []
+        for group in groups.sorted(by: { priority($0) < priority($1) }) {
+            for song in group where seen.insert(song.id).inserted { out.append(song) }
         }
         return out
     }
