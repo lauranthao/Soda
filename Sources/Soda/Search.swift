@@ -44,9 +44,16 @@ enum Net {
     }
 }
 
+struct SearchPage {
+    var songs: [Song] = []
+    var failedPlatforms: [String] = []
+    var hasMore = false
+}
+
 enum SearchService {
     private static var cache: [String: (Date, [Song])] = [:]
     private static let cacheLock = NSLock()
+    static let pageSize = 20
 
     static func cached(_ keyword: String) -> [Song]? {
         cacheLock.lock(); defer { cacheLock.unlock() }
@@ -55,26 +62,39 @@ enum SearchService {
         return hit.1
     }
 
-    /// Streams each platform's results as soon as it answers, so the first
-    /// screen shows in well under a second instead of waiting for the slowest.
-    static func searchAll(_ keyword: String,
-                          onPartial: (@Sendable ([Song]) -> Void)? = nil) async -> [Song] {
-        if let hit = cached(keyword) { onPartial?(hit); return hit }
+    /// One page across all platforms. A platform that fails is named in
+    /// failedPlatforms and the partial result is never cached, so a retry
+    /// can still return the full list.
+    static func searchPage(_ keyword: String, page: Int,
+                           onPartial: (@Sendable ([Song]) -> Void)? = nil) async -> SearchPage {
+        if page == 0, let hit = cached(keyword) {
+            onPartial?(hit)
+            return SearchPage(songs: hit, failedPlatforms: [], hasMore: true)
+        }
         var groups: [[Song]] = []
-        await withTaskGroup(of: [Song].self) { group in
-            group.addTask { (try? await netease(keyword)) ?? [] }
-            group.addTask { (try? await qq(keyword)) ?? [] }
-            group.addTask { (try? await kugou(keyword)) ?? [] }
-            for await songs in group where !songs.isEmpty {
-                groups.append(songs)
-                onPartial?(merge(groups))
+        var failed: [String] = []
+        var anyFull = false
+        await withTaskGroup(of: (String, [Song]?).self) { group in
+            group.addTask { ("网易云", try? await netease(keyword, page: page)) }
+            group.addTask { ("QQ音乐", try? await qq(keyword, page: page)) }
+            group.addTask { ("酷狗", try? await kugou(keyword, page: page)) }
+            for await (name, songs) in group {
+                if let songs {
+                    if songs.count >= pageSize { anyFull = true }
+                    if !songs.isEmpty { groups.append(songs); onPartial?(merge(groups)) }
+                } else { failed.append(name) }
             }
         }
         let out = merge(groups)
-        if !out.isEmpty {
+        if page == 0, failed.isEmpty, !out.isEmpty {
             cacheLock.lock(); cache[keyword.lowercased()] = (Date(), out); cacheLock.unlock()
         }
-        return out
+        return SearchPage(songs: out, failedPlatforms: failed.sorted(), hasMore: anyFull)
+    }
+
+    static func searchAll(_ keyword: String,
+                          onPartial: (@Sendable ([Song]) -> Void)? = nil) async -> [Song] {
+        await searchPage(keyword, page: 0, onPartial: onPartial).songs
     }
 
     /// Round-robin merge so the top of the list mixes platforms.
@@ -90,9 +110,9 @@ enum SearchService {
         return out
     }
 
-    static func netease(_ keyword: String) async throws -> [Song] {
+    static func netease(_ keyword: String, page: Int = 0) async throws -> [Song] {
         let url = Net.url("https://music.163.com/api/cloudsearch/pc",
-                          [("s", keyword), ("type", "1"), ("offset", "0"), ("limit", "20")])
+                          [("s", keyword), ("type", "1"), ("offset", "\(page * pageSize)"), ("limit", "\(pageSize)")])
         let json = try await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5)
         let songs = Net.list(Net.dict(json["result"])["songs"])
         return songs.map { item in
@@ -104,9 +124,9 @@ enum SearchService {
         }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
     }
 
-    static func qq(_ keyword: String) async throws -> [Song] {
+    static func qq(_ keyword: String, page: Int = 0) async throws -> [Song] {
         let url = Net.url("https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp",
-                          [("format", "json"), ("w", keyword), ("n", "20"), ("p", "1"), ("t", "0")])
+                          [("format", "json"), ("w", keyword), ("n", "\(pageSize)"), ("p", "\(page + 1)"), ("t", "0")])
         let json = try await Net.json(url, headers: ["Referer": "https://y.qq.com/portal/player.html"], timeout: 5)
         let list = Net.list(Net.dict(Net.dict(json["data"])["song"])["list"])
         return list.map { item in
@@ -122,9 +142,9 @@ enum SearchService {
         }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
     }
 
-    static func kugou(_ keyword: String) async throws -> [Song] {
+    static func kugou(_ keyword: String, page: Int = 0) async throws -> [Song] {
         let url = Net.url("https://songsearch.kugou.com/song_search_v2",
-                          [("keyword", keyword), ("page", "1"), ("pagesize", "20")])
+                          [("keyword", keyword), ("page", "\(page + 1)"), ("pagesize", "\(pageSize)")])
         let json = try await Net.json(url, timeout: 5)
         let list = Net.list(Net.dict(json["data"])["lists"])
         return list.map { item in
@@ -167,19 +187,29 @@ enum SearchService {
     }
 
     static func neteasePlaylist(_ id: String) async throws -> Playlist {
-        let url = Net.url("https://music.163.com/api/playlist/detail", [("id", id)])
+        // v6 detail carries every trackId; plain detail truncates tracks.
+        let url = Net.url("https://music.163.com/api/v6/playlist/detail", [("id", id)])
         let json = try await Net.json(url, headers: ["Referer": "https://music.163.com/"])
-        let result = Net.dict(json["result"])
-        let tracks = Net.list(result["tracks"])
-        let songs = tracks.map { item in
-            let artists = Net.list(item["artists"].map { $0 } ?? item["ar"]).map { Net.str($0["name"]) }.joined(separator: " / ")
-            let album = Net.dict(item["album"] ?? item["al"])
-            return Song(name: Net.str(item["name"]), artist: artists, album: Net.str(album["name"]),
-                        cover: Net.str(album["picUrl"]).isEmpty ? nil : Net.str(album["picUrl"]),
-                        durationMS: Net.int(item["duration"] ?? item["dt"]), platform: .netease, handle: Net.str(item["id"]))
-        }.filter { !$0.handle.isEmpty }
+        let playlist = Net.dict(json["playlist"])
+        let ids = Net.list(playlist["trackIds"]).map { Net.str($0["id"]) }.filter { !$0.isEmpty }
+        var byID: [String: Song] = [:]
+        for chunkStart in stride(from: 0, to: ids.count, by: 200) {
+            let chunk = Array(ids[chunkStart..<min(chunkStart + 200, ids.count)])
+            let detailURL = Net.url("https://music.163.com/api/song/detail",
+                                    [("ids", "[" + chunk.joined(separator: ",") + "]")])
+            guard let detail = try? await Net.json(detailURL, headers: ["Referer": "https://music.163.com/"]) else { continue }
+            for item in Net.list(detail["songs"]) {
+                let song = neteaseSong(item)
+                if !song.handle.isEmpty { byID[song.handle] = song }
+            }
+        }
+        var songs = ids.compactMap { byID[$0] }
+        if songs.isEmpty {
+            songs = Net.list(playlist["tracks"]).map(neteaseSong).filter { !$0.handle.isEmpty }
+        }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
-        return Playlist(name: Net.str(result["name"]).isEmpty ? "导入歌单" : Net.str(result["name"]), songs: songs)
+        let name = Net.str(playlist["name"])
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
     }
 
     static func qqPlaylist(_ id: String) async throws -> Playlist {
@@ -301,10 +331,28 @@ extension SearchService {
         }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
     }
 
+    /// Every song by the artist, paged until the catalogue is exhausted.
     static func artistSongs(_ id: String) async -> [Song] {
-        let url = URL(string: "https://music.163.com/api/artist/\(id)")!
-        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) else { return [] }
-        return Net.list(json["hotSongs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
+        var out: [Song] = []
+        var seen = Set<String>()
+        var offset = 0
+        while offset < 2000 {
+            let url = Net.url("https://music.163.com/api/v1/artist/songs",
+                              [("id", id), ("offset", "\(offset)"), ("limit", "100"), ("order", "hot")])
+            guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) else { break }
+            let batch = Net.list(json["songs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
+            if batch.isEmpty { break }
+            for song in batch where seen.insert(song.id).inserted { out.append(song) }
+            offset += batch.count
+            if (json["more"] as? Bool) != true { break }
+        }
+        if out.isEmpty {
+            let url = URL(string: "https://music.163.com/api/artist/\(id)")!
+            if let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) {
+                out = Net.list(json["hotSongs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
+            }
+        }
+        return out
     }
 
     static func albumSongs(_ id: String) async -> [Song] {
@@ -316,7 +364,18 @@ extension SearchService {
     static func comments(for song: Song) async -> [SongComment] {
         var id = song.platform == .netease ? song.handle : ""
         if id.isEmpty {
-            id = (try? await netease(song.name + " " + song.artist))?.first?.handle ?? ""
+            // Cross-platform: only a strict title+artist match counts;
+            // otherwise show no comments rather than the wrong song's.
+            let candidates = (try? await netease(song.name + " " + song.artist)) ?? []
+            let wantName = normalize(song.name)
+            let wantArtist = normalize(song.artist)
+            let match = candidates.first { candidate in
+                normalize(candidate.name) == wantName &&
+                (normalize(candidate.artist).contains(wantArtist) || wantArtist.contains(normalize(candidate.artist))) &&
+                (song.durationMS == 0 || candidate.durationMS == 0 ||
+                 abs(song.durationMS - candidate.durationMS) <= 5000)
+            }
+            id = match?.handle ?? ""
         }
         guard !id.isEmpty else { return [] }
         let url = Net.url("https://music.163.com/api/v1/resource/comments/R_SO_4_\(id)",
@@ -334,5 +393,11 @@ extension SearchService {
                                content: Net.str(item["content"]),
                                liked: Net.int(item["likedCount"]), timeMS: Net.int(item["time"]))
         }.filter { !$0.content.isEmpty }
+    }
+
+    private static func normalize(_ text: String) -> String {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .joined()
     }
 }

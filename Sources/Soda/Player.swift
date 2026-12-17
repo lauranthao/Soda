@@ -60,7 +60,6 @@ final class Player: ObservableObject {
     private func start(_ song: Song) async {
         cancelMix()
         current = song; isLoading = true; error = nil; position = 0; lyrics = []
-        onPlay?(song)
         do {
             let url = try await resolver.resolve(song: song, token: quality.rawValue)
             guard current?.id == song.id else { return }
@@ -68,6 +67,7 @@ final class Player: ObservableObject {
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
             applyEQ(to: item)
             av?.volume = volume; av?.play(); isPlaying = true; isLoading = false
+            onPlay?(song)
             watch(item)
             updateNowPlaying()
             lyrics = await SearchService.lyrics(for: song)
@@ -115,7 +115,13 @@ final class Player: ObservableObject {
             guard let self else { return }
             do {
                 let url = try await resolver.resolve(song: nextSong, token: quality.rawValue)
-                guard !Task.isCancelled, mixing else { return }
+                guard !Task.isCancelled, mixing, nextSong.id != current?.id else { return }
+                let remainingNow = duration - position
+                guard remainingNow > 1 else {
+                    mixing = false
+                    return
+                }
+                let fade = min(fadeSeconds, remainingNow)
                 let item = AVPlayerItem(url: url)
                 let incoming = AVPlayer(playerItem: item)
                 incoming.volume = 0
@@ -126,9 +132,9 @@ final class Player: ObservableObject {
                 for step in 1...steps {
                     if Task.isCancelled { return }
                     let t = Float(step) / Float(steps)
-                    old.volume = volume * (1 - t)
-                    incoming.volume = volume * t
-                    try? await Task.sleep(nanoseconds: UInt64(fadeSeconds / Double(steps) * 1_000_000_000))
+                    old.volume = volume * sqrt(1 - t)
+                    incoming.volume = volume * sqrt(t)
+                    try? await Task.sleep(nanoseconds: UInt64(fade / Double(steps) * 1_000_000_000))
                 }
                 guard !Task.isCancelled else { return }
                 old.pause()
@@ -162,10 +168,11 @@ final class Player: ObservableObject {
     }
     func toggle() {
         guard let av else { if let current { Task { await start(current) } }; return }
-        if isPlaying { av.pause(); isPlaying = false } else { recoverAudio(); av.play(); isPlaying = true }
+        if isPlaying { cancelMix(); av.pause(); isPlaying = false } else { recoverAudio(); av.play(); isPlaying = true }
         updateNowPlaying()
     }
     func seek(_ seconds: Double) {
+        cancelMix()
         av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
         position = seconds
     }

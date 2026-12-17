@@ -172,78 +172,34 @@ struct SearchView: View {
     @State private var searching = false
     @State private var searched = false
     @State private var generation = 0
+    @State private var tab = 0
+    @State private var page = 0
+    @State private var hasMore = false
+    @State private var loadingMore = false
+    @State private var failedPlatforms: [String] = []
     var body: some View {
         NavigationStack {
-            Group {
-                if searching && results.isEmpty && artists.isEmpty { ProgressView("搜索中") }
-                else if results.isEmpty && artists.isEmpty && albums.isEmpty && playlists.isEmpty {
-                    EmptyState(title: searched ? "没搜到" : "搜歌", icon: "magnifyingglass", detail: "歌曲、歌手、专辑、歌单一起搜")
-                } else {
-                    List {
-                        if !artists.isEmpty {
-                            Section("歌手") {
-                                ForEach(artists) { artist in
-                                    NavigationLink { ArtistView(artist: artist) } label: {
-                                        HStack(spacing: 12) {
-                                            CoverImage(cover: artist.cover)
-                                                .frame(width: 48, height: 48).clipped().clipShape(Circle())
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(artist.name).lineLimit(1)
-                                                Text(artist.detail).font(.caption).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !albums.isEmpty {
-                            Section("专辑") {
-                                ForEach(albums) { album in
-                                    NavigationLink { AlbumView(album: album) } label: {
-                                        HStack(spacing: 12) {
-                                            CoverImage(cover: album.cover)
-                                                .frame(width: 48, height: 48).clipped()
-                                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(album.name).lineLimit(1)
-                                                Text(album.artist + " · " + album.detail)
-                                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !playlists.isEmpty {
-                            Section("歌单") {
-                                ForEach(playlists) { hit in
-                                    NavigationLink { PlaylistHitView(hit: hit) } label: {
-                                        HStack(spacing: 12) {
-                                            CoverImage(cover: hit.cover)
-                                                .frame(width: 48, height: 48).clipped()
-                                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(hit.name).lineLimit(1)
-                                                Text(hit.detail).font(.caption).foregroundStyle(.secondary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !results.isEmpty {
-                            Section("单曲") {
-                                ForEach(results) { song in SongRow(song: song, list: results) }
-                            }
-                        }
-                    }.listStyle(.plain)
+            VStack(spacing: 0) {
+                if searched {
+                    Picker("", selection: $tab) {
+                        Text("单曲").tag(0)
+                        Text("歌手").tag(1)
+                        Text("专辑").tag(2)
+                        Text("歌单").tag(3)
+                    }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 8)
                 }
+                if !failedPlatforms.isEmpty {
+                    Text("\(failedPlatforms.joined(separator: "、")) 搜索失败，结果不完整，点重试")
+                        .font(.caption).foregroundStyle(.orange)
+                        .onTapGesture { runSearch() }
+                        .padding(.bottom, 6)
+                }
+                content
             }
             .navigationTitle("Soda")
             .searchable(text: $keyword, prompt: "歌名或歌手")
             .onSubmit(of: .search) { runSearch() }
             .onChange(of: keyword) { _ in
-                // Live search with a short debounce; stale runs are dropped.
                 generation += 1
                 let gen = generation
                 Task {
@@ -253,13 +209,83 @@ struct SearchView: View {
             }
         }
     }
+    @ViewBuilder private var content: some View {
+        if searching && results.isEmpty && artists.isEmpty {
+            ProgressView("搜索中").frame(maxHeight: .infinity)
+        } else if !searched {
+            EmptyState(title: "搜歌", icon: "magnifyingglass", detail: "歌曲、歌手、专辑、歌单一起搜")
+        } else {
+            List {
+                switch tab {
+                case 1:
+                    if artists.isEmpty { Text("没搜到歌手").foregroundStyle(.secondary) }
+                    ForEach(artists) { artist in
+                        NavigationLink { ArtistView(artist: artist) } label: {
+                            HStack(spacing: 12) {
+                                CoverImage(cover: artist.cover)
+                                    .frame(width: 48, height: 48).clipped().clipShape(Circle())
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(artist.name).lineLimit(1)
+                                    Text(artist.detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                case 2:
+                    if albums.isEmpty { Text("没搜到专辑").foregroundStyle(.secondary) }
+                    ForEach(albums) { album in
+                        NavigationLink { AlbumView(album: album) } label: {
+                            HStack(spacing: 12) {
+                                CoverImage(cover: album.cover)
+                                    .frame(width: 48, height: 48).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(album.name).lineLimit(1)
+                                    Text(album.artist + " · " + album.detail)
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                case 3:
+                    if playlists.isEmpty { Text("没搜到歌单").foregroundStyle(.secondary) }
+                    ForEach(playlists) { hit in
+                        NavigationLink { PlaylistHitView(hit: hit) } label: {
+                            HStack(spacing: 12) {
+                                CoverImage(cover: hit.cover)
+                                    .frame(width: 48, height: 48).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(hit.name).lineLimit(1)
+                                    Text(hit.detail).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                default:
+                    if results.isEmpty && !searching { Text("没搜到歌曲").foregroundStyle(.secondary) }
+                    ForEach(results) { song in SongRow(song: song, list: results) }
+                    if hasMore {
+                        Button(loadingMore ? "加载中…" : "加载更多") { loadMore() }
+                            .disabled(loadingMore)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }.listStyle(.plain)
+        }
+    }
     func runSearch() {
         let key = keyword.trimmingCharacters(in: .whitespaces)
-        guard !key.isEmpty else { results = []; artists = []; albums = []; playlists = []; searched = false; return }
+        guard !key.isEmpty else {
+            results = []; artists = []; albums = []; playlists = []
+            searched = false; failedPlatforms = []; hasMore = false; page = 0
+            return
+        }
         generation += 1
         let gen = generation
         searched = true
-        if let hit = SearchService.cached(key) { results = hit; searching = false }
+        page = 0; hasMore = false; failedPlatforms = []
+        if let hit = SearchService.cached(key) { results = hit; searching = false; hasMore = true }
         searching = results.isEmpty
         Task {
             async let foundArtists = SearchService.searchArtists(key)
@@ -269,12 +295,33 @@ struct SearchView: View {
             if gen == generation { artists = a; albums = al; playlists = pl }
         }
         Task {
-            let found = await SearchService.searchAll(key) { partial in
+            let found = await SearchService.searchPage(key, page: 0) { partial in
                 Task { @MainActor in
                     if gen == generation { results = partial; searching = false }
                 }
             }
-            if gen == generation { results = found; searching = false }
+            if gen == generation {
+                results = found.songs; searching = false
+                failedPlatforms = found.failedPlatforms; hasMore = found.hasMore
+            }
+        }
+    }
+    func loadMore() {
+        let key = keyword.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, hasMore, !loadingMore else { return }
+        loadingMore = true
+        let gen = generation
+        let nextPage = page + 1
+        Task {
+            let found = await SearchService.searchPage(key, page: nextPage)
+            if gen == generation {
+                var seen = Set(results.map(\.id))
+                results += found.songs.filter { seen.insert($0.id).inserted }
+                page = nextPage
+                hasMore = found.hasMore && !found.songs.isEmpty
+                failedPlatforms = found.failedPlatforms
+            }
+            loadingMore = false
         }
     }
 }
@@ -1068,8 +1115,6 @@ struct LyricsView: View {
 struct SettingsView: View {
     @EnvironmentObject var player: Player
     @State private var quality: Quality = .hires
-    @State private var checking = false
-    @State private var results: [NativeLineProbeResult] = []
     @State private var message: String?
     var body: some View {
         NavigationStack {
@@ -1086,27 +1131,6 @@ struct SettingsView: View {
                 Section("音效") {
                     Picker("均衡器", selection: $player.eqPreset) {
                         ForEach(EQPreset.allCases) { preset in Text(preset.name).tag(preset) }
-                    }
-                }
-                Section("音源") {
-                    Button(checking ? "检测中…" : "更新音源") {
-                        checking = true; results = []
-                        Task {
-                            do { _ = try await NativeSourceProvider.refreshConfiguration() }
-                            catch { message = error.localizedDescription }
-                            for line in NativeLine.allCases {
-                                results.append(await NativeSourceProvider.probe(line: line))
-                            }
-                            checking = false
-                        }
-                    }.disabled(checking)
-                    ForEach(results, id: \.line) { r in
-                        HStack {
-                            Text(r.line.displayName)
-                            Spacer()
-                            Text(r.isReachable ? "通 \(r.milliseconds)ms" : "不通")
-                                .foregroundStyle(r.isReachable ? .green : .red)
-                        }
                     }
                 }
                 Section("关于") {
@@ -1143,7 +1167,7 @@ struct ArtistView: View {
         Group {
             if loading { ProgressView("加载中") }
             else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "person") }
-            else { SongListView(title: artist.name, songs: songs) }
+            else { SongListView(title: "\(artist.name) · \(songs.count) 首", songs: songs) }
         }
         .navigationTitle(artist.name)
         .task { songs = await SearchService.artistSongs(artist.id); loading = false }
@@ -1223,7 +1247,11 @@ struct CommentsView: View {
             }
             .navigationTitle("评论")
             .toolbar { Button("关闭") { dismiss() } }
-            .task { comments = await SearchService.comments(for: song); loading = false }
+            .task(id: song.id) {
+                loading = true; comments = []
+                let loaded = await SearchService.comments(for: song)
+                if !Task.isCancelled { comments = loaded; loading = false }
+            }
         }
     }
 }
