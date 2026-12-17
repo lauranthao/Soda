@@ -776,17 +776,12 @@ struct PageTitleHeader: View {
                 .frame(width: Theme.Layout.avatarSize, height: Theme.Layout.avatarSize)
                 .contentShape(Circle())
                 .accessibilityLabel("个人")
-                .contextMenu { AvatarPlatformMenu() }
             }
         }
     }
 
     private func onPersonalTap() {
-        if account.isLoggedIn {
-            presentSettingsSheet()
-        } else {
-            openLogin()
-        }
+        presentSettingsSheet()
     }
 }
 

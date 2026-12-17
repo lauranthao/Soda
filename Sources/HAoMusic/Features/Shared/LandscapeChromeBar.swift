@@ -16,10 +16,8 @@ enum LandscapeShortcut: Hashable {
             return tab.title
         case .destination(let destination):
             switch destination {
-            case .cloud: return "云盘"
             case .recents: return "最近播放"
             case .downloaded: return "已下载"
-            case .collections: return "我的收藏"
             default: return ""
             }
         }
@@ -31,10 +29,8 @@ enum LandscapeShortcut: Hashable {
             return tab.icon
         case .destination(let destination):
             switch destination {
-            case .cloud: return "icloud"
             case .recents: return "clock"
             case .downloaded: return "arrow.down.circle"
-            case .collections: return "square.stack"
             default: return "square.stack"
             }
         }
@@ -50,12 +46,11 @@ struct LandscapeChromeBar: View {
     static let bottomInset: CGFloat = 12
     static let sideInset: CGFloat = 52
 
-    /// The tabs on the left. FM and search stay portrait-only.
-    static let leading: [LandscapeShortcut] = [.tab(.home), .tab(.explore), .tab(.library)]
-    /// The library pages on the right.
+    /// Soda's two tabs on the left: 搜索 and 歌单, same as the tab bar.
+    static let leading: [LandscapeShortcut] = [.tab(.search), .tab(.library)]
+    /// The library pages on the right: 最近播放 and 已下载 only.
     static let trailing: [LandscapeShortcut] = [
-        .destination(.cloud), .destination(.recents),
-        .destination(.downloaded), .destination(.collections(.albums)),
+        .destination(.recents), .destination(.downloaded),
     ]
 
     let selectedTab: IOSTab

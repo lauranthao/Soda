@@ -27,11 +27,12 @@ enum MergedSearch {
     /// search uses is always the order the listener just set, even
     /// from non-isolated callers (PlatformOrderStore writes through
     /// synchronously, so this never disagrees with the settings UI).
-    /// A disabled platform is out: it takes no part in aggregate
-    /// search — its results never appear, and no request goes to it.
+    /// Soda has no accounts to switch off, so every platform always
+    /// takes part: an inherited `disabledProviders` value from an
+    /// older install never narrows the search (the launch path also
+    /// clears that stored value — see IOSMainWindow).
     static var providerPriority: [MusicProvider] {
-        let disabled = AggregateMode.disabledProvidersSnapshot()
-        return PlatformOrderStore.orderedProviders().filter { !disabled.contains($0) }
+        PlatformOrderStore.orderedProviders()
     }
 
     /// Dedup key for one track: normalized title + normalized artist

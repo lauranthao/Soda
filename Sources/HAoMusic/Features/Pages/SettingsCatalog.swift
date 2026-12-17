@@ -780,11 +780,6 @@ struct SettingsGeneralPage: View {
                             .font(Theme.Typography.caption)
                     }
                 }
-                #if os(iOS)
-                // App 图标 (chen 2026-12-04): six presets, A1 primary.
-                AppIconPickerSection()
-                    .settingsGlassRow()
-                #endif
             }
             .settingsGlassRow()
 

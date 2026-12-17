@@ -126,6 +126,9 @@ final class AccountStore: ObservableObject {
             userPlaylists = snapshot.playlists
             profileBinding = currentAuthenticationFingerprint
         }
+        if likedTrackIDs.isEmpty {
+            likedTrackIDs = Set(UserDefaults.standard.array(forKey: "soda.localLikedIDs") as? [Int] ?? [])
+        }
     }
 
     /// Stable per-account snapshot identity: the NetEase MUSIC_U binding,
@@ -406,7 +409,12 @@ final class AccountStore: ObservableObject {
     func toggleLike(trackID: Int) async {
         guard provider.supportsFavoriteChanges else { return }
         guard isLoggedIn else {
-            ToastCenter.shared.show(String(localized: "登录后即可收藏歌曲"))
+            if likedTrackIDs.contains(trackID) {
+                likedTrackIDs.remove(trackID)
+            } else {
+                likedTrackIDs.insert(trackID)
+            }
+            UserDefaults.standard.set(Array(likedTrackIDs), forKey: "soda.localLikedIDs")
             return
         }
         // A cookie-imported QQ login can never complete a collection write;

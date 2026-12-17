@@ -568,15 +568,6 @@ struct NowPlayingView: View {
         // root — never inside the "…" menus (a `.sheet` attached inside
         // a `Menu` never presents on iOS, so the menu button only flips
         // the store's flags; 2026-12-06, chen: 一起听点了也没反应).
-        .sheet(isPresented: $listenTogetherStore.showRoom) {
-            ListenTogetherView()
-        }
-        .sheet(isPresented: $listenTogetherStore.showLogin) {
-            UnifiedLoginSheet(
-                initialProvider: .netease,
-                onDone: { ListenTogetherStore.shared.loginDidFinish() }
-            )
-        }
         .modifier(OfflinePlaybackAlert(player: player, onDownloads: { onOpenDestination(.downloaded) },
             enabled: player.showNowPlaying && !(settings.nowPlayingMode == .minimal && showQueueOnMobile)))
         .modifier(MeteredDownloadAlert(enabled: player.showNowPlaying && !(settings.nowPlayingMode == .minimal && showQueueOnMobile)))
@@ -716,9 +707,6 @@ struct NowPlayingView: View {
             } label: {
                 Label("音效", systemImage: "waveform")
             }
-            // 一起听：网易登录门控在按钮内部（未登录时
-            // 走统一登录 sheet），所以这里永远有反应，没有死按钮。
-            ListenTogetherMenuButton()
             // 悬浮窗歌词（画中画）：与设置里的开关
             // 双向同步（controller 的委托回调回写 settings.floatingLyrics）。
             // 没在播歌时禁用——controller 里也有同样的第二道锁。

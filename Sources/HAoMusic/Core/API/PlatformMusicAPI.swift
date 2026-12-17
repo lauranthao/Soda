@@ -524,7 +524,11 @@ final class PlatformMusicAPI {
 
     func playlist(_ item: ProviderPlaylist, owned: Bool = false, liked: Bool = false, chart: Bool = false) throws -> PlaylistSummary {
         let kind = item.qishui?.radio != nil || item.isQQRadio == true ? "radio" : (chart ? "chart" : "playlist")
-        let id = Self.identifier(provider: source(item.source), kind: kind, value: item.bodian?.playlistID ?? item.qishui?.playlistID ?? String(item.id))
+        // 链接导入的酷狗歌单可能只有 collection_ 全 ID、数字 id 为 0：
+        // 目录标识必须带上全 ID，否则不同歌单全撞在同一个 0 上。
+        // 有数字 id 的既有歌单标识不变。
+        let kugouLinkID = item.id == 0 ? item.kugouGlobalCollectionID : nil
+        let id = Self.identifier(provider: source(item.source), kind: kind, value: item.bodian?.playlistID ?? item.qishui?.playlistID ?? kugouLinkID ?? String(item.id))
         var metadata = item
         // The catalog is shared across accounts. Subscription state belongs to
         // the active library and must never be restored from this metadata.

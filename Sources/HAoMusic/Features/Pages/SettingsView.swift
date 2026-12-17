@@ -188,7 +188,7 @@ struct SettingsView: View {
     }
 
     private var filteredGroups: [SettingsCatalogGroup] {
-        SettingsCatalog.filteredGroups(matching: searchText).map { group in SettingsCatalogGroup(title: group.title, items: group.items.filter { [.playback, .lyrics, .audioSources, .storageSettings, .about].contains($0.route) }) }.filter { !$0.items.isEmpty }
+        SettingsCatalog.filteredGroups(matching: searchText).map { group in SettingsCatalogGroup(title: group.title, items: group.items.filter { [.playback, .lyrics, .musicSources, .storageSettings, .about].contains($0.route) }) }.filter { !$0.items.isEmpty }
     }
 
     private var settingsForm: some View {
@@ -229,7 +229,7 @@ struct SettingsView: View {
                             .font(Theme.Typography.body.weight(.semibold))
                             .tracking(-0.2)
                             .foregroundStyle(.primary)
-                        Text("换个关键词试试，例如“音质”或“壁纸”")
+                        Text("换个关键词试试，例如“播放”“歌词”或“音源”")
                             .font(Theme.Typography.caption)
                             .foregroundStyle(.secondary)
                     }

@@ -690,26 +690,8 @@ struct TrackRow: View {
             }
         }
         Divider()
-        let liked = rowState.isLiked
-        Button(liked ? String(localized: "从「我喜欢」中移除") : String(localized: "添加到「我喜欢」")) {
-            Task { await AccountStore.shared.toggleLike(trackID: track.id) }
-        }
         Button("收藏到歌单…") {
             addToPlaylistTrack = track
-        }
-        // 私信分享（batch 腿 B，功能第 4 项）：只对网易歌曲开放
-        // （私信端点是网易的；QQ/酷狗等曲目的 id 在网易侧无意义），
-        // 且只在网易云平台下显示（2026-12-06，chen：其他平台不要加
-        // 私信选项——QQ 登录下点它只会进死路，联系人加载直接报未登录）。
-        // 未登录时点它弹统一登录 sheet，绝不留死入口。
-        if MusicProviderContext.shared.current == .netease, track.isNetEaseResolvable, track.id > 0 {
-            Button("发私信…") {
-                if MusicClient.shared.isLoggedIn {
-                    messageShareTrack = track
-                } else {
-                    openLogin()
-                }
-            }
         }
         if let pid = removableFromPlaylistID {
             Button("从歌单中删除", role: .destructive) {
@@ -1182,280 +1164,54 @@ struct TrackListView: View {
 
 struct AddToPlaylistSheet: View {
     let track: Track
-
-    @EnvironmentObject private var account: AccountStore
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var store = DiscoverSocialStore.shared
     @State private var newName = ""
-    @State private var creating = false
-    @State private var busyPlaylistID: Int?
-    @State private var statusMessage: String?
-    @State private var showRefreshPlaylists = false
-
-    private var isBusy: Bool { creating || busyPlaylistID != nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            if let statusMessage {
-                Text(statusMessage)
-                    .font(Theme.Typography.secondary.weight(.medium))
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Theme.Spacing.control)
-                    .background(Theme.Surface.wash,
-                                in: RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
-                    .padding(.horizontal, Theme.Spacing.component)
-                    .padding(.bottom, Theme.Spacing.control)
-                    .accessibilityIdentifier("addToPlaylistStatus")
-            }
-            if showRefreshPlaylists {
-                Button("刷新歌单列表") {
-                    showRefreshPlaylists = false
-                    Task { await account.refreshLibrary() }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .padding(.horizontal, Theme.Spacing.component)
-                .padding(.bottom, Theme.Spacing.control)
-            }
-            // Favorite panel: 我喜欢 and playlists in one place.
-            Button {
-                Task { await account.toggleLike(trackID: track.id) }
-            } label: {
-                HStack(spacing: Theme.Spacing.control) {
-                    Image(systemName: account.isLiked(track.id) ? "heart.fill" : "heart")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(account.isLiked(track.id)
-                                         ? AnyShapeStyle(Theme.accentText)
-                                         : AnyShapeStyle(.secondary))
-                        .frame(width: 48, height: 48)
-                        .background(Theme.Surface.wash,
-                                    in: RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous))
-                    VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
-                        Text("我喜欢的音乐")
-                            .font(Theme.Typography.body.weight(.medium))
-                            .foregroundStyle(.primary)
-                        Text(account.isLiked(track.id) ? "已收藏，点按取消" : "点按收藏")
-                            .font(Theme.Typography.caption)
+        NavigationStack {
+            List {
+                Section("本地歌单") {
+                    if store.generatedPlaylists.isEmpty {
+                        Text("还没有本地歌单，在下面新建一个。")
                             .foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 0)
-                    if account.isLiked(track.id) {
-                        Image(systemName: "checkmark")
-                            .foregroundStyle(Theme.accentText)
-                    }
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, Theme.Spacing.component)
-            .padding(.bottom, Theme.Spacing.small)
-            .accessibilityIdentifier("favoritePanelLikedRow")
-            if account.createdPlaylists.isEmpty {
-                // 空列表分两种：真没歌单，还是曲库没加载出来。后者显示
-                // 错误文案 + 重试，而不是一句“还没有创建歌单”。
-                if let libraryError = account.libraryErrorMessage {
-                    ShelfErrorRow(message: libraryError,
-                                  retry: { Task { await account.refreshLibrary() } },
-                                  actionLabel: "刷新歌单列表")
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 200)
-                } else {
-                    EmptyStateView(icon: "music.note.list", title: "还没有创建歌单")
-                        .frame(height: 200)
-                }
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: Theme.Spacing.small) {
-                        ForEach(account.createdPlaylists) { playlist in
-                            playlistRow(playlist)
+                    ForEach(store.generatedPlaylists) { playlist in
+                        Button {
+                            let added = store.addToGenerated(id: playlist.id, track: track)
+                            dismiss()
+                            ToastCenter.shared.show(added
+                                ? String(localized: "已收藏到「\(playlist.name)」")
+                                : String(localized: "歌单中已有此歌曲"))
+                        } label: {
+                            HStack {
+                                Text(playlist.name)
+                                Spacer()
+                                Text("\(playlist.tracks.count) 首")
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
-                    .padding(.horizontal, Theme.Spacing.component)
-                    .padding(.vertical, Theme.Spacing.small)
                 }
-                #if os(macOS)
-                .frame(height: 280)
-                #endif
-            }
-            newPlaylistBar
-        }
-        #if os(macOS)
-        .frame(width: 340)
-        #endif
-        #if os(iOS)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
-        #endif
-        // Sheets had no wallpaper at all (2026-12-06 sheet-wallpaper
-        // leg). The ScrollView inside is transparent by default.
-        .sheetWallpaperBackground()
-    }
-
-    /// Title plus the song being added, so the sheet says what is
-    /// being collected before it asks where.
-    private var header: some View {
-        VStack(alignment: .leading, spacing: Theme.Spacing.control) {
-            HStack {
-                Text("收藏到歌单")
-                    .font(Theme.Typography.sectionTitle)
-                Spacer(minLength: 0)
-                SheetCloseButton { dismiss() }
-            }
-            HStack(spacing: Theme.Spacing.control) {
-                CachedAsyncImage(url: track.album.picUrl?.resizedImageURL(120), animated: false)
-                    .frame(width: 48, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.cover, style: .continuous))
-                VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
-                    Text(Formatters.mixedScriptSpaced(track.name))
-                        .font(Theme.Typography.trackTitle)
-                        .lineLimit(1)
-                    Text(Formatters.mixedScriptSpaced(track.artistNames))
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(Theme.Spacing.control)
-            .background(Theme.Surface.wash,
-                        in: RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
-        }
-        .padding(.horizontal, Theme.Spacing.component)
-        .padding(.top, Theme.Spacing.group)
-        .padding(.bottom, Theme.Spacing.small)
-    }
-
-    private func playlistRow(_ playlist: PlaylistSummary) -> some View {
-        Button {
-            add(to: playlist)
-        } label: {
-            HStack(spacing: Theme.Spacing.control) {
-                CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(120), animated: false)
-                    .frame(width: 48, height: 48)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.cover, style: .continuous))
-                VStack(alignment: .leading, spacing: Theme.Spacing.micro) {
-                    Text(playlist.name)
-                        .font(Theme.Typography.body.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text("\(playlist.trackCount) 首")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                if busyPlaylistID == playlist.id {
-                    ProgressView()
-                        .controlSize(.small)
-                } else {
-                    Image(systemName: "plus.circle.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(Theme.accentText)
+                Section("新建本地歌单") {
+                    TextField("歌单名", text: $newName)
+                    Button("新建并收藏") {
+                        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !name.isEmpty else { return }
+                        _ = store.saveGenerated(name: name, prompt: "本地歌单", tracks: [track])
+                        dismiss()
+                        ToastCenter.shared.show(String(localized: "已收藏到「\(name)」"))
+                    }
+                    .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .padding(Theme.Spacing.control)
-            .background(Theme.Surface.wash,
-                        in: RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
-        }
-        .buttonStyle(.interactiveRow)
-        // The sheet hands first responder to this row on
-        // open, and macOS 27 draws its blue focus ring
-        // there before a key has been pressed (#97).
-        .noFocusRing()
-        .disabled(isBusy)
-    }
-
-    private var newPlaylistBar: some View {
-        HStack(spacing: Theme.Spacing.control) {
-            HStack(spacing: Theme.Spacing.small) {
-                Image(systemName: "plus")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                TextField("新建歌单", text: $newName)
-                    .textFieldStyle(.plain)
-                    .onSubmit { createAndAdd() }
-            }
-            .padding(.horizontal, Theme.Spacing.control)
-            .padding(.vertical, 11)
-            .background(Theme.Surface.hairline,
-                        in: RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
-            Button("创建并收藏") {
-                createAndAdd()
-            }
-            .font(Theme.Typography.body.weight(.semibold))
-            .foregroundStyle(Theme.onAccent)
-            .padding(.horizontal, Theme.Spacing.component)
-            .padding(.vertical, 11)
-            .background(Theme.accentGradient,
-                        in: RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
-            .opacity(newName.trimmingCharacters(in: .whitespaces).isEmpty || isBusy ? 0.4 : 1)
-            .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty || isBusy)
-        }
-        .padding(.horizontal, Theme.Spacing.component)
-        .padding(.top, Theme.Spacing.small)
-        .padding(.bottom, Theme.Spacing.component)
-    }
-
-    private func add(to playlist: PlaylistSummary) {
-        guard !isBusy else { return }
-        statusMessage = nil
-        showRefreshPlaylists = false
-        busyPlaylistID = playlist.id
-        Task {
-            defer { busyPlaylistID = nil }
-            do {
-                try await MusicAPI.playlistTracks(op: "add", playlistID: playlist.id, trackIDs: [track.id])
-                await finishSuccess(playlistName: playlist.name)
-            } catch {
-                await finishFailure(error)
-            }
-        }
-    }
-
-    private func createAndAdd() {
-        let name = newName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, !isBusy else { return }
-        statusMessage = nil
-        showRefreshPlaylists = false
-        creating = true
-        Task {
-            defer { creating = false }
-            do {
-                if let id = try await MusicAPI.createPlaylist(name: name, isPrivate: false) {
-                    try await MusicAPI.playlistTracks(op: "add", playlistID: id, trackIDs: [track.id])
-                    await finishSuccess(playlistName: name)
+            .navigationTitle("收藏到歌单")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
                 }
-            } catch {
-                // 歌单可能其实已建（服务端已确认、只是回读慢）：给一个
-                // “刷新歌单列表”按钮，别让用户直接再建一个重名的。
-                await finishFailure(error, offersRefresh: true)
             }
         }
-    }
-
-    @MainActor
-    private func finishSuccess(playlistName: String) async {
-        let message = String(localized: "已收藏到「\(playlistName)」")
-        // Dismiss first so the toast is not trapped behind this sheet or the
-        // Now Playing cover (see #182).
-        dismiss()
-        ToastCenter.shared.show(message)
-        await account.refreshLibrary()
-    }
-
-    @MainActor
-    private func finishFailure(_ error: Error, offersRefresh: Bool = false) async {
-        if PlaylistAddError.isAlreadyInPlaylist(error) {
-            let message = String(localized: "歌单中已有此歌曲")
-            dismiss()
-            ToastCenter.shared.show(message)
-            return
-        }
-        let message = error.localizedDescription
-        statusMessage = message
-        showRefreshPlaylists = offersRefresh
-        ToastCenter.shared.show(message)
     }
 }
 

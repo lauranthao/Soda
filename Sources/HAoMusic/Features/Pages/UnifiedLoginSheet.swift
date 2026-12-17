@@ -1,18 +1,9 @@
-// Unified login sheet (Phase 8, I2).
-// Five providers share one sheet: a top switcher picks the provider and
-// the matching login panel (NetEase's own sheet, or PlatformLoginSheet
-// for the other four) shows underneath. Each platform keeps its own
-// login logic untouched; only the chrome (title, cancel, width, toast)
-// moved up here, so the settings sheet and a future first-launch
-// onboarding can share this panel. Switching provider recreates the
-// content (.id(provider)), which cancels the old QR and its polling.
-// While a login attempt is in flight the switcher is locked and the
-// sheet cannot be dismissed. The switcher tiles show each platform's
-// own drawn mark (PlatformMark, chen 2026-12-06: platforms may use
-// their logo, HAo draws its own glyphs) — the selected tile keeps the
-// platform's own banner gradient (AccountBannerPalette, same hues as
-// the settings account banners), the mark itself carries the provider
-// name for accessibility.
+// 导入歌单 sheet。
+// UnifiedLoginSheet 是纯导入页：NavigationStack + PlaylistTransferView，
+// 标题「导入歌单」，导入结果存本地歌单、无需登录。各处原来弹登录
+// sheet 的入口现在都打开它（初始化参数保留，调用点不用改）。
+// PlatformLoginPanel 仍供首次启动引导（OnboardingView）使用：
+// 五个平台共用一个面板，顶部切换选平台，下方是对应登录面板。
 import SwiftUI
 
 /// The switcher + login panel, reusable outside a sheet (e.g. a future
@@ -68,22 +59,22 @@ struct PlatformLoginPanel: View {
     }
 }
 
-/// One login sheet for all five providers: panel + Cancel + sheet width
-/// + toast, with dismissal locked while a login is in flight.
+/// 纯导入页 sheet：标题「导入歌单」+ 导入表单 + 取消。
+/// 初始化参数与旧登录 sheet 保持一致，现有调用点不用改；
+/// `onDone` 在导入成功存入本地歌单后回调。
 struct UnifiedLoginSheet: View {
     var initialProvider: MusicProvider = .netease
     var addsAccount: Bool = false
     var onDone: (() -> Void)? = nil
 
-    @State private var isBusy = false
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var toasts: ToastCenter
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
-    /// Sheet width rule (shared by the old per-platform sheets):
-    /// 320 compact, 480 regular width (iPad/Mac split), 400 on macOS.
+    /// Sheet width rule: 320 compact, 480 regular width (iPad/Mac
+    /// split), 400 on macOS. Minimums only — the form may grow.
     var sheetWidth: CGFloat {
         #if os(iOS)
         horizontalSizeClass == .regular ? 480 : 320
@@ -93,28 +84,16 @@ struct UnifiedLoginSheet: View {
     }
 
     var body: some View {
-        VStack(spacing: Theme.Spacing.section) {
-            Text("导入歌单")
-                .font(.title3.weight(.semibold))
-                .padding(.top, Theme.Layout.contentInset)
-
-            PlaylistTransferView()
-
-            Button("取消") {
-                dismiss()
-            }
-            .buttonStyle(.plain)
-            .font(Theme.Typography.caption)
-            .foregroundStyle(.secondary)
-            .padding(.bottom, Theme.Spacing.section)
-            .disabled(isBusy)
+        NavigationStack {
+            PlaylistTransferView(onImported: onDone)
+                .navigationTitle("导入歌单")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { dismiss() }
+                    }
+                }
         }
-        .frame(width: sheetWidth)
-        .interactiveDismissDisabled(isBusy)
-        // Sheets had no wallpaper at all (2026-12-06 sheet-wallpaper
-        // leg): the layer lives only on tab roots and pushed pages.
-        // One change here covers all seven login call sites — they all
-        // present this sheet.
+        .frame(minWidth: sheetWidth, minHeight: 480)
         .sheetWallpaperBackground()
         .overlay(alignment: .top) {
             if let toast = toasts.current { ToastView(toast: toast).padding(.top, Theme.Spacing.control) }

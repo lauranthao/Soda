@@ -594,7 +594,6 @@
 		FD8A10C4D4DEF1E25B2409FE = {isa = PBXBuildFile; fileRef = DBB1D6D1FE7418970D178E61; };
 		7171AC70D7324A229FEF1D3F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutView.swift; sourceTree = "<group>"; };
 		169514F1346740D8A107546C = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpaperSettingsView.swift; sourceTree = "<group>"; };
-		D95578D40FC7EFDFF6A8DD61 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconPickerView.swift; sourceTree = "<group>"; };
 		ED8C0BDCADAB49BE919BD98F = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpaperBackground.swift; sourceTree = "<group>"; };
 		43E5FDC109E0448C95375FEE = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WallpaperStore.swift; sourceTree = "<group>"; };
 		F957505529594607BCFB16FB = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = SOURCE_ROOT; };
@@ -776,41 +775,23 @@
 		};
 		594A6F42D9F6C8FC73D2F87B = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BF2D281B7D7A9573167CDFC5 = {isa = PBXBuildFile; fileRef = 594A6F42D9F6C8FC73D2F87B; };
-		710DD8109DD85A91C7700957 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-MonoNote83.5x83.5@2x~ipad.png"; sourceTree = "<group>"; };
 		11D886E753DF66589CDACC40 = {isa = PBXBuildFile; fileRef = 710DD8109DD85A91C7700957; };
-		647E9E433CD265048A00F6D3 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-MonoNote76x76@2x~ipad.png"; sourceTree = "<group>"; };
 		422861E04114AB9D8AE7A1C4 = {isa = PBXBuildFile; fileRef = 647E9E433CD265048A00F6D3; };
-		75C24C92972288DC1D4F0CED = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-MonoNote60x60@3x.png"; sourceTree = "<group>"; };
 		177C4CF22CD58BBC5F0CB348 = {isa = PBXBuildFile; fileRef = 75C24C92972288DC1D4F0CED; };
-		694E8517FC9F9BA4FF729E57 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-MonoNote60x60@2x.png"; sourceTree = "<group>"; };
 		78174F8038650D5F7D60C22C = {isa = PBXBuildFile; fileRef = 694E8517FC9F9BA4FF729E57; };
-		C77A63FB4318FEEE9BC13703 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-GreenNote83.5x83.5@2x~ipad.png"; sourceTree = "<group>"; };
 		9B136F6B123FD13E08FF8A57 = {isa = PBXBuildFile; fileRef = C77A63FB4318FEEE9BC13703; };
-		3BD6C4D4982474A7BD310E16 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-GreenNote76x76@2x~ipad.png"; sourceTree = "<group>"; };
 		F8ACE531C7D63A25D161AE6A = {isa = PBXBuildFile; fileRef = 3BD6C4D4982474A7BD310E16; };
-		8FF3BC45ABC5CD10EF53CC66 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-GreenNote60x60@3x.png"; sourceTree = "<group>"; };
 		42EECD062908238A99F74B32 = {isa = PBXBuildFile; fileRef = 8FF3BC45ABC5CD10EF53CC66; };
-		170FB36011AC35DA944692D8 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-GreenNote60x60@2x.png"; sourceTree = "<group>"; };
 		70EDA941A8FBEE34F271836B = {isa = PBXBuildFile; fileRef = 170FB36011AC35DA944692D8; };
-		6D27DCCA325BBED747E53C78 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-BlueNote83.5x83.5@2x~ipad.png"; sourceTree = "<group>"; };
 		73160BA1DBBFA39C7BFE1AD7 = {isa = PBXBuildFile; fileRef = 6D27DCCA325BBED747E53C78; };
-		41EAE2D48A28773437819FC3 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-BlueNote76x76@2x~ipad.png"; sourceTree = "<group>"; };
 		32D7FD694EA1D38B3E8AC88E = {isa = PBXBuildFile; fileRef = 41EAE2D48A28773437819FC3; };
-		52414FA677F36126783C5C6F = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-BlueNote60x60@3x.png"; sourceTree = "<group>"; };
 		C89E2C4963A0948CEDF85696 = {isa = PBXBuildFile; fileRef = 52414FA677F36126783C5C6F; };
-		66D6E0E3E4EF056ECEF2D14D = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-BlueNote60x60@2x.png"; sourceTree = "<group>"; };
 		2F4EDCD38A41D3D208702F0B = {isa = PBXBuildFile; fileRef = 66D6E0E3E4EF056ECEF2D14D; };
-		E7D9DE1ED0DB1399AF97F26F = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-BlueNote@2x.png"; sourceTree = "<group>"; };
 		2F6346F635BF9995B19A0025 = {isa = PBXBuildFile; fileRef = E7D9DE1ED0DB1399AF97F26F; };
-		9231DD2508BF01BFD146861D = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-BlueNote@3x.png"; sourceTree = "<group>"; };
 		5BEBB33469370B4B97DFE7F8 = {isa = PBXBuildFile; fileRef = 9231DD2508BF01BFD146861D; };
-		5EE3413AC62EFA3B9DEB3FD1 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-GreenNote@2x.png"; sourceTree = "<group>"; };
 		1066DA587DFB5BC523712F61 = {isa = PBXBuildFile; fileRef = 5EE3413AC62EFA3B9DEB3FD1; };
-		1F0E120D8A3A78457411C232 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-GreenNote@3x.png"; sourceTree = "<group>"; };
 		DD78DFA2487E5209EAF236D5 = {isa = PBXBuildFile; fileRef = 1F0E120D8A3A78457411C232; };
-		3F033DCEF1CA21933F0FD9E2 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-MonoNote@2x.png"; sourceTree = "<group>"; };
 		7A509D400568F24CE4A8349B = {isa = PBXBuildFile; fileRef = 3F033DCEF1CA21933F0FD9E2; };
-		D284BFD22824C5BB5A5A2408 = {isa = PBXFileReference; lastKnownFileType = image.png; path = "AppIcon-MonoNote@3x.png"; sourceTree = "<group>"; };
 		79637CEF6E65F0F8A9192903 = {isa = PBXBuildFile; fileRef = D284BFD22824C5BB5A5A2408; };
 		7C5BA9C9BDF8E23B8C0A9BD0 = {isa = PBXBuildFile; fileRef = 31A6AD0B4AFF27530759AFF3; };
 		D158EB2F11B83701EF3B5B87 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HAoMusic.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -2351,8 +2332,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-BlueNote AppIcon-GreenNote AppIcon-MonoNote";
-				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "Sources/HAoMusic/Resources/HAoMusic.entitlements";
 				CODE_SIGN_STYLE = Automatic;
@@ -2362,7 +2341,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.music;
+				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.soda;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_INCLUDE_PATHS = (
 					"$(SRCROOT)/Sources/HAoMusic/Core/Player/DSP",
@@ -2377,8 +2356,6 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
-				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIcon-BlueNote AppIcon-GreenNote AppIcon-MonoNote";
-				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "Sources/HAoMusic/Resources/HAoMusic.entitlements";
 				CODE_SIGN_STYLE = Automatic;
@@ -2388,7 +2365,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.music;
+				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.soda;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_INCLUDE_PATHS = (
 					"$(SRCROOT)/Sources/HAoMusic/Core/Player/DSP",
@@ -2565,7 +2542,7 @@
 					"@loader_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.9;
-				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.music.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.soda.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
 				SWIFT_INCLUDE_PATHS = (
@@ -2594,7 +2571,7 @@
 					"@loader_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.9;
-				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.music.tests;
+				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.soda.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMBED_LIBRARIES_WITH_INSTALL = YES;
 				SWIFT_INCLUDE_PATHS = (
@@ -2998,7 +2975,7 @@
 				INFOPLIST_FILE = "Sources/HAoLyricsWidget/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
 				MARKETING_VERSION = 0.1.9;
-				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.music.lyricswidget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.soda.lyricswidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -3016,7 +2993,7 @@
 				INFOPLIST_FILE = "Sources/HAoLyricsWidget/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 16.1;
 				MARKETING_VERSION = 0.1.9;
-				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.music.lyricswidget;
+				PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.soda.lyricswidget;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";

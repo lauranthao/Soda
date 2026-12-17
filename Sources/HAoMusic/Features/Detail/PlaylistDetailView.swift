@@ -348,17 +348,6 @@ struct PlaylistDetailView: View {
                         DownloadCollectionButton(tracks: model.tracks, owner: "playlist:\(playlistID)",
                                                  name: detail.name, enabled: model.canDownloadAll,
                                                  menuPresentation: true)
-                        if MusicProviderContext.shared.current == .netease, playlistID > 0 {
-                            Button {
-                                if MusicClient.shared.isLoggedIn {
-                                    showMessageShare = true
-                                } else {
-                                    openLogin()
-                                }
-                            } label: {
-                                Label("发私信", systemImage: "bubble.left.and.bubble.right")
-                            }
-                        }
                     } label: {
                         PlaylistMoreLabel()
                     }
@@ -465,15 +454,6 @@ struct PlaylistDetailView: View {
 
             DetailShareButton(shareText: detailShareText)
 
-            if MusicProviderContext.shared.current == .netease, playlistID > 0 {
-                DetailSecondaryButton(title: String(localized: "发私信"), systemImage: "bubble.left.and.bubble.right") {
-                    if MusicClient.shared.isLoggedIn {
-                        showMessageShare = true
-                    } else {
-                        openLogin()
-                    }
-                }
-            }
 
             #if os(macOS)
             Spacer()

@@ -149,7 +149,7 @@ public struct IOSMainWindow: View {
     /// only built the first time it is selected; after that it stays
     /// mounted, so its state (scroll position, loaded content) survives
     /// tab switches exactly as before.
-    @State private var mountedTabs: Set<IOSTab> = [.home]
+    @State private var mountedTabs: Set<IOSTab> = [.search]
 
     /// Returning from the lock screen every few minutes must not rescan
 
@@ -226,6 +226,16 @@ public struct IOSMainWindow: View {
             .modifier(PlaybackLifecycle())
             .modifier(ScreenAwake(enabled: keepNowPlayingAwake && playerPresented))
             .task {
+                // Soda launch cleanup: inherited values from an older
+                // install must not shrink the app — a stored
+                // disabledProviders would drop platforms from search
+                // (the snapshot reads UserDefaults directly), and a
+                // stored hiddenTabs would hide 搜索 or 歌单. Both are
+                // cleared before anything loads; HomeCustomizationStore
+                // clears hiddenTabs at creation too, and MergedSearch
+                // ignores disabledProviders outright.
+                UserDefaults.standard.removeObject(forKey: "music.aggregate.disabledProviders")
+                UserDefaults.standard.removeObject(forKey: "music.homeCustomization.hiddenTabs")
                 // The launch load counts as a refresh: start() restores the
                 // download catalog and bootstrap() ends in a full library
                 // refresh, so stamp the throttle here — otherwise the first
@@ -254,8 +264,8 @@ public struct IOSMainWindow: View {
                     // onAgree below shows the onboarding after.
                     showOnboarding = true
                 }
-                // A hidden tab can never be the launch tab: if the user
-                // hid 推荐 earlier, start on the first visible tab and
+                // A hidden tab can never be the launch tab: if 搜索 is
+                // somehow hidden, start on the first visible tab and
                 // mount it, so the custom tab interface has a page.
                 if !customization.isTabVisible(key: selectedTab.key) {
                     selectedTab = customization.firstVisibleTab
@@ -423,9 +433,9 @@ public struct IOSMainWindow: View {
             // Never point at a tab that does not exist: bring one
             // back rather than selecting a hidden tab the bar
             // cannot show.
-            _ = customization.setTabVisible(key: IOSTab.home.key, visible: true)
+            _ = customization.setTabVisible(key: IOSTab.search.key, visible: true)
             selectedTab = .search
-            mountedTabs.insert(.home)
+            mountedTabs.insert(.search)
         } else if !tabs.contains(selectedTab) {
             selectedTab = tabs.first ?? .search
         }
@@ -892,10 +902,6 @@ public struct IOSMainWindow: View {
             if tab == .library || selectedTab == tab { popToRoot(tab) }
             selectTab(tab)
         case .destination(let destination):
-            if destination == .cloud && !account.hasAuthCookie {
-                showLogin = true
-                return
-            }
             openLibraryDestination(destination)
         }
     }

@@ -4,7 +4,7 @@
 <dict>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.com.haostudio.music</string>
+		<string>group.com.haostudio.soda</string>
 	</array>
 </dict>
 </plist>

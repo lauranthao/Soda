@@ -182,6 +182,17 @@ final class DiscoverSocialStore: ObservableObject {
         return playlist
     }
 
+    @discardableResult
+    func addToGenerated(id: UUID, track: Track) -> Bool {
+        guard let index = generatedPlaylists.firstIndex(where: { $0.id == id }) else { return false }
+        if generatedPlaylists[index].tracks.contains(where: { $0.id == track.id && $0.provider == track.provider }) {
+            return false
+        }
+        generatedPlaylists[index].tracks.append(track)
+        persist()
+        return true
+    }
+
     /// 按位置删生成歌单里的歌（歌单去重用）。
     func removeFromGenerated(id: UUID, indices: Set<Int>) {
         guard let index = generatedPlaylists.firstIndex(where: { $0.id == id })

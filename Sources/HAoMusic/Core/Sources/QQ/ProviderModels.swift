@@ -361,6 +361,40 @@ struct ProviderPlaylist: Identifiable, Hashable, Codable, Sendable {
         source = .netease
     }
 
+    /// 歌单链接导入：按平台把原始编号填进详情读取认的引用字段。
+    /// 网易 / QQ 的详情只认数字 id；酷狗的 `collection_…` 全 ID
+    /// 必须原样保留在 `kugouGlobalCollectionID`（截成数字就读不到
+    /// 公开歌单）；汽水 / 波点的详情只认各自的引用，数字 id 只是
+    /// 占位（编号非纯数字时为 0，目录标识走引用里的编号）。
+    /// 编号形状不对时返回 nil，不造一个读不到的假歌单。
+    static func importedLink(source: ProviderSongSource, rawID: String,
+                             qishuiType: Int = 0, bodianSource: Int = 4) -> ProviderPlaylist? {
+        let rawID = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawID.isEmpty else { return nil }
+        switch source {
+        case .netease, .qq:
+            guard let id = Int(rawID), id > 0 else { return nil }
+            return ProviderPlaylist(id: id, name: "导入的歌单", coverURL: nil, source: source)
+        case .kugou:
+            if rawID.hasPrefix("collection_") || rawID.hasPrefix("gcid_") {
+                var item = ProviderPlaylist(id: 0, name: "导入的歌单", coverURL: nil, source: .kugou)
+                item.kugouGlobalCollectionID = rawID
+                return item
+            }
+            guard let id = Int(rawID), id > 0 else { return nil }
+            return ProviderPlaylist(id: id, name: "导入的歌单", coverURL: nil, source: .kugou)
+        case .qishui:
+            var item = ProviderPlaylist(id: Int(rawID) ?? 0, name: "导入的歌单",
+                                        coverURL: nil, source: .qishui)
+            item.qishui = QishuiPlaylistReference(playlistID: rawID, type: qishuiType)
+            return item
+        case .bodian:
+            var item = ProviderPlaylist(id: Int(rawID) ?? 0, name: "导入的歌单",
+                                        coverURL: nil, source: .bodian)
+            item.bodian = BodianPlaylistReference(playlistID: rawID, source: bodianSource)
+            return item
+        }
+    }
 }
 
 /// QQ 峰尖榜总览项

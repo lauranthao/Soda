@@ -37,93 +37,15 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.haostudio.music</string>
+			<string>com.haostudio.soda</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>haomusic</string>
+				<string>soda</string>
 			</array>
 		</dict>
 	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
-	<key>CFBundleIcons</key>
-	<dict>
-		<key>CFBundleAlternateIcons</key>
-		<dict>
-			<key>AppIcon-BlueNote</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>AppIcon-BlueNote60x60</string>
-					<string>AppIcon-BlueNote76x76</string>
-					<string>AppIcon-BlueNote83.5x83.5</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>AppIcon-GreenNote</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>AppIcon-GreenNote60x60</string>
-					<string>AppIcon-GreenNote76x76</string>
-					<string>AppIcon-GreenNote83.5x83.5</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>AppIcon-MonoNote</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>AppIcon-MonoNote60x60</string>
-					<string>AppIcon-MonoNote76x76</string>
-					<string>AppIcon-MonoNote83.5x83.5</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-		</dict>
-	</dict>
-	<key>CFBundleIcons~ipad</key>
-	<dict>
-		<key>CFBundleAlternateIcons</key>
-		<dict>
-			<key>AppIcon-BlueNote</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>AppIcon-BlueNote60x60</string>
-					<string>AppIcon-BlueNote76x76</string>
-					<string>AppIcon-BlueNote83.5x83.5</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>AppIcon-GreenNote</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>AppIcon-GreenNote60x60</string>
-					<string>AppIcon-GreenNote76x76</string>
-					<string>AppIcon-GreenNote83.5x83.5</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-			<key>AppIcon-MonoNote</key>
-			<dict>
-				<key>CFBundleIconFiles</key>
-				<array>
-					<string>AppIcon-MonoNote60x60</string>
-					<string>AppIcon-MonoNote76x76</string>
-					<string>AppIcon-MonoNote83.5x83.5</string>
-				</array>
-				<key>UIPrerenderedIcon</key>
-				<false/>
-			</dict>
-		</dict>
-	</dict>
 	<key>CFBundleIdentifier</key>
 	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -135,7 +57,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>HAoMusicDistribution</key>
 	<string>sideload</string>
 	<key>LSRequiresIPhoneOS</key>
@@ -143,7 +65,7 @@
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>登录 Apple Music 后同步你的资料库歌单与收藏到 HAo Music</string>
+	<string>登录 Apple Music 后同步你的资料库歌单与收藏到 Soda</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

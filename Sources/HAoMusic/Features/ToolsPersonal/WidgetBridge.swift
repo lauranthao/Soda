@@ -15,7 +15,7 @@ import WidgetKit
 /// 内容没变不重复写、不重复 reload，省电也防系统限流。
 ///
 /// App 与小组件扩展之间唯一的共享通道是 App Group 容器。
-/// 工程已声明 group.com.haostudio.music，主 App 与扩展
+/// 工程已声明 group.com.haostudio.soda，主 App 与扩展
 /// entitlements 一致；但 CI 包未签名，权益靠签名工具写入。
 /// 签名剥掉 App Group 时容器 URL 为 nil、suite 不可用或
 /// 两边各写各的，小组件只能占位显示。build 69 起每一步
@@ -25,7 +25,7 @@ import WidgetKit
 /// 指令带时间戳，超过 30 秒的旧指令丢弃，不补执行。
 @MainActor
 enum WidgetBridge {
-    static let appGroupID = "group.com.haostudio.music"
+    static let appGroupID = "group.com.haostudio.soda"
     static let snapshotKey = "widget.nowPlaying.v2"
     static let commandKey = "widget.command.v1"
     static let widgetKind = "HAoNowPlayingWidget"

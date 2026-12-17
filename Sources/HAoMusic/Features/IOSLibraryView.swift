@@ -10,10 +10,13 @@ import UIKit
 /// `Theme.Layout.sectionSpacing` (28pt iOS / 34pt macOS), like
 /// home / Explore.
 
-/// 我的 page: a 100pt bare account row on top, then
-/// quick-access circles, a recent-plays shelf and horizontal cover
-/// shelves for playlists/collections.
+/// 歌单 page: quick-access circles, the local playlists
+/// (DiscoverSocialStore.generatedPlaylists), a recent-plays shelf
+/// and horizontal cover shelves for playlists/collections.
+/// No login card / account header: importing and local playlists
+/// work signed out.
 struct IOSLibraryView: View {
+    /// Opens the import sheet (UnifiedLoginSheet is the import page).
     @Binding var showLogin: Bool
     @EnvironmentObject private var account: AccountStore
     @Environment(\.presentSettingsSheet) private var presentSettingsSheet
@@ -23,6 +26,8 @@ struct IOSLibraryView: View {
     @State private var recentPlays: [RecentPlay] = []
     @State private var isLoadingRecents = true
     @ObservedObject private var smartPlaylists = SmartPlaylistStore.shared
+    /// Local playlists (imported / created on device).
+    @ObservedObject private var social = DiscoverSocialStore.shared
     /// Aggregate browsing (Phase 5, N2): the merged library. Off = the
     /// current platform only, exactly as before.
     @ObservedObject private var mode = AggregateMode.shared
@@ -60,9 +65,6 @@ struct IOSLibraryView: View {
         return [liked] + account.createdPlaylists.filter { $0.id != liked.id }
     }
 
-    /// Signed-in accounts for the I3 header (empty when no account exists).
-    private var accountEntries: [LibraryAccountEntry] { LibraryAccountEntry.entries() }
-
     var body: some View {
         ScrollView {
             // One spacing rule, like home / Explore (W4): 28pt between
@@ -70,7 +72,7 @@ struct IOSLibraryView: View {
             // (each header + content pair is wrapped in its own VStack).
             VStack(alignment: .leading, spacing: Theme.Layout.sectionSpacing) {
                 HStack(alignment: .top, spacing: Theme.Spacing.component) {
-                    PageTitleHeader(title: "我的", showAvatar: false)
+                    PageTitleHeader(title: "歌单", showAvatar: false)
                     Button {
                         presentSettingsSheet()
                     } label: {
@@ -110,27 +112,9 @@ struct IOSLibraryView: View {
                     }
                 }
 
-                // I3: the account header replaces the old single-account
-                // profile card whenever any account is saved (the header
-                // itself shows the current one); the login card stays
-                // when no account exists at all.
-                if !accountEntries.isEmpty {
-                    LibraryAccountHeader(
-                        entries: accountEntries,
-                        onSelectProvider: { provider in
-                            Task { try? await MusicAccountManager.shared.selectProvider(provider) }
-                        }
-                    )
-                    .padding(.horizontal, Theme.Layout.contentInset)
-                } else {
-                    loginCard
-                        .padding(.horizontal, Theme.Layout.contentInset)
-                }
-
-                SyncedLoginButtons()
-                    .padding(.horizontal, Theme.Layout.contentInset)
-
                 quickGrid
+
+                localPlaylistsSection
 
                 if showsRecentsSection, customization.isLibrarySectionVisible(.recents) {
                     VStack(alignment: .leading, spacing: Theme.Layout.sectionHeaderSpacing) {
@@ -361,7 +345,7 @@ struct IOSLibraryView: View {
             }
         }
         #if os(macOS)
-        .navigationTitle("我的")
+        .navigationTitle("歌单")
         #endif
         .alert("新建歌单", isPresented: $showNewPlaylist) {
             TextField("歌单名称", text: $newPlaylistName)
@@ -369,15 +353,8 @@ struct IOSLibraryView: View {
                 let name = newPlaylistName.trimmingCharacters(in: .whitespaces)
                 newPlaylistName = ""
                 guard !name.isEmpty else { return }
-                Task {
-                    do {
-                        try await MusicAPI.createPlaylist(name: name, isPrivate: false)
-                        await account.refreshLibrary()
-                        ToastCenter.shared.show(String(localized: "歌单已创建"))
-                    } catch {
-                        ToastCenter.shared.show(error.localizedDescription)
-                    }
-                }
+                social.saveGenerated(name: name, prompt: "本地新建", tracks: [])
+                ToastCenter.shared.show(String(localized: "歌单已创建"))
             }
             Button("取消", role: .cancel) { newPlaylistName = "" }
         }
@@ -392,100 +369,92 @@ struct IOSLibraryView: View {
         }
     }
 
-    private var loginCard: some View {
-        HStack(spacing: Theme.Spacing.component) {
-            VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
-                Text("登录\(account.provider.name)")
-                    .font(Theme.Typography.sectionTitle)
-                    .tracking(-0.4)
-                Text("同步我喜欢的音乐、歌单与收藏")
-                    .font(Theme.Typography.secondary)
-                    .foregroundStyle(.secondary)
+    /// 本地歌单：导入与新建都存这里（generatedPlaylists），
+    /// 无登录可见；点开进详情列表播放，长按可删除。
+    private var localPlaylistsSection: some View {
+        VStack(alignment: .leading, spacing: Theme.Layout.sectionHeaderSpacing) {
+            HStack {
+                SectionHeader(title: "本地歌单", action: nil, largeTitle: true)
+                Spacer()
+                Button {
+                    showNewPlaylist = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.accentText)
+                        .frame(width: 36, height: 36)
+                        .compatGlass(interactive: true, in: Circle())
+                        .overlay(Circle().strokeBorder(Theme.Surface.glassRim, lineWidth: 0.5))
+                        .themeShadow(Theme.Shadow.cover)
+                        .minTouchTarget()
+                }
+                .buttonStyle(.pressable)
+                .accessibilityLabel("新建歌单")
             }
-            Spacer()
-            Button { showLogin = true } label: {
-                Text("登录\(account.provider.name)")
-                    .font(Theme.Typography.secondary.weight(.semibold))
-                    .frame(minWidth: 116)
-                    .frame(height: 44)
-                    .foregroundStyle(Theme.onAccent)
-                    .background(Theme.accentGradient, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.5))
-                    .themeShadow(Theme.Shadow.accent)
+            .padding(.horizontal, Theme.Layout.contentInset)
+
+            if social.generatedPlaylists.isEmpty {
+                ShelfEmptyRow(title: "还没有本地歌单，点「导入歌单」或右上角新建")
+            } else {
+                LazyVStack(spacing: Theme.Spacing.small) {
+                    ForEach(social.generatedPlaylists) { playlist in
+                        NavigationLink(destination: LocalGeneratedPlaylistView(playlistID: playlist.id)) {
+                            HStack(spacing: Theme.Spacing.small) {
+                                CachedAsyncImage(
+                                    url: playlist.tracks.first?.album.picUrl?.resizedImageURL(128),
+                                    animated: false)
+                                    .frame(width: 56, height: 56)
+                                    .haoCoverTreatment()
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(playlist.name)
+                                        .font(Theme.Typography.trackTitle)
+                                        .tracking(-0.2)
+                                        .lineLimit(1)
+                                    Text(playlist.prompt.isEmpty
+                                         ? "\(playlist.tracks.count) 首"
+                                         : "\(playlist.tracks.count) 首 · \(playlist.prompt)")
+                                        .font(Theme.Typography.secondary)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(Theme.Spacing.control)
+                            .background(Theme.Surface.cardFill,
+                                        in: RoundedRectangle(cornerRadius: Theme.Radius.detail, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Theme.Radius.detail, style: .continuous)
+                                    .strokeBorder(Theme.Surface.glassRim, lineWidth: 0.5))
+                            .themeShadow(Theme.Shadow.cover)
+                            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.detail, style: .continuous))
+                        }
+                        .buttonStyle(.pressable)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                social.deleteGenerated(id: playlist.id)
+                            } label: {
+                                Label("删除本地歌单", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, Theme.Layout.contentInset)
             }
-            .buttonStyle(.pressable)
         }
-        .padding(Theme.Spacing.component)
-        .compatGlass(in: RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.panel, style: .continuous)
-                .strokeBorder(Theme.Surface.glassRim, lineWidth: 0.5)
-        )
-        .themeShadow(Theme.Shadow.card)
     }
 
-    private func logout() {
-        Task {
-            do { try await account.logout() }
-            catch { ToastCenter.shared.show(error.localizedDescription) }
-        }
-    }
-
-    /// One row of 48pt shortcut circles. The account header used
-    /// to carry its own row （云盘 / 最近 / 下载 / 更多） above this
-    /// one （本地音乐 / 我的收藏 / 喜欢 / 听歌报告 / 私信）; the two
-    /// rows are one horizontally scrolling row now, every entry
-    /// kept and labelled. The account entries appear only with a
-    /// signed-in account, as the header row did.
+    /// 快捷入口只留四项，全部无登录可用：导入歌单 / 已下载 /
+    /// 最近播放 / 本地音乐。
     private var quickGrid: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: Theme.Spacing.component) {
+                quickCircle(icon: "square.and.arrow.down", title: "导入歌单") { showLogin = true }
+                quickCircle(icon: "arrow.down.circle", title: "已下载") { openDestination(.downloaded) }
+                quickCircle(icon: "clock", title: "最近播放") { openDestination(.recents) }
                 quickCircle(icon: "music.note", title: "本地音乐") { openDestination(.localMusic) }
-                quickCircle(icon: "star", title: "我的收藏") { openDestination(.collections(.albums)) }
-                quickCircle(icon: "heart", title: "喜欢") { openDestination(.likedSongs) }
-                quickCircle(icon: "chart.bar", title: "听歌报告") { openDestination(.listeningReport) }
-                if MusicProviderContext.shared.current == .netease {
-                    quickCircle(icon: "bubble.left.and.bubble.right", title: "私信") {
-                        if isNeteaseLoggedIn {
-                            openDestination(.privateMessages)
-                        } else {
-                            showLogin = true
-                        }
-                    }
-                }
-                if !accountEntries.isEmpty {
-                    quickCircle(icon: "icloud", title: "云盘") {
-                        if account.provider.supports(.cloud) {
-                            openDestination(.cloud)
-                        } else {
-                            let providers = MusicProvider.allCases
-                                .filter { $0.supports(.cloud) }
-                                .map(\.shortName).joined(separator: "、")
-                            ToastCenter.shared.show("云盘仅支持\(providers)")
-                        }
-                    }
-                    .opacity(account.provider.supports(.cloud) ? 1 : 0.4)
-                    quickCircle(icon: "clock", title: "最近") { openDestination(.recents) }
-                    quickCircle(icon: "arrow.down", title: "下载") { openDestination(.downloaded) }
-                    Menu {
-                        if account.isLoggedIn, account.provider == .netease {
-                            Button { openDestination(.userProfile) } label: {
-                                Label("个人主页", systemImage: "person")
-                            }
-                        }
-                        Button { presentSettingsSheet() } label: {
-                            Label("账号管理", systemImage: "person.crop.circle")
-                        }
-                        if account.isLoggedIn {
-                            Button(role: .destructive) { logout() } label: {
-                                Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                            }
-                        }
-                    } label: {
-                        quickCircleLabel(icon: "ellipsis", title: "更多")
-                    }
-                    .accessibilityLabel("更多操作")
-                }
             }
             .padding(.horizontal, Theme.Layout.contentInset)
             .padding(.vertical, Theme.Layout.shelfVerticalBreathing)
@@ -511,10 +480,6 @@ struct IOSLibraryView: View {
         }
         .frame(width: 56)
         .contentShape(Rectangle())
-    }
-
-    private var isNeteaseLoggedIn: Bool {
-        MusicProviderContext.shared.current == .netease && MusicClient.shared.isLoggedIn
     }
 
     private func quickCircle(icon: String, title: String, action: @escaping () -> Void) -> some View {
@@ -762,6 +727,72 @@ struct IOSLibraryView: View {
                 }
             }
         }
+    }
+}
+
+/// 本地歌单详情：曲目列表点开播放（复用 TrackListView），
+/// 顶部可整单播放。按 id 从 store 读，导入 / 删除后自动跟随。
+struct LocalGeneratedPlaylistView: View {
+    let playlistID: UUID
+    @ObservedObject private var social = DiscoverSocialStore.shared
+    private let player = PlayerService.shared
+
+    private var playlist: DiscoverSocialStore.GeneratedPlaylist? {
+        social.generatedPlaylists.first { $0.id == playlistID }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Layout.sectionHeaderSpacing) {
+                if let playlist {
+                    HStack(spacing: Theme.Spacing.component) {
+                        CachedAsyncImage(
+                            url: playlist.tracks.first?.album.picUrl?.resizedImageURL(256),
+                            animated: false)
+                            .frame(width: 88, height: 88)
+                            .haoCoverTreatment()
+                        VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                            Text(playlist.name)
+                                .font(Theme.Typography.sectionTitle)
+                                .tracking(-0.4)
+                                .lineLimit(2)
+                            Text(playlist.prompt.isEmpty
+                                 ? "\(playlist.tracks.count) 首 · 本地歌单"
+                                 : "\(playlist.tracks.count) 首 · \(playlist.prompt)")
+                                .font(Theme.Typography.secondary)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if !playlist.tracks.isEmpty {
+                                Button {
+                                    player.play(tracks: playlist.tracks, source: .none)
+                                } label: {
+                                    Label("播放全部", systemImage: "play.fill")
+                                        .font(Theme.Typography.secondary.weight(.semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.top, Theme.Layout.pageTopPadding)
+
+                    if playlist.tracks.isEmpty {
+                        ShelfEmptyRow(title: "这个歌单还没有歌曲")
+                    } else {
+                        TrackListView(tracks: playlist.tracks)
+                    }
+                } else {
+                    EmptyStateView(icon: "music.note.list", title: "歌单不存在")
+                        .frame(minHeight: 300)
+                }
+                PlayerClearanceSpacer()
+            }
+            .padding(.horizontal, Theme.Layout.contentInset)
+            .padding(.bottom, Theme.Layout.pageBottomPadding)
+        }
+        .navigationTitle(playlist?.name ?? "本地歌单")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

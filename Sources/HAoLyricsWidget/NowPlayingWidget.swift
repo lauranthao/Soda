@@ -6,7 +6,7 @@ import WidgetKit
 
 /// 桌面 / 锁屏小组件：当前歌曲 + 播放控制。
 ///
-/// 数据经 App Group 共享区从 App 读（group.com.haostudio.music），
+/// 数据经 App Group 共享区从 App 读（group.com.haostudio.soda），
 /// 快照带 240px 封面：封面做满幅染色背景（模糊 + 暗化），
 /// 前景玻璃卡放封面、歌名歌手与控制。签名剥掉 App Group
 /// 权益时读不到数据 —— 显示品牌占位，点按仍打开播放页。
@@ -28,7 +28,7 @@ struct NowPlayingWidgetEntry: TimelineEntry {
 }
 
 struct NowPlayingWidgetProvider: TimelineProvider {
-    private static let appGroupID = "group.com.haostudio.music"
+    private static let appGroupID = "group.com.haostudio.soda"
     private static let snapshotKey = "widget.nowPlaying.v2"
 
     private struct Snapshot: Codable {

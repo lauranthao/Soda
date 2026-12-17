@@ -53,12 +53,13 @@ final class HomeCustomizationStore: ObservableObject {
         hiddenLibrarySections = Set((defaults.stringArray(forKey: Self.hiddenLibrarySectionsKey) ?? []).compactMap(LibraryCustomSection.init(rawValue:)))
         let storedOrder = defaults.stringArray(forKey: Self.tabOrderKey) ?? []
         tabOrder = Self.sanitizedTabOrder(storedOrder)
-        let storedHidden = Set(defaults.stringArray(forKey: Self.hiddenTabsKey) ?? [])
-            .intersection(Self.defaultTabKeys)
-        // A stored set hiding every tab (corrupt or from an older
-        // build) would leave no tab to select and an empty bar:
-        // start from all shown instead.
-        hiddenTabs = storedHidden.count >= Self.defaultTabKeys.count ? [] : storedHidden
+        // Soda ships exactly two tabs (搜索 + 歌单) and both always
+        // show at launch: an inherited hiddenTabs value from an older
+        // install is cleared here instead of hiding one of them.
+        // (Hiding a tab in-session still works through setTabVisible;
+        // it just never carries into the next launch.)
+        defaults.removeObject(forKey: Self.hiddenTabsKey)
+        hiddenTabs = []
     }
 
     // MARK: - Home shelves (item 20)

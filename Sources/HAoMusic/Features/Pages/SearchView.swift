@@ -76,29 +76,18 @@ final class SearchViewModel: ObservableObject {
     }
 
     var query: String
-    @Published var tab: Tab = .all {
-        didSet {
-            // Lyric search only has NetEase behind it (see
-            // MusicAPI.searchLyricsNetease): a scope naming another
-            // platform has no lyric results to show, so entering the
-            // tab drops it back to all-platforms instead of painting
-            // an empty list under a platform that never answered.
-            if tab == .lyrics, case .provider(let provider) = scope, provider != .netease {
-                scope = .all
-            }
-        }
-    }
-    /// Which platforms the shown results come from: all five merged, or
-    /// one platform's raw list. The picker lives under the kind tabs.
-    /// The scope survives query changes (it is a view choice, not query
-    /// state) and resets only when the page is rebuilt.
+    @Published var tab: Tab = .all
+    /// Which platforms the shown results come from. Soda always
+    /// searches all five platforms merged — there is no platform
+    /// picker — so the scope is fixed at `.all`. The `.provider`
+    /// case and the per-platform engine snapshots stay: the merged
+    /// list is still derived from them, and a song's other-platform
+    /// copies still come from the same snapshots.
     enum Scope: Hashable {
         case all
         case provider(MusicProvider)
     }
-    @Published var scope: Scope = .all {
-        didSet { applyScope() }
-    }
+    let scope: Scope = .all
     @Published var songs: [Track] = []
     /// Lyric-search results, kept apart from `songs`: the two tabs
     /// load independently, and sharing one list would paint lyric
@@ -185,8 +174,8 @@ final class SearchViewModel: ObservableObject {
     /// fire on a stale value — and so leaving the page cancels it outright.
     private var debounceTask: Task<Void, Never>?
 
-    /// Last snapshot per kind, so a scope switch re-derives the shown
-    /// lists without refetching. Set by applySnapshot; cleared by setQuery.
+    /// Last snapshot per kind, so the shown lists can re-derive
+    /// without refetching. Set by applySnapshot; cleared by setQuery.
     private var songSnapshot: AggregateSearchEngine<Track>.Snapshot?
     private var lyricSnapshot: AggregateSearchEngine<Track>.Snapshot?
     private var artistSnapshot: AggregateSearchEngine<ArtistSummary>.Snapshot?
@@ -475,12 +464,10 @@ final class SearchViewModel: ObservableObject {
     }
 
     /// The disabled set changed while the page is open. A disabled
-    /// platform's results must not stay on screen, and its requests
-    /// must not run (new searches already filter it via
-    /// providerPriority) — so the shown lists are re-derived from the
+    /// platform's results must not stay on screen — so the shown
+    /// lists are re-derived from the
     /// last snapshots with that platform's copies dropped out. No
-    /// refetch: the data is already here. If the scoped platform
-    /// itself was disabled, the scope falls back to all-platforms.
+    /// refetch: the data is already here.
     func reloadForDisabledChange() {
         flushPendingSnapshots()
         let disabled = AggregateMode.disabledProvidersSnapshot()
@@ -492,9 +479,6 @@ final class SearchViewModel: ObservableObject {
         if let snapshot = artistSnapshot { applyArtistsSnapshot(snapshot, storing: false) }
         if let snapshot = albumSnapshot { applyAlbumsSnapshot(snapshot, storing: false) }
         if let snapshot = playlistSnapshot { applyPlaylistsSnapshot(snapshot, storing: false) }
-        if case .provider(let provider) = scope, disabled.contains(provider) {
-            scope = .all
-        }
         if disabled.contains(.qq) {
             qqSuggestionsTask?.cancel()
             qqSuggestionsTask = nil
@@ -521,8 +505,8 @@ final class SearchViewModel: ObservableObject {
     }
 
     /// Platforms the lyric tab may ask, in display order. One entry
-    /// today; the scope picker and the engine both read this, so a
-    /// platform without lyric search never appears in either.
+    /// today; the engine reads this, so a platform without lyric
+    /// search is never asked for lyric results.
     static nonisolated var lyricSearchProviders: [MusicProvider] { [.netease] }
 
     /// One platform's song batch for a merged search: its own real
@@ -809,9 +793,9 @@ final class SearchViewModel: ObservableObject {
         }
     }
 
-    /// Re-derive every shown list from the last snapshots when the
-    /// scope changes: no refetch, the engines keep running and their
-    /// next snapshots re-derive with the new scope.
+    /// Re-derive every shown list from the last snapshots (the
+    /// blocked-content filter changed): no refetch, the engines keep
+    /// running and their next snapshots re-derive the same way.
     private func applyScope() {
         flushPendingSnapshots()
         if let snapshot = songSnapshot { applySongsSnapshot(snapshot) }
@@ -1375,7 +1359,6 @@ struct SearchView: View {
             TrackListScrollView(trackIDs: model.songs.map(\.id), spacing: Theme.Layout.sectionSpacing) {
                 VStack(spacing: Theme.Layout.sectionSpacing) {
                     tabPicker
-                    scopePicker
                     suggestionSection
                     qqSuggestionChipsSection
                     if model.isLoading && currentEmpty {
@@ -1435,7 +1418,6 @@ struct SearchView: View {
                 #endif
                 if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
                     tabPicker
-                    scopePicker
 
                     suggestionSection
                     qqSuggestionChipsSection
@@ -1493,34 +1475,6 @@ struct SearchView: View {
         // carries the page-top padding there.
         .padding(.top, Theme.Layout.pageTopPadding)
         #endif
-    }
-
-    /// Platform scope: all five merged, or one platform's raw list.
-    /// The kind picker above is the primary dimension (large); this
-    /// one is secondary (regular size), so the two stacked segmented
-    /// controls do not compete. Shown only with a query: an empty
-    /// search has no results to scope.
-    private var scopePicker: some View {
-        Picker("", selection: $model.scope) {
-            Text("全部").tag(SearchViewModel.Scope.all)
-            // On the lyric tab only platforms with lyric search get
-            // a scope entry; the rest have no lyric results to scope.
-            ForEach(model.tab == .lyrics
-                        ? SearchViewModel.lyricSearchProviders
-                        : MergedSearch.providerPriority, id: \.self) { provider in
-                Text(provider.shortName).tag(SearchViewModel.Scope.provider(provider))
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .padding(4)
-        .background(Theme.Surface.wash,
-                    in: RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.large, style: .continuous)
-                .strokeBorder(Theme.Surface.glassRim, lineWidth: 0.5)
-        )
-        .padding(.horizontal, Theme.Layout.contentInset)
     }
 
     /// Failed providers in platform order, for the footnote below.

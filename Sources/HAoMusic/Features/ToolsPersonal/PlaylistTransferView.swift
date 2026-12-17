@@ -1,34 +1,25 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 歌单导入导出页（设置 → 工具与个性化）。
-/// 导出：选当前平台的一个歌单，生成通用文件或文本歌单分享出去。
-/// 导入：选文件或粘贴文本，选目标平台，逐首匹配建新歌单；
+/// 导入歌单页（歌单页快捷入口 / 设置 → 工具与个性化）。
+/// 只导入、不导出，结果一律存成本地歌单，无需登录：
+/// 粘贴各平台歌单链接一键导入整单；粘贴文本歌单或选择
+/// 歌单文件则逐首在全部平台统一搜索匹配后存本地，
 /// 没匹配上的歌逐首列出，可以拷贝出来手动找。
 struct PlaylistTransferView: View {
-    @EnvironmentObject private var account: AccountStore
+    /// 导入成功后回调（统一导入 sheet 用它通知外层刷新）。
+    var onImported: (() -> Void)? = nil
+
     @StateObject private var filePicker = FilePicker()
 
-    @State private var exportTarget: PlaylistSummary?
-    @State private var exportFile: ExportFile?
-    @State private var exportError: String?
-    @State private var isExporting = false
-
     @State private var pastedText = ""
-    @State private var pendingImport: TransferPlaylist?
-    @State private var importProvider: MusicProvider = MusicProviderContext.shared.current
     @State private var importProgress: (done: Int, total: Int, current: String)?
     @State private var importResult: TransferImportResult?
     @State private var importError: String?
     @State private var importTask: Task<Void, Never>?
 
-    private var myPlaylists: [PlaylistSummary] {
-        account.createdPlaylists + account.subscribedPlaylists
-    }
-
     var body: some View {
         Form {
-            exportSection
             importSection
             if let importResult {
                 resultSection(importResult)
@@ -38,123 +29,21 @@ struct PlaylistTransferView: View {
         .scrollContentBackground(.hidden)
         .sheetWallpaperBackground()
         .tint(Theme.accentText)
-        .navigationTitle("歌单导入导出")
+        .navigationTitle("导入歌单")
         .filePickerHost(filePicker)
-        .sheet(item: $exportFile) { file in
-            ShareSheetView(items: [file.url])
-        }
         .onDisappear { importTask?.cancel() }
-    }
-
-    // MARK: - 导出
-
-    private var exportSection: some View {
-        Section {
-            if myPlaylists.isEmpty {
-                Text("当前平台还没有歌单。登录并刷新音乐库后，这里会列出你的歌单。")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(myPlaylists) { playlist in
-                    Menu {
-                        Button {
-                            export(playlist, asText: false)
-                        } label: {
-                            Label("通用歌单文件（JSON）", systemImage: "doc.badge.gearshape")
-                        }
-                        Button {
-                            export(playlist, asText: true)
-                        } label: {
-                            Label("文本歌单（歌名 - 歌手）", systemImage: "doc.plaintext")
-                        }
-                    } label: {
-                        HStack(spacing: Theme.Spacing.small) {
-                            CachedAsyncImage(url: playlist.coverURL?.resizedImageURL(80), animated: false)
-                                .frame(width: 44, height: 44)
-                                .haoCoverTreatment()
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(playlist.name)
-                                    .font(Theme.Typography.trackTitle)
-                                    .lineLimit(1)
-                                Text("\(playlist.trackCount) 首 · \(MusicProviderContext.shared.current.shortName)")
-                                    .font(Theme.Typography.secondary)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if isExporting, exportTarget?.id == playlist.id {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Image(systemName: "square.and.arrow.up")
-                                    .foregroundStyle(Theme.accentText)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .disabled(isExporting)
-                }
-            }
-            if let exportError {
-                Text(exportError)
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.destructiveText)
-            }
-        } header: {
-            Text("导出歌单")
-        } footer: {
-            Text("通用文件带平台与原始编号，同平台导入可直接还原；文本歌单任何播放器都能读。")
-        }
-        .settingsGlassRow()
-    }
-
-    private func export(_ playlist: PlaylistSummary, asText: Bool) {
-        exportTarget = playlist
-        exportError = nil
-        isExporting = true
-        let provider = MusicProviderContext.shared.current
-        Task {
-            do {
-                let transfer = try await PlaylistTransferEngine.exportPlaylist(id: playlist.id, provider: provider)
-                let safeName = transfer.name
-                    .components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|"))
-                    .joined(separator: "-")
-                let fileName = asText ? "\(safeName).txt" : "\(safeName).haomusic.json"
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
-                if asText {
-                    try transfer.textList.write(to: url, atomically: true, encoding: .utf8)
-                } else {
-                    try transfer.jsonData().write(to: url, options: .atomic)
-                }
-                exportFile = ExportFile(url: url)
-            } catch {
-                exportError = error.localizedDescription
-            }
-            isExporting = false
-            exportTarget = nil
-        }
     }
 
     // MARK: - 导入
 
     private var importSection: some View {
         Section {
-            Picker("导入到", selection: $importProvider) {
-                ForEach(MusicProvider.allCases) { provider in
-                    Text(provider.name).tag(provider)
-                }
-            }
-            Button {
-                pickImportFile()
-            } label: {
-                Label("选择歌单文件导入", systemImage: "square.and.arrow.down")
-            }
-            .disabled(importProgress != nil)
-
             TextEditor(text: $pastedText)
                 .frame(minHeight: 96)
                 .font(Theme.Typography.body)
                 .overlay(alignment: .topLeading) {
                     if pastedText.isEmpty {
-                        Text("粘贴各平台歌单链接，或文本歌单一行一首")
+                        Text("粘贴网易云 / QQ / 酷狗 / 汽水 / 波点歌单链接，或文本歌单一行一首")
                             .font(Theme.Typography.body)
                             .foregroundStyle(.tertiary)
                             .padding(.top, 8)
@@ -163,37 +52,33 @@ struct PlaylistTransferView: View {
                     }
                 }
             Button {
-                Task { await parsePasted() }
+                startPastedImport()
             } label: {
-                Label("一键导入链接或解析歌单", systemImage: "link")
+                Label("一键导入到本地歌单", systemImage: "square.and.arrow.down")
             }
-            .disabled(pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || importProgress != nil)
+            .disabled(pastedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      || importProgress != nil)
 
-            if let pendingImport {
+            Button {
+                pickImportFile()
+            } label: {
+                Label("选择歌单文件导入", systemImage: "doc.badge.plus")
+            }
+            .disabled(importProgress != nil)
+
+            if let importProgress {
                 VStack(alignment: .leading, spacing: Theme.Spacing.small) {
-                    Text("「\(pendingImport.name)」共 \(pendingImport.entries.count) 首，将导入到\(importProvider.name)并新建歌单。")
+                    ProgressView(
+                        value: Double(importProgress.done),
+                        total: Double(max(importProgress.total, 1)))
+                    Text(importProgress.current.isEmpty
+                         ? "正在存入本地歌单…"
+                         : "匹配中 \(min(importProgress.done + 1, importProgress.total))/\(importProgress.total)：\(importProgress.current)")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
-                    if let importProgress {
-                        ProgressView(
-                            value: Double(importProgress.done),
-                            total: Double(max(importProgress.total, 1)))
-                        Text(importProgress.current.isEmpty
-                             ? "正在建歌单…"
-                             : "匹配中 \(importProgress.done + 1)/\(importProgress.total)：\(importProgress.current)")
-                            .font(Theme.Typography.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                        Button("取消导入", role: .destructive) {
-                            importTask?.cancel()
-                        }
-                    } else {
-                        Button {
-                            startImport(pendingImport)
-                        } label: {
-                            Label("开始导入", systemImage: "play.fill")
-                        }
-                        .buttonStyle(.borderedProminent)
+                        .lineLimit(1)
+                    Button("取消导入", role: .destructive) {
+                        importTask?.cancel()
                     }
                 }
             }
@@ -205,35 +90,35 @@ struct PlaylistTransferView: View {
         } header: {
             Text("导入歌单")
         } footer: {
-            Text("逐首在目标平台搜索，歌名与歌手都对得上才加入；对不上的会列出来，不会塞错歌。无需登录。")
+            Text("链接导入整单存入本地歌单；文本 / 文件逐首在全部平台统一搜索，歌名与歌手都对得上才加入，对不上的会列出来，不会塞错歌。无需登录。")
         }
         .settingsGlassRow()
     }
 
-
-    private func parsePasted() async {
+    /// 粘贴内容：是链接就整单导入；不是链接就按文本歌单逐首匹配。
+    /// 链接解析失败（短链无编号、单曲 / 专辑链接、不支持的域名）
+    /// 直接报错，不退回文本导入把链接当歌名。
+    private func startPastedImport() {
         let text = pastedText
-        let providers: [(String, MusicProvider)] = [("163.com", .netease), ("y.qq.com", .qq), ("kugou.com", .kugou), ("qishui", .qishui), ("bodian", .bodian), ("kuwo", .bodian)]
-        if let hit = providers.first(where: { text.contains($0.0) }),
-           let idText = text.split(whereSeparator: { !$0.isNumber }).last(where: { $0.count >= 5 }),
-           let rawID = Int(idText) {
+        if PlaylistLinkParser.containsLink(text) {
             do {
-                var item = ProviderPlaylist(id: rawID, name: "导入的歌单", coverURL: nil, source: ProviderSongSource(rawValue: hit.1.rawValue) ?? .netease)
-                if hit.1 == .kugou { item.kugouGlobalCollectionID = String(rawID) }
-                let summary = try await MusicProviderContext.scope(hit.1) { try PlatformMusicAPI.shared.playlist(item) }
-                let detail = try await MusicProviderContext.scope(hit.1) { try await MusicAPI.playlistDetail(id: hit.1 == .netease ? rawID : summary.id) }
-                pendingImport = TransferPlaylist(detail: detail, provider: hit.1)
-                importError = nil
-                return
+                let link = try PlaylistLinkParser.parse(text)
+                runImport(progress: (0, 1, "正在读取\(link.provider.name)歌单…")) {
+                    try await PlaylistTransferEngine.importLink(link)
+                }
             } catch {
                 importError = error.localizedDescription
-                return
+                importResult = nil
             }
+            return
         }
         do {
-            pendingImport = try TransferPlaylist.parseText(text, fallbackName: "导入的歌单")
-            importError = nil
-        } catch { importError = error.localizedDescription }
+            let transfer = try TransferPlaylist.parseText(text, fallbackName: "导入的歌单")
+            startTextImport(transfer)
+        } catch {
+            importError = error.localizedDescription
+            importResult = nil
+        }
     }
 
     private func pickImportFile() {
@@ -244,34 +129,44 @@ struct PlaylistTransferView: View {
                 do {
                     let data = try Data(contentsOf: url)
                     let fallback = url.deletingPathExtension().lastPathComponent
-                    pendingImport = try TransferPlaylist.parse(data, fallbackName: fallback)
-                    importError = nil
+                    let transfer = try TransferPlaylist.parse(data, fallbackName: fallback)
+                    startTextImport(transfer)
                 } catch {
                     importError = error.localizedDescription
+                    importResult = nil
                 }
             case .failure(let error):
                 importError = error.localizedDescription
+                importResult = nil
             }
         }
     }
 
-    private func startImport(_ transfer: TransferPlaylist) {
+    private func startTextImport(_ transfer: TransferPlaylist) {
+        runImport(progress: (0, transfer.entries.count, "")) {
+            try await PlaylistTransferEngine.importToLocal(transfer) { done, total, current in
+                importProgress = (done, total, current)
+            }
+        }
+    }
+
+    private func runImport(
+        progress: (done: Int, total: Int, current: String),
+        work: @escaping @MainActor () async throws -> TransferImportResult
+    ) {
         importError = nil
         importResult = nil
-        importProgress = (0, transfer.entries.count, "")
-        let provider = importProvider
+        importProgress = progress
         importTask = Task {
             do {
-                let result = try await PlaylistTransferEngine.importPlaylist(
-                    transfer, into: provider
-                ) { done, total, current in
-                    importProgress = (done, total, current)
-                }
+                let result = try await work()
                 importResult = result
-                pendingImport = nil
-                pastedText = ""
+                if result.localPlaylistID != nil {
+                    pastedText = ""
+                    onImported?()
+                }
             } catch is CancellationError {
-                importError = String(localized: "导入已取消。已匹配的歌没有建歌单，可以重新开始。")
+                importError = String(localized: "导入已取消，没有存入本地歌单，可以重新开始。")
             } catch {
                 importError = error.localizedDescription
             }
@@ -284,12 +179,19 @@ struct PlaylistTransferView: View {
 
     private func resultSection(_ result: TransferImportResult) -> some View {
         Section {
-            Label(
-                "已在\(result.provider.name)建好歌单「\(result.playlistName)」：\(result.matched)/\(result.total) 首匹配成功",
-                systemImage: "checkmark.circle.fill")
-                .foregroundStyle(Theme.accentText)
+            if result.localPlaylistID != nil {
+                Label(
+                    "已存入本地歌单「\(result.playlistName)」：\(result.matched)/\(result.total) 首",
+                    systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(Theme.accentText)
+            } else {
+                Label(
+                    "没有匹配到任何歌曲，未建歌单",
+                    systemImage: "exclamationmark.circle.fill")
+                    .foregroundStyle(Theme.destructiveText)
+            }
             if !result.unmatched.isEmpty {
-                Text("没匹配上的 \(result.unmatched.count) 首（目标平台搜不到或歌手对不上）：")
+                Text("没匹配上的 \(result.unmatched.count) 首（各平台都搜不到或歌手对不上）：")
                     .font(Theme.Typography.caption)
                     .foregroundStyle(.secondary)
                 ForEach(Array(result.unmatched.enumerated()), id: \.offset) { _, entry in
@@ -313,11 +215,6 @@ struct PlaylistTransferView: View {
             Text("导入结果")
         }
         .settingsGlassRow()
-    }
-
-    private struct ExportFile: Identifiable {
-        let url: URL
-        var id: String { url.path }
     }
 }
 
