@@ -913,7 +913,14 @@ struct MiniPlayer: View {
 
 private struct AppleControlMetrics {
     let scale: CGFloat
-    init(width: CGFloat) { scale = min(1.15, max(0.95, width / 356)) }
+    // Width sets the natural size; height caps it on short screens
+    // and lets the rhythm breathe a little on tall ones, so the
+    // page adapts instead of stretching one fixed layout.
+    init(width: CGFloat, height: CGFloat) {
+        let widthScale = min(1.15, max(0.90, width / 356))
+        let heightScale = min(1.14, max(0.78, height / 740))
+        scale = min(widthScale, heightScale)
+    }
     var progressHeight: CGFloat { 52 * scale }
     var progressGap: CGFloat { 24 * scale }
     var transportHeight: CGFloat { 82 * scale }
@@ -1134,7 +1141,8 @@ struct PlayerView: View {
                             y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
                 if let song = player.current {
                     page(song, size: geo.size, metrics: AppleControlMetrics(
-                        width: max(0, min(max(0, min(geo.size.width - 48, 960)) - 16, 420))))
+                        width: max(0, min(max(0, min(geo.size.width - 48, 960)) - 16, 420)),
+                        height: geo.size.height))
                 } else {
                     EmptyState(title: "还没播放", icon: "music.note")
                         .foregroundStyle(.white)
@@ -1321,12 +1329,20 @@ struct PlayerView: View {
     }
 
     private func page(_ song: Song, size: CGSize, metrics: AppleControlMetrics) -> some View {
-        let inset: CGFloat = 24
+        let inset = min(24, max(16, size.width * 0.06))
         let width = max(0, min(size.width - inset * 2, 960))
         let controlsWidth = max(0, min(width - 16, 420))
-        let availableHeight = size.height - 34 - 8
+        // Vertical rhythm follows the actual height: compact on
+        // short screens, a little more air on tall ones, and the
+        // utility row never hugs the bottom edge.
+        let topPadding = min(34, max(10, size.height * 0.038))
+        let bottomPadding = min(20, max(8, size.height * 0.02))
+        let titleTop = min(22, max(8, size.height * 0.024))
+        let titleBottom = min(14, max(4, size.height * 0.014))
+        let titleBlockHeight = 56 + titleTop + titleBottom
+        let availableHeight = size.height - topPadding - bottomPadding
         let coverSize = max(0, min(width,
-            availableHeight - metrics.controlsHeight - 56 - 32))
+            availableHeight - metrics.controlsHeight - titleBlockHeight))
         let showsArtwork = panel == .lyrics && !showLyrics
         let showsFullControls = panel == .lyrics
         return ZStack(alignment: .bottom) {
@@ -1367,8 +1383,8 @@ struct PlayerView: View {
                     .frame(width: controlsWidth, alignment: .leading)
                     .frame(minHeight: 56)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 20)
-                    .padding(.bottom, 12)
+                    .padding(.top, titleTop)
+                    .padding(.bottom, titleBottom)
                 Color.clear.frame(height: metrics.controlsHeight)
                     .accessibilityHidden(true)
             }
@@ -1382,6 +1398,7 @@ struct PlayerView: View {
 
             sharedArtwork(song, width: width, controlsWidth: controlsWidth,
                           coverSize: coverSize, availableHeight: availableHeight,
+                          titleBlockHeight: titleBlockHeight,
                           metrics: metrics, expanded: showsArtwork)
 
             // One controls tree for both presentations. Queue and
@@ -1398,8 +1415,8 @@ struct PlayerView: View {
             .accessibilityHidden(showsFullControls && controlsCollapsed)
         }
         .frame(width: width)
-        .padding(.top, 34)
-        .padding(.bottom, 8)
+        .padding(.top, topPadding)
+        .padding(.bottom, bottomPadding)
         // Cap the page at the safe-area size the GeometryReader
         // reported. The backdrop ignores the safe area and
         // expands the surrounding stack to the full screen; without
@@ -1655,10 +1672,13 @@ struct PlayerView: View {
     // the 72pt header frame; page details animate underneath it.
     private func sharedArtwork(_ song: Song, width: CGFloat, controlsWidth: CGFloat,
                                coverSize: CGFloat, availableHeight: CGFloat,
+                               titleBlockHeight: CGFloat,
                                metrics: AppleControlMetrics, expanded: Bool) -> some View {
-        let areaHeight = max(0, availableHeight - metrics.controlsHeight - 56 - 32)
+        let areaHeight = max(0, availableHeight - metrics.controlsHeight - titleBlockHeight)
+        // Extra height goes a little more above the cover than
+        // below it, keeping cover and title grouped on tall screens.
         let largeFrame = CGRect(x: (width - coverSize) / 2,
-                                y: max(0, (areaHeight - coverSize) / 2),
+                                y: max(0, (areaHeight - coverSize) * 0.58),
                                 width: coverSize, height: coverSize)
         let frame = expanded ? largeFrame
             : CGRect(x: (width - controlsWidth) / 2, y: 0, width: 72, height: 72)

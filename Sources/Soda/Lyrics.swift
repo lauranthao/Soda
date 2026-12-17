@@ -649,84 +649,19 @@ struct LyricsView: View {
     }
 }
 
-/// The sung line wipes character by character from a dim floor
-/// (0.28) to full white on the word timings; every other line is
-/// plain text at the same size so wrapping never jumps.
+/// Whole-line lyrics: the active line is full white, the rest
+/// are graded by the row opacity. No per-character wipe.
 private struct LyricMainText: View {
-    @EnvironmentObject var player: Player
     let line: SodaLyricLine
     let isActive: Bool
     let fontSize: CGFloat
 
     private var size: CGFloat { line.isBackground ? fontSize * 0.72 : fontSize }
-    private var wordTimed: Bool { !(line.words?.isEmpty ?? true) }
 
     var body: some View {
-        if isActive, wordTimed, let words = line.words {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0,
-                                    paused: !player.isPlaying)) { _ in
-                wipedText(words: words, at: player.currentLyricTime())
-            }
-        } else {
-            Text(line.text.isEmpty ? "♪" : line.text)
-                .font(.system(size: size, weight: .bold))
-                // A word-timed line rests at the wipe's dim floor
-                // whether or not it is active, so the row does not
-                // jump brighter the moment it activates. The row
-                // opacity grades inactive lines from there.
-                .foregroundStyle(.white.opacity(wordTimed ? 0.28 : 1))
-        }
-    }
-
-    private func wipedText(words: [SodaLyricWord], at time: TimeInterval) -> Text {
-        let alphas = Self.alphas(line: line, words: words, at: time)
-        let characters = Array(line.text)
-        guard alphas.count == characters.count, !characters.isEmpty else {
-            return Text(line.text).font(.system(size: size, weight: .bold))
-        }
-        var result = Text("")
-        for (character, alpha) in zip(characters, alphas) {
-            result = result + Text(String(character))
-                .font(.system(size: size, weight: .bold))
-                .foregroundColor(.white.opacity(alpha))
-        }
-        return result
-    }
-
-    /// One opacity per character: sung characters are bright, the
-    /// current one fades in, unsung stay at the dim floor. A
-    /// word's time is shared by its letters; punctuation and
-    /// spaces light up with the character before them.
-    static func alphas(line: SodaLyricLine, words: [SodaLyricWord],
-                       at time: TimeInterval) -> [Double] {
-        var entries: [(start: TimeInterval, per: TimeInterval)] = []
-        for word in words {
-            let chars = Array(word.text)
-            guard !chars.isEmpty else { continue }
-            let letters = chars.indices.filter { chars[$0].isLetter || chars[$0].isNumber }
-            let slots = letters.isEmpty ? Array(chars.indices) : letters
-            let per = max(word.duration, 0.05) / Double(slots.count)
-            var slotOf: [Int: Int] = [:]
-            for (slot, index) in slots.enumerated() { slotOf[index] = slot }
-            for index in chars.indices {
-                if let slot = slotOf[index] {
-                    entries.append((word.start + per * Double(slot), per))
-                } else if let previous = entries.last {
-                    entries.append(previous)
-                } else {
-                    entries.append((word.start, per))
-                }
-            }
-        }
-        let joined = words.map(\.text).joined()
-        if joined.count != line.text.count {
-            let leading = joined.count - joined.drop(while: \.isWhitespace).count
-            entries = Array(entries.dropFirst(leading).prefix(line.text.count))
-        }
-        return entries.map { entry in
-            let fraction = min(max((time - entry.start) / entry.per, 0), 1)
-            return 0.28 + 0.72 * fraction
-        }
+        Text(line.text.isEmpty ? "♪" : line.text)
+            .font(.system(size: size, weight: .bold))
+            .foregroundStyle(.white)
     }
 }
 
