@@ -1925,7 +1925,7 @@ struct PlayerView: View {
     }
 
     private func scrubber(metrics: AppleControlMetrics) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0,
+        TimelineView(.animation(minimumInterval: nil,
                                 paused: !player.isPlaying || scrubbing != nil)) { _ in
             let total = max(player.duration, 1)
             let interpolated = player.isPlaying
