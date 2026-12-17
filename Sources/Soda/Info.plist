@@ -13,8 +13,6 @@
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key><true/>
 	<key>LSRequiresIPhoneOS</key><true/>
-	<key>NSSupportsLiveActivities</key><true/>
-	<key>NSSupportsLiveActivitiesFrequentUpdates</key><true/>
 	<key>NSAppTransportSecurity</key>
 	<dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 	<key>UIApplicationSceneManifest</key>
