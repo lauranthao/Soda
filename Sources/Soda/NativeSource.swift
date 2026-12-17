@@ -744,11 +744,12 @@ struct NativeSourceProvider {
                    !wantArtist.contains(artists.split(separator: "/").first.map(String.init) ?? "") {
                     continue
                 }
-                let length = Int(number(song["dt"]) ?? number(song["duration"]) ?? 0)
+                let length = Int(min(max(number(song["dt"]) ?? number(song["duration"]) ?? 0, 0), 3_600_000))
                 if durationMS > 0, length > 0, abs(length - durationMS) > 5000 { continue }
                 guard let songID = number(song["id"]) else { continue }
                 let score = durationMS > 0 && length > 0
                     ? abs(length - durationMS) : 999_999
+                guard songID > 0, songID < 9_000_000_000_000_000 else { continue }
                 candidates.append((Int(songID), score))
             }
             guard !candidates.isEmpty else { throw miss("没有找到同一首歌") }
@@ -968,6 +969,7 @@ struct NativeSourceProvider {
             request.setValue(value, forHTTPHeaderField: field)
         }
         let (data, response) = try await URLSession.shared.data(for: request)
+        guard data.count <= 4 * 1024 * 1024 else { throw miss("上游返回数据过大") }
         if !allowErrorStatus,
            let http = response as? HTTPURLResponse,
            !(200...299).contains(http.statusCode) {

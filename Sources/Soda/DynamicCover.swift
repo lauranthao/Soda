@@ -81,6 +81,12 @@ final class DynamicCover {
 
     private static func render(to url: URL, cover: UIImage, width: Int, height: Int) -> Bool {
         guard cover.cgImage != nil else { return false }
+        // A partial file from an earlier interrupted render makes
+        // AVAssetWriter fail and the ready-wait below spin forever.
+        try? FileManager.default.removeItem(at: url)
+        // Draw from a right-sized copy, not the full-resolution
+        // cover, 180 times over.
+        let cover = downscaled(cover, maxSide: CGFloat(max(width, height)))
         let fps = 30, frames = fps * 6
         do {
             let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -105,16 +111,35 @@ final class DynamicCover {
             guard writer.startWriting() else { return false }
             writer.startSession(atSourceTime: .zero)
             for frame in 0..<frames {
-                while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+                // Bounded wait: a failed writer never becomes ready,
+                // and an unbounded spin in the background gets the
+                // app killed mid-song.
+                let deadline = Date().addingTimeInterval(10)
+                while !input.isReadyForMoreMediaData {
+                    if writer.status == .failed || writer.status == .cancelled || Date() > deadline {
+                        writer.cancelWriting()
+                        try? FileManager.default.removeItem(at: url)
+                        return false
+                    }
+                    Thread.sleep(forTimeInterval: 0.002)
+                }
                 let progress = Double(frame) / Double(frames)
                 let eased = 0.5 - 0.5 * cos(progress * 2 * .pi)
-                guard let buffer = pixelBuffer(width: width, height: height, cover: cover,
-                                               scale: CGFloat(1.0 + 0.08 * eased),
-                                               dy: CGFloat(-0.02 * eased) * CGFloat(height)) else {
-                    writer.cancelWriting(); return false
+                let appended: Bool = autoreleasepool {
+                    guard let buffer = pixelBuffer(pool: adaptor.pixelBufferPool,
+                                                   width: width, height: height, cover: cover,
+                                                   scale: CGFloat(1.0 + 0.08 * eased),
+                                                   dy: CGFloat(-0.02 * eased) * CGFloat(height)) else {
+                        return false
+                    }
+                    return adaptor.append(buffer, withPresentationTime:
+                        CMTimeMultiply(CMTime(value: 1, timescale: CMTimeScale(fps)), multiplier: Int32(frame)))
                 }
-                adaptor.append(buffer, withPresentationTime:
-                    CMTimeMultiply(CMTime(value: 1, timescale: CMTimeScale(fps)), multiplier: Int32(frame)))
+                if !appended {
+                    writer.cancelWriting()
+                    try? FileManager.default.removeItem(at: url)
+                    return false
+                }
             }
             input.markAsFinished()
             let semaphore = DispatchSemaphore(value: 0)
@@ -129,9 +154,26 @@ final class DynamicCover {
         }
     }
 
-    private static func pixelBuffer(width: Int, height: Int, cover: UIImage,
+    private static func downscaled(_ image: UIImage, maxSide: CGFloat) -> UIImage {
+        let side = max(image.size.width, image.size.height)
+        guard side > maxSide, side > 0 else { return image }
+        let scale = maxSide / side
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    private static func pixelBuffer(pool: CVPixelBufferPool?, width: Int, height: Int, cover: UIImage,
                                     scale: CGFloat, dy: CGFloat) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
+        if let pool {
+            guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer) == kCVReturnSuccess,
+                  let buffer else { return nil }
+            return fill(buffer, width: width, height: height, cover: cover, scale: scale, dy: dy)
+        }
         let attrs: [String: Any] = [
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
@@ -139,6 +181,11 @@ final class DynamicCover {
         guard CVPixelBufferCreate(kCFAllocatorDefault, width, height,
                                   kCVPixelFormatType_32BGRA, attrs as CFDictionary,
                                   &buffer) == kCVReturnSuccess, let buffer else { return nil }
+        return fill(buffer, width: width, height: height, cover: cover, scale: scale, dy: dy)
+    }
+
+    private static func fill(_ buffer: CVPixelBuffer, width: Int, height: Int, cover: UIImage,
+                             scale: CGFloat, dy: CGFloat) -> CVPixelBuffer? {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let base = CVPixelBufferGetBaseAddress(buffer),

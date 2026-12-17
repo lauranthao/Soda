@@ -53,6 +53,7 @@ final class Player: ObservableObject {
     private var mixTask: Task<Void, Never>?
     private var observer: Any?
     private var endObserver: NSObjectProtocol?
+    private var failObserver: NSObjectProtocol?
     private let resolver = NativeSourceProvider()
     private var artworkCache: [String: MPMediaItemArtwork] = [:]
     private var publishedLyric: String?
@@ -85,6 +86,12 @@ final class Player: ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
         setupRemote()
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.artworkCache.removeAll()
+                CoverCache.shared.clearMemory()
+            }
+        }
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let self, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                   AVAudioSession.InterruptionType(rawValue: type) == .ended else { return }
@@ -148,9 +155,9 @@ final class Player: ObservableObject {
     }
     private func watch(_ item: AVPlayerItem) {
         if let observer { av?.removeTimeObserver(observer) }
-        observer = av?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+        observer = av?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self, weak item] time in
             Task { @MainActor in
-                guard let self, !self.isLoading else { return }
+                guard let self, !self.isLoading, let item, self.av?.currentItem === item else { return }
                 self.position = time.seconds.isFinite ? time.seconds : 0
                 if let d = self.av?.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
                 self.isPlaying = (self.av?.rate ?? 0) > 0
@@ -166,6 +173,16 @@ final class Player: ObservableObject {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             Task { @MainActor in if self?.mixing != true { self?.next(auto: true) } }
+        }
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] note in
+            let reason = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+            Task { @MainActor in
+                guard let self, let item, self.av?.currentItem === item, self.mixing != true else { return }
+                self.isPlaying = false; self.isLoading = false
+                self.error = "播放中断：\(reason ?? "网络或音源异常")"
+                self.updateNowPlaying()
+            }
         }
     }
 
@@ -241,7 +258,12 @@ final class Player: ObservableObject {
                   !url.isFileURL else { return }
             var req = URLRequest(url: url, timeoutInterval: 10)
             req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
-            _ = try? await URLSession.shared.data(for: req)
+            // Stream to disk, never into memory: a server that
+            // ignores Range would otherwise hand back the whole
+            // lossless file as one Data blob mid-song.
+            if let (tmp, _) = try? await URLSession.shared.download(for: req) {
+                try? FileManager.default.removeItem(at: tmp)
+            }
         }
     }
     private func cancelMix() {
@@ -304,6 +326,7 @@ final class Player: ObservableObject {
             info[MPMediaItemPropertyArtwork] = art
         } else if let img = CoverCache.shared.peek(current.cover) {
             let art = Self.makeArtwork(img)
+            if artworkCache.count > 24 { artworkCache.removeAll() }
             artworkCache[current.id] = art
             info[MPMediaItemPropertyArtwork] = art
         }
@@ -316,7 +339,9 @@ final class Player: ObservableObject {
             guard let self, let image = await CoverCache.shared.image(for: song.cover),
                   self.current?.id == song.id else { return }
             var merged = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
-            let art = Self.makeArtwork(image); self.artworkCache[song.id] = art; merged[MPMediaItemPropertyArtwork] = art
+            let art = Self.makeArtwork(image)
+            if self.artworkCache.count > 24 { self.artworkCache.removeAll() }
+            self.artworkCache[song.id] = art; merged[MPMediaItemPropertyArtwork] = art
             if self.dynamicCover, #available(iOS 26.0, *), DynamicCover.isSupported {
                 let safeID = song.id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
                 for (key, value) in DynamicCover.shared.entries(id: String(safeID), cover: image) {
@@ -332,7 +357,7 @@ final class Player: ObservableObject {
         }
     }
     private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
-        let side = min(max(image.size.width, image.size.height), 512)
+        let side = max(min(max(image.size.width, image.size.height), 512), 1)
         let size = CGSize(width: side, height: side)
         let renderer = UIGraphicsImageRenderer(size: size)
         let square = renderer.image { _ in

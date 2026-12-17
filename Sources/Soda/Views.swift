@@ -160,12 +160,34 @@ struct ContentView: View {
 final class CoverCache {
     static let shared = CoverCache()
     private let cache = NSCache<NSString, UIImage>()
+    init() {
+        cache.countLimit = 120
+        cache.totalCostLimit = 48 * 1024 * 1024
+    }
+    func clearMemory() { cache.removeAllObjects() }
+    private func store(_ image: UIImage, for key: NSString) {
+        let cost = Int(image.size.width * image.size.height * 4)
+        cache.setObject(image, forKey: key, cost: max(cost, 1))
+    }
+    private static func downsampled(_ image: UIImage) -> UIImage {
+        let side = max(image.size.width, image.size.height)
+        guard side > 800, side > 0 else { return image }
+        let scale = 800 / side
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
     func peek(_ raw: String?) -> UIImage? {
         guard let url = Self.normalized(raw) else { return nil }
         if let hit = cache.object(forKey: url.absoluteString as NSString) { return hit }
         let disk = Self.diskURL(for: url.absoluteString)
-        if let data = try? Data(contentsOf: disk), let img = UIImage(data: data) {
-            cache.setObject(img, forKey: url.absoluteString as NSString); return img
+        if let data = try? Data(contentsOf: disk), data.count <= 8 * 1024 * 1024,
+           let img = UIImage(data: data) {
+            let small = Self.downsampled(img)
+            store(small, for: url.absoluteString as NSString); return small
         }
         return nil
     }
@@ -174,8 +196,10 @@ final class CoverCache {
         let key = url.absoluteString as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let disk = Self.diskURL(for: key as String)
-        if let data = try? Data(contentsOf: disk), let img = UIImage(data: data) {
-            cache.setObject(img, forKey: key); return img
+        if let data = try? Data(contentsOf: disk), data.count <= 8 * 1024 * 1024,
+           let img = UIImage(data: data) {
+            let small = Self.downsampled(img)
+            store(small, for: key); return small
         }
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
@@ -185,11 +209,13 @@ final class CoverCache {
             else if host.contains("kugou") { req.setValue("https://www.kugou.com/", forHTTPHeaderField: "Referer") }
         }
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              data.count <= 8 * 1024 * 1024,
               (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
               let img = UIImage(data: data) else { return nil }
-        cache.setObject(img, forKey: key)
+        let small = Self.downsampled(img)
+        store(small, for: key)
         try? data.write(to: disk, options: .atomic)
-        return img
+        return small
     }
     static func diskURL(for key: String) -> URL {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -1818,7 +1844,8 @@ struct PlayerView: View {
     }
 
     private func timeText(_ s: Double) -> String {
-        let v = max(Int(s), 0); return String(format: "%d:%02d", v / 60, v % 60)
+        let v = s.isFinite ? max(Int(min(s, 86400)), 0) : 0
+        return String(format: "%d:%02d", v / 60, v % 60)
     }
 }
 

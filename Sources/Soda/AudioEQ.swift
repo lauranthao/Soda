@@ -28,19 +28,23 @@ enum EQPreset: String, CaseIterable, Identifiable {
     }
 }
 
+/// Gains live in fixed storage written by the main thread and read
+/// by the audio render thread: no lock, no allocation, no array
+/// rebuild on the realtime path (a lock or allocation there can
+/// stall or kill playback mid-song).
 final class EQState: @unchecked Sendable {
     static let frequencies: [Double] = [60, 230, 910, 3600, 14000]
-    private let lock = NSLock()
-    private var gains: [Double] = EQPreset.off.gains
+    private let gainsPtr = UnsafeMutablePointer<Double>.allocate(capacity: 5)
     private(set) var version = 0
 
+    init() { gainsPtr.initialize(repeating: 0, count: 5) }
+    deinit { gainsPtr.deinitialize(count: 5); gainsPtr.deallocate() }
+
     func set(_ preset: EQPreset) {
-        lock.lock(); gains = preset.gains; version += 1; lock.unlock()
+        for (i, gain) in preset.gains.enumerated() where i < 5 { gainsPtr[i] = gain }
+        version += 1
     }
-    func snapshot() -> (gains: [Double], version: Int) {
-        lock.lock(); defer { lock.unlock() }
-        return (gains, version)
-    }
+    func gain(_ band: Int) -> Double { (0..<5).contains(band) ? gainsPtr[band] : 0 }
 }
 
 private struct Biquad {
@@ -67,25 +71,27 @@ private struct Biquad {
 }
 
 private final class EQTapContext {
+    static let maxChannels = 8
     let state: EQState
     var sampleRate = 44100.0
-    var isFloat = false
-    var channels: [[Biquad]] = []
+    var isFloat32 = false
+    // Preallocated once: the render callback never grows this.
+    var channels: [[Biquad]] = (0..<EQTapContext.maxChannels).map { _ in
+        EQState.frequencies.map { _ in Biquad() }
+    }
     var appliedVersion = -1
+    var appliedChannels = 0
     init(state: EQState) { self.state = state }
 
     func refreshCoefficients(channelCount: Int) {
-        let snap = state.snapshot()
-        if channels.count != channelCount {
-            channels = (0..<channelCount).map { _ in EQState.frequencies.map { _ in Biquad() } }
-            appliedVersion = -1
-        }
-        guard appliedVersion != snap.version else { return }
-        appliedVersion = snap.version
-        for ch in channels.indices {
+        let count = min(max(channelCount, 0), Self.maxChannels)
+        guard appliedVersion != state.version || appliedChannels != count else { return }
+        appliedVersion = state.version
+        appliedChannels = count
+        for ch in 0..<count {
             for band in channels[ch].indices {
                 channels[ch][band].setPeaking(frequency: EQState.frequencies[band],
-                                               gainDB: snap.gains[band], sampleRate: sampleRate)
+                                               gainDB: state.gain(band), sampleRate: sampleRate)
             }
         }
     }
@@ -110,8 +116,10 @@ enum AudioEQ {
                 let storage = MTAudioProcessingTapGetStorage(tap)
                 let ctx = Unmanaged<EQTapContext>.fromOpaque(storage).takeUnretainedValue()
                 ctx.sampleRate = format.pointee.mSampleRate > 0 ? format.pointee.mSampleRate : 44100
-                ctx.isFloat = (format.pointee.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsFloat)) != 0
+                ctx.isFloat32 = (format.pointee.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsFloat)) != 0
+                    && format.pointee.mBitsPerChannel == 32
                 ctx.appliedVersion = -1
+                ctx.appliedChannels = 0
             },
             unprepare: { _ in },
             process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
@@ -120,18 +128,23 @@ enum AudioEQ {
                 guard status == noErr else { return }
                 let storage = MTAudioProcessingTapGetStorage(tap)
                 let ctx = Unmanaged<EQTapContext>.fromOpaque(storage).takeUnretainedValue()
-                guard ctx.isFloat else { return }
+                guard ctx.isFloat32 else { return }
                 let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
                 let channelCount = buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
                 guard channelCount > 0 else { return }
                 ctx.refreshCoefficients(channelCount: channelCount)
+                let produced = max(Int(numberFramesOut.pointee), 0)
                 var channel = 0
                 for bufferIndex in buffers.indices {
                     let buffer = buffers[bufferIndex]
-                    guard let data = buffer.mData else { channel += Int(buffer.mNumberChannels); continue }
-                    let samples = data.assumingMemoryBound(to: Float.self)
                     let perChannel = Int(buffer.mNumberChannels)
-                    let frames = Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * max(perChannel, 1))
+                    defer { channel += perChannel }
+                    guard perChannel > 0, let data = buffer.mData,
+                          channel + perChannel <= EQTapContext.maxChannels else { continue }
+                    let samples = data.assumingMemoryBound(to: Float.self)
+                    let capacity = Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * perChannel)
+                    let frames = min(capacity, produced > 0 ? produced : capacity)
+                    guard frames > 0 else { continue }
                     for frame in 0..<frames {
                         for offset in 0..<perChannel {
                             let idx = frame * perChannel + offset
@@ -142,7 +155,6 @@ enum AudioEQ {
                             samples[idx] = Float(min(max(value, -1), 1))
                         }
                     }
-                    channel += perChannel
                 }
             })
         var tap: MTAudioProcessingTap?
