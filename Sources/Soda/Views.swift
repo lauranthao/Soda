@@ -1976,7 +1976,7 @@ struct LyricsView: View {
 
 struct SettingsView: View {
     @EnvironmentObject var player: Player
-    @State private var quality: Quality = .hires
+    @State private var quality: Quality = .master
     @State private var message: String?
     @State private var updatingSource = false
     @State private var checkingLines = false

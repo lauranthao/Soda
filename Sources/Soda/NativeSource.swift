@@ -156,7 +156,13 @@ struct NativeSourceProvider {
     ) async throws -> URL {
         switch line {
         case .wy:
-            let lossless = token == "flac" || token == "flac24bit"
+            let lossless = token == "flac" || token == "flac24bit" || token == "master"
+            if token == "master" {
+                return try await hedged(
+                    first: { try await parserResolve(platform: "wy", id: id, level: "jymaster") },
+                    second: { try await parserResolve(platform: "wy", id: id) },
+                    delayMS: 2500)
+            }
             if lossless {
                 return try await hedged(
                     first: { try await parserResolve(platform: "wy", id: id) },
@@ -171,6 +177,12 @@ struct NativeSourceProvider {
             return try await qqResolve(
                 songmid: id, mediaMid: mediaMid, numericID: numericID, token: token)
         case .kg:
+            if token == "master" {
+                return try await hedged(
+                    first: { try await parserResolve(platform: "kg", id: id.uppercased(), level: "jymaster") },
+                    second: { try await parserResolve(platform: "kg", id: id.uppercased()) },
+                    delayMS: 2500)
+            }
             return try await parserResolve(platform: "kg", id: id.uppercased())
         case .kw, .bd:
             // Bodian shares the KuWo catalog and its ids, so both
@@ -306,22 +318,31 @@ struct NativeSourceProvider {
     /// A stream whose size and length imply a preview-grade bitrate
     /// is refused, never passed off as the full song. Both hosts race;
     /// one short retry covers a transient miss on both.
-    private static func parserResolve(platform: String, id: String) async throws -> URL {
+    private static func parserResolve(platform: String, id: String, level: String = "lossless") async throws -> URL {
         let path = platform == "kg" ? "kg_song_kw.php" : "wy_song_kw.php"
         let attempts: [Attempt] = parserHosts.map { host in
             {
                 let url = try makeURL(
                     "https://\(host)/music/\(path)",
-                    [("type", "json"), ("id", id), ("level", "lossless")])
+                    [("type", "json"), ("id", id), ("level", level)])
                 let data = try await fetchJSON(url, timeout: 4)
                 guard number(data["code"]) == 200,
                       let payload = dict(data["data"]),
                       let address = text(payload["url"]),
                       let resolved = httpsURL(address)
                 else { throw miss("解析线路没有给出播放地址") }
-                if let durationMS = parseDurationMS(text(payload["duration"])),
-                   let bytes = parseByteCount(text(payload["size"])),
-                   durationMS > 0 {
+                let durationMS = parseDurationMS(text(payload["duration"]))
+                let bytes = parseByteCount(text(payload["size"]))
+                if level == "jymaster" {
+                    // A master answer is only trusted when it says so
+                    // and its size proves a full high-rate stream:
+                    // some songs answer master with a tiny preview.
+                    let quality = text(payload["quality"]) ?? ""
+                    guard quality.contains("母带"),
+                          let durationMS, let bytes, durationMS > 0,
+                          bytes * 8 / (Double(durationMS) / 1000) >= 400_000
+                    else { throw miss("这首歌没有母带档") }
+                } else if let durationMS, let bytes, durationMS > 0 {
                     let bitrate = bytes * 8 / (Double(durationMS) / 1000)
                     if bitrate < parserMinimumBitrate {
                         throw miss("解析线路只给了试听片段")
@@ -400,7 +421,7 @@ struct NativeSourceProvider {
             switch token {
             case "128k": preferred = "M500"
             case "flac": preferred = "F000"
-            case "flac24bit": preferred = "RS01"
+            case "flac24bit", "master": preferred = "RS01"
             default: preferred = "M800"
             }
             var brs: [String] = []
@@ -566,7 +587,7 @@ struct NativeSourceProvider {
     private static func kuwoResolve(rid: String, token: String) async throws -> URL {
         let level: String
         switch token {
-        case "flac", "flac24bit": level = "lossless"
+        case "flac", "flac24bit", "master": level = "lossless"
         case "128k": level = "standard"
         default: level = "hq"
         }
@@ -659,7 +680,7 @@ struct NativeSourceProvider {
     ) async throws -> URL {
         let ladder: [(String, String)]
         switch token {
-        case "flac", "flac24bit": ladder = [("SQ", "E"), ("HQ", "2"), ("PQ", "2")]
+        case "flac", "flac24bit", "master": ladder = [("SQ", "E"), ("HQ", "2"), ("PQ", "2")]
         case "128k": ladder = [("PQ", "2")]
         default: ladder = [("HQ", "2"), ("PQ", "2")]
         }
@@ -754,10 +775,16 @@ struct NativeSourceProvider {
             }
             guard !candidates.isEmpty else { throw miss("没有找到同一首歌") }
             candidates.sort { $0.score < $1.score }
-            let lossless = token == "flac" || token == "flac24bit"
+            let lossless = token == "flac" || token == "flac24bit" || token == "master"
             let attempts: [Attempt] = candidates.prefix(5).map { candidate in
                 {
                     let id = String(candidate.id)
+                    if token == "master" {
+                        return try await hedged(
+                            first: { try await parserResolve(platform: "wy", id: id, level: "jymaster") },
+                            second: { try await parserResolve(platform: "wy", id: id) },
+                            delayMS: 700)
+                    }
                     if lossless {
                         return try await hedged(
                             first: { try await parserResolve(platform: "wy", id: id) },

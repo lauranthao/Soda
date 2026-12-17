@@ -30,7 +30,7 @@ final class Player: ObservableObject {
         didSet { UserDefaults.standard.set(dynamicCover, forKey: "dynamicCover"); updateNowPlaying() }
     }
     @Published var volume: Float = 0.7 { didSet { av?.volume = volume } }
-    @Published var quality: Quality = Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .hires {
+    @Published var quality: Quality = Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .master {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: "quality") }
     }
     /// Coda-style in-player quality switch: re-resolve the current

@@ -39,10 +39,11 @@ struct Playlist: Identifiable, Codable, Equatable {
 }
 
 enum Quality: String, CaseIterable, Identifiable {
-    case hires = "flac24bit", lossless = "flac", high = "320k", standard = "128k"
+    case master = "master", hires = "flac24bit", lossless = "flac", high = "320k", standard = "128k"
     var id: String { rawValue }
     var name: String {
         switch self {
+        case .master: return "母带"
         case .hires: return "Hi-Res"
         case .lossless: return "无损"
         case .high: return "高音质"
@@ -51,6 +52,7 @@ enum Quality: String, CaseIterable, Identifiable {
     }
     var detail: String {
         switch self {
+        case .master: return "超清母带"
         case .hires: return "FLAC 24bit"
         case .lossless: return "FLAC 无损"
         case .high: return "320k"
