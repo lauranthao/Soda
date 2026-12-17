@@ -1111,6 +1111,7 @@ struct PlayerView: View {
     @State private var controlsGeneration = 0
     @State private var scrubbing: Double?
     @State private var bounceScale: CGFloat = 1
+    @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
     @State private var resolvingArtist = false
     @State private var artistMessage: String?
@@ -1710,6 +1711,11 @@ struct PlayerView: View {
                 CoverImage(cover: song.cover)
                     .id(song.id)
                     .transition(.opacity)
+                    // Dynamic cover on the player page: a slow push
+                    // inside the frame while playing (the same
+                    // motion as the lock-screen loop), still when
+                    // paused, off, or Reduce Motion is on.
+                    .scaleEffect(expanded && player.dynamicCover && !reduceMotion ? breathScale : 1)
             }
         }
         .frame(width: displayed, height: displayed)
@@ -1734,6 +1740,19 @@ struct PlayerView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: song.id)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: player.isPlaying)
         .task(id: expanded && player.isPlaying && !reduceMotion) { await bounce() }
+        .task(id: expanded && player.isPlaying && player.dynamicCover && !reduceMotion) {
+            await breathe()
+        }
+    }
+
+    private func breathe() async {
+        breathScale = 1
+        guard player.isPlaying, player.dynamicCover, !reduceMotion else { return }
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeInOut(duration: 6).repeatForever(autoreverses: true)) {
+            breathScale = 1.08
+        }
     }
 
     private func bounce() async {

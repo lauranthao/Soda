@@ -78,6 +78,25 @@ final class Player: ObservableObject {
     private var failObserver: NSObjectProtocol?
     private let resolver = NativeSourceProvider()
     private var artworkCache: [String: MPMediaItemArtwork] = [:]
+    /// Animated-artwork entries per song, kept so every now-playing
+    /// write carries the dynamic cover synchronously. Writing a
+    /// fresh info dictionary without the animated keys first (then
+    /// merging them back async) makes the system drop the dynamic
+    /// cover and not pick it up again.
+    private var animatedCache: [String: [String: Any]] = [:]
+    private func animatedEntries(for song: Song, cover: UIImage) -> [String: Any] {
+        if let cached = animatedCache[song.id] { return cached }
+        guard dynamicCover, #available(iOS 26.0, *), DynamicCover.isSupported else { return [:] }
+        let safeID = song.id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
+        let entries = DynamicCover.shared.entries(id: String(safeID), cover: cover)
+        if animatedCache.count > 8 { animatedCache.removeAll() }
+        animatedCache[song.id] = entries
+        // Render both loop videos now, in the background, so the
+        // system's video request hits a finished file instead of
+        // waiting on (or timing out) a first-time render.
+        DynamicCover.shared.prepare(id: String(safeID), cover: cover)
+        return entries
+    }
     private var publishedLyric: String?
     private var positionStamp = Date()
     private var lastPositionPublish: Double = -1
@@ -557,6 +576,18 @@ final class Player: ObservableObject {
             artworkCache[current.id] = art
             info[MPMediaItemPropertyArtwork] = art
         }
+        // Dynamic cover rides in this same first write, never
+        // dropped and re-added: cached entries, or built now from
+        // the already-cached cover image.
+        if dynamicCover {
+            if let cached = animatedCache[current.id] {
+                for (key, value) in cached { info[key] = value }
+            } else if let img = CoverCache.shared.peek(current.cover) {
+                for (key, value) in animatedEntries(for: current, cover: img) {
+                    info[key] = value
+                }
+            }
+        }
         MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         syncLiveActivity()
@@ -570,9 +601,8 @@ final class Player: ObservableObject {
             let art = Self.makeArtwork(image)
             if self.artworkCache.count > 24 { self.artworkCache.removeAll() }
             self.artworkCache[song.id] = art; merged[MPMediaItemPropertyArtwork] = art
-            if self.dynamicCover, #available(iOS 26.0, *), DynamicCover.isSupported {
-                let safeID = song.id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
-                for (key, value) in DynamicCover.shared.entries(id: String(safeID), cover: image) {
+            if self.dynamicCover {
+                for (key, value) in self.animatedEntries(for: song, cover: image) {
                     merged[key] = value
                 }
             }

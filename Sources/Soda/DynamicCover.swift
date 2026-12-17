@@ -58,10 +58,22 @@ final class DynamicCover {
         return dir
     }
 
+    /// Render both variants ahead of the system's request so its
+    /// video handler answers with a finished file immediately.
+    func prepare(id: String, cover: UIImage) {
+        for (suffix, w, h) in [("1x1", 720, 720), ("3x4", 720, 960)] {
+            videoURL(artworkID: "\(id)-\(suffix)", cover: cover, width: w, height: h) { _ in }
+        }
+    }
+
     private func videoURL(artworkID: String, cover: UIImage, width: Int, height: Int,
                           completion: @escaping (URL?) -> Void) {
         let url = Self.cacheDir.appendingPathComponent("\(artworkID).mp4")
-        if FileManager.default.fileExists(atPath: url.path) { completion(url); return }
+        // A tiny leftover from an interrupted render would poison
+        // the cache forever: only a plausibly complete file counts.
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
+        if let size, size > 64 * 1024 { completion(url); return }
+        if size != nil { try? FileManager.default.removeItem(at: url) }
         queue.async { [weak self] in
             guard let self else { completion(nil); return }
             self.lock.lock()
