@@ -15,7 +15,7 @@ enum Net {
         config.timeoutIntervalForResource = 10
         config.httpMaximumConnectionsPerHost = 6
         config.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 32 << 20)
-        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: config)
     }()
     static func json(_ url: URL, method: String = "GET", body: Data? = nil,
@@ -24,8 +24,20 @@ enum Net {
         req.httpMethod = method; req.httpBody = body
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        let (data, _) = try await session.data(for: req)
-        guard let obj = try? JSONSerialization.jsonObject(with: data),
+        let (data, response) = try await session.data(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw SodaError.message("请求失败（\(http.statusCode)）")
+        }
+        if let obj = try? JSONSerialization.jsonObject(with: data),
+           let dict = obj as? [String: Any] { return dict }
+        // Some QQ legacy endpoints answer JSONP or prefix while(1);
+        guard var text = String(data: data, encoding: .utf8) else {
+            throw SodaError.message("数据无法识别")
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("while(1);") { text = String(text.dropFirst("while(1);".count)) }
+        guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"),
+              let obj = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)),
               let dict = obj as? [String: Any] else { throw SodaError.message("数据无法识别") }
         return dict
     }
@@ -182,9 +194,21 @@ enum SearchService {
     }
 
     static func qqPage(_ keyword: String, page: Int = 0) async throws -> PlatformPage {
+        // Primary: musicu Lite search (search_type 7). The legacy
+        // search_for_qq_cp endpoint now answers HTTP 500 / empty for
+        // anonymous requests, which silently dropped every QQ song;
+        // Lite answers anonymously on mobile and datacenter networks.
+        if let lite = try? await qqLitePage(keyword, page: page), !lite.songs.isEmpty {
+            return lite
+        }
+        // Fallback: legacy endpoint with the QQMusic client identity.
         let url = Net.url("https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp",
                           [("format", "json"), ("w", keyword), ("n", "\(pageSize)"), ("p", "\(page + 1)"), ("t", "0")])
-        let json = try await Net.json(url, headers: ["Referer": "https://y.qq.com/portal/player.html"], timeout: 5)
+        let json = try await Net.json(url, headers: [
+            "Referer": "https://y.qq.com/portal/player.html",
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 QQMusic/9.0.5",
+            "Cookie": "uin=0; qqmusic_fromtag=66",
+        ], timeout: 5)
         let songNode = Net.dict(Net.dict(json["data"])["song"])
         let list = Net.list(songNode["list"])
         let mapped = list.map { item in
@@ -198,8 +222,55 @@ enum SearchService {
                         mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
                         numericID: Net.str(item["songid"]))
         }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
+        // An empty QQ page on page 0 is a failure, not "no songs":
+        // throwing names QQ in failedPlatforms so it can be retried
+        // instead of silently showing only the other platforms.
+        if mapped.isEmpty && page == 0 { throw SodaError.message("QQ音乐搜索无结果") }
         return PlatformPage(songs: mapped, rawCount: list.count,
                             total: Net.int(songNode["totalnum"]))
+    }
+
+    private static func qqLitePage(_ keyword: String, page: Int) async throws -> PlatformPage {
+        let searchID = String(Int64.random(in: 100_000_000_000_000_000...999_999_999_999_999_999))
+        let payload: [String: Any] = [
+            "comm": ["ct": 11, "cv": "1003006", "v": "1003006", "tmeAppID": "qqmusiclight",
+                     "nettype": "NETWORK_WIFI", "udid": "0", "uid": "0"],
+            "req_0": ["module": "music.search.SearchCgiService",
+                      "method": "DoSearchForQQMusicLite",
+                      "param": ["search_id": searchID, "remoteplace": "search.android.keyboard",
+                                "query": keyword, "search_type": 7,
+                                "num_per_page": pageSize, "page_num": page + 1,
+                                "highlight": 0, "nqc_flag": 0, "page_id": 1, "grp": 1]],
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let json = try await Net.json(URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!,
+                                      method: "POST", body: body,
+                                      headers: ["Content-Type": "application/json",
+                                                "User-Agent": "okhttp/3.14.9",
+                                                "Referer": "https://y.qq.com/",
+                                                "Cookie": "tmeLoginType=-1"],
+                                      timeout: 6)
+        let block = Net.dict(json["req_0"])
+        guard Net.int(json["code"]) == 0, Net.int(block["code"]) == 0 else {
+            throw SodaError.message("QQ音乐搜索失败")
+        }
+        let data = Net.dict(block["data"])
+        let list = Net.list(Net.dict(data["body"])["item_song"])
+        let mapped = list.map { item in
+            let artists = Net.list(item["singer"]).map { Net.str($0["name"]) }.joined(separator: " / ")
+            let album = Net.dict(item["album"])
+            let albumMid = Net.str(album["mid"])
+            let file = Net.dict(item["file"])
+            let name = Net.str(item["name"]).isEmpty ? Net.str(item["title"]) : Net.str(item["name"])
+            return Song(name: name, artist: artists, album: Net.str(album["name"]),
+                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(albumMid).jpg",
+                        durationMS: Net.int(item["interval"]) * 1000, platform: .qq,
+                        handle: Net.str(item["mid"]),
+                        mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
+                        numericID: Net.str(item["id"]))
+        }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
+        return PlatformPage(songs: mapped, rawCount: list.count,
+                            total: Net.int(Net.dict(data["meta"])["sum"]))
     }
 
     static func kugou(_ keyword: String, page: Int = 0) async throws -> [Song] {
