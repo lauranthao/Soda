@@ -148,6 +148,7 @@ struct ContentView: View {
             SettingsView().tabItem { Label("设置", systemImage: "gearshape") }
         }
         .tint(sodaColor)
+        .overlay { CoverFlowOverlay() }
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
