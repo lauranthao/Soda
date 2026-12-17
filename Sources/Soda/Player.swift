@@ -22,6 +22,7 @@ final class Player: ObservableObject {
     }
     private let eqState = EQState()
     @Published var repeatOne = false
+    @Published var volume: Float = 0.7 { didSet { av?.volume = volume } }
     var quality: Quality {
         get { Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .hires }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "quality") }
@@ -59,7 +60,7 @@ final class Player: ObservableObject {
             let item = AVPlayerItem(url: url)
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
             applyEQ(to: item)
-            av?.play(); isPlaying = true; isLoading = false
+            av?.volume = volume; av?.play(); isPlaying = true; isLoading = false
             watch(item)
             updateNowPlaying()
             lyrics = await SearchService.lyrics(for: song)

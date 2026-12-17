@@ -462,31 +462,40 @@ struct PlayerView: View {
     @State private var showQueue = false
     @State private var showComments = false
     @State private var scrubbing: Double?
-    @State private var volume: Double = 0.7
     var body: some View {
-        ZStack {
-            background
-            if let song = player.current {
-                VStack(spacing: 0) {
-                    Capsule().fill(.white.opacity(0.45)).frame(width: 36, height: 5)
-                        .padding(.top, 10).padding(.bottom, 18)
-                        .onTapGesture { dismiss() }
-                    if showLyrics {
-                        LyricsView().frame(maxHeight: .infinity)
-                    } else {
-                        cover(song)
+        GeometryReader { geo in
+            ZStack {
+                background
+                if let song = player.current {
+                    VStack(spacing: 0) {
+                        Capsule().fill(.white.opacity(0.45)).frame(width: 36, height: 5)
+                            .padding(.top, 10)
+                            .onTapGesture { dismiss() }
+                        Spacer(minLength: 12)
+                        if showLyrics {
+                            LyricsView()
+                                .frame(width: geo.size.width - 56,
+                                       height: min(geo.size.width - 56, geo.size.height * 0.42))
+                        } else {
+                            cover(song, side: min(geo.size.width - 56, geo.size.height * 0.42))
+                        }
+                        titleRow(song).padding(.top, 24)
+                        scrubber.padding(.top, 20)
+                        controls.padding(.top, 16)
+                        volumeRow.padding(.top, 20)
+                        bottomRow.padding(.top, 18)
+                        Spacer(minLength: 8)
                     }
-                    titleRow(song).padding(.top, 22)
-                    scrubber.padding(.top, 18)
-                    controls.padding(.top, 14)
-                    volumeRow.padding(.top, 18)
-                    bottomRow.padding(.top, 16).padding(.bottom, 10)
+                    .padding(.horizontal, 28)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .foregroundStyle(.white)
+                } else {
+                    EmptyState(title: "还没播放", icon: "music.note").foregroundStyle(.white)
+                        .frame(width: geo.size.width, height: geo.size.height)
                 }
-                .padding(.horizontal, 28)
-                .foregroundStyle(.white)
-            } else {
-                EmptyState(title: "还没播放", icon: "music.note").foregroundStyle(.white)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
         .sheet(isPresented: $showQueue) { queueSheet }
         .sheet(isPresented: $showComments) {
@@ -494,25 +503,31 @@ struct PlayerView: View {
         }
     }
     @ViewBuilder var background: some View {
-        ZStack {
-            Color.black
-            if player.current?.cover != nil {
-                CoverImage(cover: player.current?.cover)
-                    .blur(radius: 60).opacity(0.75)
-                    .scaleEffect(1.4)
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                if let cover = player.current?.cover {
+                    CoverImage(cover: cover)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .blur(radius: 60).opacity(0.7)
+                }
+                Color.black.opacity(0.3)
             }
-            Color.black.opacity(0.25)
-        }.ignoresSafeArea()
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .ignoresSafeArea()
     }
-    func cover(_ song: Song) -> some View {
+    func cover(_ song: Song, side: CGFloat) -> some View {
         CoverImage(cover: song.cover)
-        .aspectRatio(1, contentMode: .fit)
-        .frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
-        .scaleEffect(player.isPlaying ? 1 : 0.92)
-        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: player.isPlaying)
-        .onTapGesture { withAnimation { showLyrics = true } }
+            .frame(width: side, height: side)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+            .scaleEffect(player.isPlaying ? 1 : 0.92)
+            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: player.isPlaying)
+            .onTapGesture { withAnimation { showLyrics = true } }
     }
     func titleRow(_ song: Song) -> some View {
         HStack(spacing: 12) {
@@ -582,7 +597,9 @@ struct PlayerView: View {
     var volumeRow: some View {
         HStack(spacing: 10) {
             Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.white.opacity(0.6))
-            Slider(value: $volume, in: 0...1).tint(.white.opacity(0.85))
+            Slider(value: Binding(get: { Double(player.volume) },
+                                  set: { player.volume = Float($0) }), in: 0...1)
+                .tint(.white.opacity(0.85))
             Image(systemName: "speaker.wave.3.fill").font(.caption).foregroundStyle(.white.opacity(0.6))
         }
     }
