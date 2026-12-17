@@ -56,7 +56,7 @@ struct DetailHero<Actions: View>: View {
     var body: some View {
         let side = min(UIScreen.main.bounds.width * 0.72, 340)
         VStack(spacing: 0) {
-                CoverImage(cover: cover)
+                CoverImage(cover: cover, large: true)
                     .frame(width: side, height: side).clipped()
                     .clipShape(circular ? SodaAnyShape(Circle())
                                : SodaAnyShape(RoundedRectangle(cornerRadius: 18, style: .continuous)))
@@ -172,9 +172,11 @@ final class CoverCache {
         cache.setObject(image, forKey: key, cost: max(cost, 1))
     }
     private static func downsampled(_ image: UIImage) -> UIImage {
+        // Cap at 1200px: the player cover is ~350pt (1050px on a
+        // 3x screen), so the old 800 cap visibly softened it.
         let side = max(image.size.width, image.size.height)
-        guard side > 800, side > 0 else { return image }
-        let scale = 800 / side
+        guard side > 1200, side > 0 else { return image }
+        let scale = 1200 / side
         let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -182,8 +184,8 @@ final class CoverCache {
             image.draw(in: CGRect(origin: .zero, size: size))
         }
     }
-    func peek(_ raw: String?) -> UIImage? {
-        guard let url = Self.normalized(raw) else { return nil }
+    func peek(_ raw: String?, large: Bool = false) -> UIImage? {
+        guard let url = Self.normalized(raw, large: large) else { return nil }
         if let hit = cache.object(forKey: url.absoluteString as NSString) { return hit }
         let disk = Self.diskURL(for: url.absoluteString)
         if let data = try? Data(contentsOf: disk), data.count <= 8 * 1024 * 1024,
@@ -193,8 +195,32 @@ final class CoverCache {
         }
         return nil
     }
-    func image(for raw: String?) async -> UIImage? {
-        guard let url = Self.normalized(raw) else { return nil }
+    func image(for raw: String?, large: Bool = false) async -> UIImage? {
+        guard let url = Self.normalized(raw, large: large) else { return nil }
+        if let hit = await fetch(url) { return hit }
+        // The HD size rewrite is a guess per CDN; if that size does
+        // not exist the original URL still serves the cover.
+        if let plain = Self.normalized(raw, large: large, upgrade: false), plain != url,
+           let hit = await fetch(plain) { return hit }
+        // Last resort: the pre-HD sizes every CDN is known to serve.
+        if let down = Self.downgraded(url), down != url {
+            return await fetch(down)
+        }
+        return nil
+    }
+    private static func downgraded(_ url: URL) -> URL? {
+        var text = url.absoluteString
+        func swap(_ pattern: String, _ replacement: String) {
+            text = text.replacingOccurrences(of: pattern, with: replacement,
+                                             options: .regularExpression)
+        }
+        swap("param=[0-9]+y[0-9]+", "param=400y400")
+        swap("R[0-9]+x[0-9]+", "R300x300")
+        swap("(stdmusic/)[0-9]+(/)", "${1}300${2}")
+        swap("(albumcover/)[0-9]+(/)", "${1}300${2}")
+        return URL(string: text)
+    }
+    private func fetch(_ url: URL) async -> UIImage? {
         let key = url.absoluteString as NSString
         if let hit = cache.object(forKey: key) { return hit }
         let disk = Self.diskURL(for: key as String)
@@ -227,12 +253,34 @@ final class CoverCache {
         for byte in key.utf8 { hash = hash &* 33 &+ UInt64(byte) }
         return dir.appendingPathComponent("\(hash).img")
     }
-    static func normalized(_ raw: String?) -> URL? {
+    /// Cover URLs arrive small (NetEase was pinned to 400px, QQ
+    /// and Kugou to 300px) while the player/hero artwork renders
+    /// at ~1050px, so every big cover looked blurred. Rewrite to
+    /// the CDN's HD size: list rows 500px, big artwork 1200px
+    /// (QQ tops out at 800px; verified live, 1000px 404s). Old
+    /// stored 300px URLs upgrade here too, and the new URL is a
+    /// new cache key, so no stale blurry file is ever reused.
+    static func normalized(_ raw: String?, large: Bool = false, upgrade: Bool = true) -> URL? {
         guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         if text.hasPrefix("//") { text = "https:" + text }
         if text.hasPrefix("http://") { text = "https://" + text.dropFirst(7) }
-        if text.contains("126.net"), !text.contains("param=") {
-            text += (text.contains("?") ? "&" : "?") + "param=400y400"
+        guard upgrade else { return URL(string: text) }
+        func swap(_ pattern: String, _ replacement: String) {
+            text = text.replacingOccurrences(of: pattern, with: replacement,
+                                             options: .regularExpression)
+        }
+        if text.contains("126.net") {
+            let size = large ? "1200y1200" : "500y500"
+            if text.contains("param=") { swap("param=[0-9]+y[0-9]+", "param=" + size) }
+            else { text += (text.contains("?") ? "&" : "?") + "param=" + size }
+        } else if text.contains("gtimg.cn") {
+            swap("R[0-9]+x[0-9]+", large ? "R800x800" : "R500x500")
+        } else if text.contains("kugou") {
+            let size = large ? "800" : "400"
+            text = text.replacingOccurrences(of: "{size}", with: size)
+            swap("(stdmusic/)[0-9]+(/)", "${1}" + size + "${2}")
+        } else if text.contains("kuwo") {
+            swap("(albumcover/)[0-9]+(/)", "${1}500${2}")
         }
         return URL(string: text)
     }
@@ -240,6 +288,7 @@ final class CoverCache {
 
 struct CoverImage: View {
     let cover: String?
+    var large = false
     @State private var image: UIImage?
     var body: some View {
         Group {
@@ -249,7 +298,7 @@ struct CoverImage: View {
                 ZStack { sodaColor.opacity(0.15); Image(systemName: "music.note").foregroundStyle(sodaColor) }
             }
         }
-        .task(id: cover) { image = await CoverCache.shared.image(for: cover) }
+        .task(id: (cover ?? "") + (large ? "#hd" : "")) { image = await CoverCache.shared.image(for: cover, large: large) }
     }
 }
 
@@ -1708,7 +1757,7 @@ struct PlayerView: View {
                     }
                 }
             if song.cover != nil {
-                CoverImage(cover: song.cover)
+                CoverImage(cover: song.cover, large: true)
                     .id(song.id)
                     .transition(.opacity)
                     // Dynamic cover on the player page: a slow push

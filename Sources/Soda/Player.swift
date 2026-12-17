@@ -248,14 +248,14 @@ final class Player: ObservableObject {
             if islandArtwork?.id == current.id {
                 artwork = islandArtwork?.data
                 tint = islandArtwork?.tint
-            } else if let img = CoverCache.shared.peek(current.cover) {
-                // 200px cover JPEG, the size HAo Music pushes; the
+            } else if let img = CoverCache.shared.peek(current.cover, large: true) ?? CoverCache.shared.peek(current.cover) {
+                // 320px cover JPEG; the
                 // payload rides with every activity update.
-                let target = CGSize(width: 200, height: 200)
+                let target = CGSize(width: 320, height: 320)
                 let resized = UIGraphicsImageRenderer(size: target).image { _ in
                     img.draw(in: CGRect(origin: .zero, size: target))
                 }
-                artwork = resized.jpegData(compressionQuality: 0.7)
+                artwork = resized.jpegData(compressionQuality: 0.85)
                 tint = SodaCoverTint.make(from: img)
                 if let artwork { islandArtwork = (current.id, artwork, tint) }
             }
@@ -570,7 +570,7 @@ final class Player: ObservableObject {
         // the same info write, never dropped then re-added async.
         if let art = artworkCache[current.id] {
             info[MPMediaItemPropertyArtwork] = art
-        } else if let img = CoverCache.shared.peek(current.cover) {
+        } else if let img = CoverCache.shared.peek(current.cover, large: true) ?? CoverCache.shared.peek(current.cover) {
             let art = Self.makeArtwork(img)
             if artworkCache.count > 24 { artworkCache.removeAll() }
             artworkCache[current.id] = art
@@ -582,7 +582,7 @@ final class Player: ObservableObject {
         if dynamicCover {
             if let cached = animatedCache[current.id] {
                 for (key, value) in cached { info[key] = value }
-            } else if let img = CoverCache.shared.peek(current.cover) {
+            } else if let img = CoverCache.shared.peek(current.cover, large: true) ?? CoverCache.shared.peek(current.cover) {
                 for (key, value) in animatedEntries(for: current, cover: img) {
                     info[key] = value
                 }
@@ -595,7 +595,7 @@ final class Player: ObservableObject {
         // playback never waits on artwork.
         let song = current
         Task { @MainActor [weak self] in
-            guard let self, let image = await CoverCache.shared.image(for: song.cover),
+            guard let self, let image = await CoverCache.shared.image(for: song.cover, large: true),
                   self.current?.id == song.id else { return }
             var merged = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
             let art = Self.makeArtwork(image)
@@ -623,7 +623,7 @@ final class Player: ObservableObject {
         }
     }
     private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
-        let side = max(min(max(image.size.width, image.size.height), 512), 1)
+        let side = max(min(max(image.size.width, image.size.height), 1024), 1)
         let size = CGSize(width: side, height: side)
         let renderer = UIGraphicsImageRenderer(size: size)
         let square = renderer.image { _ in

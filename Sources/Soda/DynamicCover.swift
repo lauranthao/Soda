@@ -27,7 +27,7 @@ final class DynamicCover {
             (MPNowPlayingInfoProperty1x1AnimatedArtwork, "1x1", 720, 720),
             (MPNowPlayingInfoProperty3x4AnimatedArtwork, "3x4", 720, 960),
         ] where MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) {
-            let artworkID = "\(id)-\(suffix)"
+            let artworkID = "\(id)-hd-\(suffix)"
             let preview = Self.cropped(cover, aspect: CGFloat(w) / CGFloat(h))
             out[key] = MPMediaItemAnimatedArtwork(
                 artworkID: artworkID,
@@ -62,7 +62,7 @@ final class DynamicCover {
     /// video handler answers with a finished file immediately.
     func prepare(id: String, cover: UIImage) {
         for (suffix, w, h) in [("1x1", 720, 720), ("3x4", 720, 960)] {
-            videoURL(artworkID: "\(id)-\(suffix)", cover: cover, width: w, height: h) { _ in }
+            videoURL(artworkID: "\(id)-hd-\(suffix)", cover: cover, width: w, height: h) { _ in }
         }
     }
 

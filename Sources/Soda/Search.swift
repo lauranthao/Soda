@@ -216,7 +216,7 @@ enum SearchService {
             let albumMid = Net.str(item["albummid"])
             let file = Net.dict(item["file"])
             return Song(name: Net.str(item["songname"]), artist: artists, album: Net.str(item["albumname"]),
-                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(albumMid).jpg",
+                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(albumMid).jpg",
                         durationMS: Net.int(item["interval"]) * 1000, platform: .qq,
                         handle: Net.str(item["songmid"]),
                         mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
@@ -263,7 +263,7 @@ enum SearchService {
             let file = Net.dict(item["file"])
             let name = Net.str(item["name"]).isEmpty ? Net.str(item["title"]) : Net.str(item["name"])
             return Song(name: name, artist: artists, album: Net.str(album["name"]),
-                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(albumMid).jpg",
+                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(albumMid).jpg",
                         durationMS: Net.int(item["interval"]) * 1000, platform: .qq,
                         handle: Net.str(item["mid"]),
                         mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
@@ -284,7 +284,7 @@ enum SearchService {
         let list = Net.list(Net.dict(json["data"])["lists"])
         let mapped = list.map { item in
             var cover = Net.str(item["Image"])
-            cover = cover.replacingOccurrences(of: "{size}", with: "300")
+            cover = cover.replacingOccurrences(of: "{size}", with: "400")
             return Song(name: Net.str(item["SongName"]), artist: Net.str(item["SingerName"]),
                         album: Net.str(item["AlbumName"]), cover: cover.isEmpty ? nil : cover,
                         durationMS: Net.int(item["Duration"]) * 1000, platform: .kugou,
@@ -365,7 +365,7 @@ enum SearchService {
             let file = Net.dict(item["file"])
             return Song(name: Net.str(item["title"]).isEmpty ? Net.str(item["name"]) : Net.str(item["title"]),
                         artist: artists, album: Net.str(album["name"]),
-                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(albumMid).jpg",
+                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(albumMid).jpg",
                         durationMS: Net.int(item["interval"]) * 1000, platform: .qq,
                         handle: Net.str(item["mid"]),
                         mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
