@@ -374,6 +374,20 @@ extension SearchService {
         }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
     }
 
+    /// Resolve a displayed artist name (any platform) to an artist page.
+    /// Exact normalized name wins; otherwise search relevance decides.
+    static func resolveArtist(_ name: String) async -> ArtistHit? {
+        let hits = await searchArtists(name)
+        guard !hits.isEmpty else { return nil }
+        let want = normalize(name)
+        if let exact = hits.first(where: { normalize($0.name) == want }) { return exact }
+        if let partial = hits.first(where: {
+            let n = normalize($0.name)
+            return !n.isEmpty && !want.isEmpty && (n.contains(want) || want.contains(n))
+        }) { return partial }
+        return hits.first
+    }
+
     static func searchAlbums(_ keyword: String) async -> [AlbumHit] {
         let url = Net.url("https://music.163.com/api/cloudsearch/pc",
                           [("s", keyword), ("type", "10"), ("offset", "0"), ("limit", "50")])

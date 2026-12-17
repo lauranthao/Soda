@@ -760,6 +760,9 @@ struct PlayerView: View {
     @State private var showComments = false
     @State private var scrubbing: Double?
     @State private var bounceScale: CGFloat = 1
+    @State private var artistHit: ArtistHit?
+    @State private var resolvingArtist = false
+    @State private var artistMessage: String?
 
     var body: some View {
         GeometryReader { geo in
@@ -798,6 +801,23 @@ struct PlayerView: View {
         .sheet(isPresented: $showComments) {
             if let song = player.current { CommentsView(song: song) }
         }
+        .sheet(item: $artistHit) { artist in
+            NavigationStack {
+                ArtistView(artist: artist)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { artistHit = nil }
+                        }
+                    }
+            }
+            .environmentObject(player)
+            .environmentObject(library)
+            .tint(sodaColor)
+        }
+        .alert("提示", isPresented: Binding(get: { artistMessage != nil },
+                                           set: { if !$0 { artistMessage = nil } })) {
+            Button("好") { artistMessage = nil }
+        } message: { Text(artistMessage ?? "") }
     }
 
     private func background(size: CGSize) -> some View {
@@ -892,15 +912,66 @@ struct PlayerView: View {
         }
     }
 
+    private func artistNames(_ artist: String) -> [String] {
+        var parts = [artist]
+        for separator in [" / ", "/", "、", " & ", " feat. ", " feat ", " ft. ", "，", ","] {
+            parts = parts.flatMap { $0.components(separatedBy: separator) }
+        }
+        var seen = Set<String>()
+        return parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    @ViewBuilder
+    private func artistButton(_ song: Song) -> some View {
+        let names = artistNames(song.artist)
+        let label = HStack(spacing: 5) {
+            Text(song.artist)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+            if resolvingArtist {
+                ProgressView().tint(.white).scaleEffect(0.65)
+            }
+        }
+        Group {
+            if names.count > 1 {
+                Menu {
+                    ForEach(names, id: \.self) { name in
+                        Button(name) { openArtist(name, from: song) }
+                    }
+                } label: { label }
+            } else {
+                Button {
+                    if let name = names.first { openArtist(name, from: song) }
+                } label: { label }
+                .buttonStyle(.plain)
+            }
+        }
+        .disabled(resolvingArtist || song.platform == .local || names.isEmpty)
+        .accessibilityLabel("查看歌手 \(song.artist)")
+        .accessibilityHint("打开歌手页")
+    }
+
+    private func openArtist(_ name: String, from song: Song) {
+        guard !resolvingArtist else { return }
+        resolvingArtist = true
+        Task { @MainActor in
+            let hit = await SearchService.resolveArtist(name)
+            resolvingArtist = false
+            // Song changed while resolving: do not present a stale artist.
+            guard player.current?.artist == song.artist else { return }
+            if let hit { artistHit = hit }
+            else { artistMessage = "没找到歌手「\(name)」" }
+        }
+    }
+
     private func titleRow(_ song: Song) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.name)
                     .font(.title3.weight(.semibold)).tracking(-0.3)
                     .foregroundStyle(.white).lineLimit(1)
-                Text(song.artist)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                artistButton(song)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
