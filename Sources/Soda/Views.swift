@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import AVKit
+import MediaPlayer
 import UniformTypeIdentifiers
 
 let sodaColor = Color(red: 0.04, green: 0.61, blue: 0.78)
@@ -78,7 +80,7 @@ struct MiniPlayerAccessory: ViewModifier {
         if #available(iOS 26.0, *) {
             content.tabViewBottomAccessory {
                 if player.current != nil {
-                    MiniPlayer { showPlayer = true }
+                    InlineAwareMiniPlayer { showPlayer = true }
                 }
             }
         } else {
@@ -89,6 +91,19 @@ struct MiniPlayerAccessory: ViewModifier {
                 }
             }
         }
+    }
+}
+
+@available(iOS 26.0, *)
+private struct InlineAwareMiniPlayer: View {
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @State private var lastKnownInline: Bool?
+    let open: () -> Void
+    var body: some View {
+        MiniPlayer(open: open, inline: placement.map { $0 == .inline } ?? lastKnownInline ?? false)
+            .onChange(of: placement.map { $0 == .inline }, initial: true) { _, isInline in
+                if let isInline { lastKnownInline = isInline }
+            }
     }
 }
 
@@ -416,41 +431,180 @@ struct ImportView: View {
     }
 }
 
+// Mini player and player page follow HAoMusic's Apple-mode layout values:
+// mini 30pt cover / 12pt title / 44pt controls / 2pt progress line;
+// player inset 24, controls width min(available-16, 420), metric scale
+// clamped 0.95...1.15, scrubber 52, transport 82, volume 32, utility 50,
+// gaps 24 / 36 / 4 (all scaled).
+
+private struct MiniControlButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .opacity(configuration.isPressed ? 0.62 : 1.0)
+            .animation(configuration.isPressed
+                ? .spring(response: 0.23, dampingFraction: 0.7)
+                : .spring(response: 0.22, dampingFraction: 0.7),
+                value: configuration.isPressed)
+    }
+}
+
 struct MiniPlayer: View {
     @EnvironmentObject var player: Player
     let open: () -> Void
+    var inline = false
     var body: some View {
         if let song = player.current {
-            HStack(spacing: 10) {
-                CoverView(song: song, size: 40)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(song.name).lineLimit(1).font(.subheadline.weight(.semibold))
-                    Text(player.isLoading ? "加载中…" : song.artist)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            content(song)
+        }
+    }
+    @ViewBuilder private func content(_ song: Song) -> some View {
+        if #available(iOS 26.0, *) {
+            // System accessory owns the glass surface; no own background.
+            bar(song, inline: inline)
+        } else {
+            bar(song, inline: false)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
                 }
-                Spacer(minLength: 8)
-                Button { player.toggle() } label: {
+                .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+                .padding(.horizontal, 12)
+        }
+    }
+    private func bar(_ song: Song, inline: Bool) -> some View {
+        HStack(spacing: 4) {
+            Button(action: open) {
+                HStack(alignment: .top, spacing: 8) {
+                    CoverImage(cover: song.cover)
+                        .frame(width: 30, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.name)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(player.isLoading ? "加载中…" : song.artist)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .contentShape(Rectangle())
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(song.name)，\(song.artist)")
+            .accessibilityHint("打开正在播放")
+            if !inline {
+                Button { player.previous() } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(MiniControlButtonStyle())
+                .accessibilityLabel("上一首")
+            }
+            Button { player.toggle() } label: {
+                Group {
                     if player.isLoading {
-                        ProgressView().frame(width: 30, height: 30)
+                        ProgressView().progressViewStyle(.circular)
+                            .tint(.primary).controlSize(.small)
+                    } else if #available(iOS 17.0, *) {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 16, weight: .semibold))
+                            .contentTransition(.symbolEffect(.replace))
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title3).frame(width: 30, height: 30)
+                            .font(.system(size: 16, weight: .semibold))
                     }
                 }
-                Button { player.next() } label: {
-                    Image(systemName: "forward.fill").font(.body).frame(width: 30, height: 30)
-                }
+                .foregroundStyle(.primary)
+                .background(Circle().fill(Color.primary.opacity(0.08)))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .foregroundStyle(.primary)
-            .buttonStyle(.plain)
-            .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.16), radius: 14, y: 5)
-            .padding(.horizontal, 14)
-            .contentShape(Capsule())
-            .onTapGesture { open() }
+            .buttonStyle(MiniControlButtonStyle())
+            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+            if !inline {
+                Button { player.next() } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(MiniControlButtonStyle())
+                .accessibilityLabel("下一首")
+            }
         }
+        .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .bottom) {
+            GeometryReader { geo in
+                let fraction = player.duration > 0
+                    ? min(max(player.position / player.duration, 0), 1) : 0
+                Rectangle().fill(Color.primary.opacity(0.55))
+                    .frame(width: geo.size.width * fraction, height: 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(height: 2)
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 8).onEnded { value in
+            if value.translation.height < -24 { open() }
+        })
+    }
+}
+
+private struct AppleMetrics {
+    let scale: CGFloat
+    init(width: CGFloat) { scale = min(1.15, max(0.95, width / 356)) }
+    var progressHeight: CGFloat { 52 * scale }
+    var progressGap: CGFloat { 24 * scale }
+    var transportHeight: CGFloat { 82 * scale }
+    var transportGap: CGFloat { 36 * scale }
+    var volumeHeight: CGFloat { 32 * scale }
+    var utilityGap: CGFloat { 4 * scale }
+    var utilityHeight: CGFloat { 50 * scale }
+    var trackHeight: CGFloat { 7 * scale }
+    var controlsHeight: CGFloat {
+        progressHeight + progressGap + transportHeight + transportGap
+            + volumeHeight + utilityGap + utilityHeight
+    }
+}
+
+private struct SystemVolumeSlider: UIViewRepresentable {
+    final class AlignedVolumeView: MPVolumeView {
+        override func volumeSliderRect(forBounds bounds: CGRect) -> CGRect { bounds }
+    }
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = AlignedVolumeView(frame: CGRect(x: 0, y: 0, width: 200, height: 32))
+        view.showsRouteButton = false
+        view.tintColor = .white
+        return view
+    }
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        uiView.tintColor = .white
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MPVolumeView,
+                      context: Context) -> CGSize {
+        CGSize(width: proposal.width ?? 200, height: 32)
+    }
+}
+
+private struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .white
+        picker.activeTintColor = UIColor(sodaColor)
+        return picker
+    }
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.tintColor = .white
+        uiView.activeTintColor = UIColor(sodaColor)
     }
 }
 
@@ -458,39 +612,22 @@ struct PlayerView: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
     @State private var showLyrics = false
     @State private var showQueue = false
     @State private var showComments = false
     @State private var scrubbing: Double?
+    @State private var bounceScale: CGFloat = 1
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                background
+                background(size: geo.size)
                 if let song = player.current {
-                    VStack(spacing: 0) {
-                        Capsule().fill(.white.opacity(0.45)).frame(width: 36, height: 5)
-                            .padding(.top, 10)
-                            .onTapGesture { dismiss() }
-                        Spacer(minLength: 12)
-                        if showLyrics {
-                            LyricsView()
-                                .frame(width: geo.size.width - 56,
-                                       height: min(geo.size.width - 56, geo.size.height * 0.42))
-                        } else {
-                            cover(song, side: min(geo.size.width - 56, geo.size.height * 0.42))
-                        }
-                        titleRow(song).padding(.top, 24)
-                        scrubber.padding(.top, 20)
-                        controls.padding(.top, 16)
-                        volumeRow.padding(.top, 20)
-                        bottomRow.padding(.top, 18)
-                        Spacer(minLength: 8)
-                    }
-                    .padding(.horizontal, 28)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .foregroundStyle(.white)
+                    page(song, size: geo.size)
                 } else {
-                    EmptyState(title: "还没播放", icon: "music.note").foregroundStyle(.white)
+                    EmptyState(title: "还没播放", icon: "music.note")
+                        .foregroundStyle(.white)
                         .frame(width: geo.size.width, height: geo.size.height)
                 }
             }
@@ -502,147 +639,364 @@ struct PlayerView: View {
             if let song = player.current { CommentsView(song: song) }
         }
     }
-    @ViewBuilder var background: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.black
-                if let cover = player.current?.cover {
-                    CoverImage(cover: cover)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                        .blur(radius: 60).opacity(0.7)
-                }
-                Color.black.opacity(0.3)
+
+    private func background(size: CGSize) -> some View {
+        ZStack {
+            Color.black
+            if let cover = player.current?.cover {
+                CoverImage(cover: cover)
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .blur(radius: 60).opacity(0.7)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipped()
+            Color.black.opacity(0.3)
         }
+        .frame(width: size.width, height: size.height)
+        .clipped()
         .ignoresSafeArea()
     }
-    func cover(_ song: Song, side: CGFloat) -> some View {
-        CoverImage(cover: song.cover)
-            .frame(width: side, height: side)
-            .clipped()
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
-            .scaleEffect(player.isPlaying ? 1 : 0.92)
-            .animation(.spring(response: 0.45, dampingFraction: 0.85), value: player.isPlaying)
-            .onTapGesture { withAnimation { showLyrics = true } }
+
+    private func page(_ song: Song, size: CGSize) -> some View {
+        let inset: CGFloat = 24
+        let width = max(0, min(size.width - inset * 2, 960))
+        let controlsWidth = max(0, min(width - 16, 420))
+        let metrics = AppleMetrics(width: controlsWidth)
+        let coverSize = max(0, min(width,
+            size.height - 34 - 8 - metrics.controlsHeight - 56 - 32))
+        return VStack(spacing: 0) {
+            if showLyrics {
+                HStack(spacing: 12) {
+                    artwork(song, side: 72, expanded: false)
+                    titleRow(song).frame(maxWidth: .infinity)
+                }
+                .frame(width: controlsWidth)
+                .frame(minHeight: 72)
+                LyricsView()
+                    .frame(width: controlsWidth)
+                    .frame(maxHeight: .infinity)
+            } else {
+                artwork(song, side: coverSize, expanded: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                titleRow(song)
+                    .frame(width: controlsWidth, alignment: .leading)
+                    .frame(minHeight: 56)
+                    .padding(.top, 20).padding(.bottom, 12)
+            }
+            controls(width: controlsWidth, metrics: metrics)
+        }
+        .frame(width: width)
+        .padding(.top, 34).padding(.bottom, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(.white)
+        .gesture(DragGesture(minimumDistance: 24).onEnded { value in
+            if value.translation.height > 90 { dismiss() }
+        })
     }
-    func titleRow(_ song: Song) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(song.name).font(.title3.bold()).lineLimit(1)
-                Text(song.artist).font(.title3).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+
+    private func artwork(_ song: Song, side: CGFloat, expanded: Bool) -> some View {
+        let displayed = expanded && !player.isPlaying ? side * 0.74 : side
+        return CoverImage(cover: song.cover)
+            .frame(width: displayed, height: displayed)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+            .shadow(color: .black.opacity(expanded ? (player.isPlaying ? 0.34 : 0.18) : 0),
+                    radius: expanded ? (player.isPlaying ? 26 : 14) : 0,
+                    y: expanded ? (player.isPlaying ? 15 : 8) : 0)
+            .scaleEffect(expanded ? bounceScale : 1)
+            .frame(width: side, height: side)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onTapGesture {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                    showLyrics.toggle()
+                }
             }
-            Spacer()
-            Button { library.toggleLike(song) } label: {
-                Image(systemName: library.isLiked(song) ? "star.fill" : "star")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.18), in: Circle())
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.48), value: player.isPlaying)
+            .task(id: expanded && player.isPlaying && !reduceMotion) { await bounce() }
+            .accessibilityLabel(expanded ? "显示歌词" : "显示大封面")
+    }
+
+    private func bounce() async {
+        bounceScale = 1
+        guard player.isPlaying, !reduceMotion else { return }
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeOut(duration: 0.17)) { bounceScale = 1.055 }
+        do { try await Task.sleep(for: .milliseconds(170)) } catch { return }
+        guard !Task.isCancelled else { return }
+        if #available(iOS 17, *) {
+            withAnimation(.spring(duration: 0.42, bounce: 0.24)) { bounceScale = 1 }
+        } else {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.76)) { bounceScale = 1 }
+        }
+    }
+
+    private func titleRow(_ song: Song) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.name)
+                    .font(.title3.weight(.semibold)).tracking(-0.3)
+                    .foregroundStyle(.white).lineLimit(1)
+                Text(song.artist)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.6)).lineLimit(1)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
-                Button { library.toggleLike(song) } label: { Label("我喜欢", systemImage: "heart") }
                 ForEach(library.playlists) { playlist in
                     Button { library.addToPlaylist(playlist.id, song: song) } label: {
                         Label("加入「\(playlist.name)」", systemImage: "plus")
                     }
                 }
+                if library.playlists.isEmpty {
+                    Text("还没有歌单")
+                }
+            } label: {
+                Image(systemName: "text.badge.plus")
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("添加到歌单")
+            Button { library.toggleLike(song) } label: {
+                Image(systemName: library.isLiked(song) ? "star.fill" : "star")
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("我喜欢")
+            Menu {
+                Button { library.toggleLike(song) } label: {
+                    Label(library.isLiked(song) ? "取消喜欢" : "我喜欢", systemImage: "heart")
+                }
+                Menu {
+                    ForEach(EQPreset.allCases) { preset in
+                        Button { player.eqPreset = preset } label: {
+                            if player.eqPreset == preset {
+                                Label(preset.name, systemImage: "checkmark")
+                            } else { Text(preset.name) }
+                        }
+                    }
+                } label: { Label("音效", systemImage: "slider.horizontal.3") }
+                Button { showComments = true } label: {
+                    Label("歌曲评论", systemImage: "text.bubble")
+                }
+                if song.localFile == nil {
+                    Button {
+                        Task {
+                            if let saved = try? await player.download(song) {
+                                library.addDownload(saved)
+                            }
+                        }
+                    } label: { Label("下载", systemImage: "arrow.down.circle") }
+                }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.18), in: Circle())
+                    .font(.system(size: 20, weight: .medium))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
+            .accessibilityLabel("更多")
         }
     }
-    var scrubber: some View {
-        VStack(spacing: 6) {
+
+    private func controls(width: CGFloat, metrics: AppleMetrics) -> some View {
+        VStack(spacing: 0) {
+            scrubber(metrics: metrics)
+            Color.clear.frame(height: metrics.progressGap)
+            transport(width: width, height: metrics.transportHeight)
+            Color.clear.frame(height: metrics.transportGap)
+            volumeRow.frame(height: metrics.volumeHeight)
+            Color.clear.frame(height: metrics.utilityGap)
+            utilityBar.frame(height: metrics.utilityHeight)
+        }
+        .frame(width: width)
+    }
+
+    private func scrubber(metrics: AppleMetrics) -> some View {
+        let total = max(player.duration, 1)
+        let value = scrubbing ?? player.position
+        let fraction = min(max(value / total, 0), 1)
+        return VStack(spacing: 5) {
             GeometryReader { geo in
-                let total = max(player.duration, 1)
-                let value = scrubbing ?? player.position
-                let ratio = min(max(value / total, 0), 1)
                 ZStack(alignment: .leading) {
-                    Capsule().fill(.white.opacity(0.28)).frame(height: 5)
-                    Capsule().fill(.white.opacity(0.85)).frame(width: geo.size.width * ratio, height: 5)
+                    Capsule().fill(.white.opacity(0.25))
+                        .frame(width: geo.size.width, height: metrics.trackHeight)
+                    Capsule().fill(LinearGradient(
+                        colors: [.white, .white.opacity(0.82)],
+                        startPoint: .leading, endPoint: .trailing))
+                        .frame(width: geo.size.width * fraction, height: metrics.trackHeight)
+                        .opacity(fraction > 0 ? 1 : 0)
+                    Circle().fill(.white)
+                        .frame(width: 13, height: 13)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+                        .offset(x: geo.size.width * fraction - 6.5)
+                        .opacity(scrubbing != nil ? 1 : 0)
                 }
-                .frame(maxHeight: .infinity)
+                .frame(width: geo.size.width, height: geo.size.height)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { g in scrubbing = min(max(g.location.x / geo.size.width, 0), 1) * total }
-                    .onEnded { _ in if let v = scrubbing { player.seek(v); scrubbing = nil } })
-            }.frame(height: 22)
+                    .onChanged { g in
+                        scrubbing = min(max(g.location.x / max(geo.size.width, 1), 0), 1) * total
+                    }
+                    .onEnded { _ in
+                        if let v = scrubbing { player.seek(v); scrubbing = nil }
+                    })
+            }
+            .frame(height: 24)
             HStack {
-                Text(timeText(scrubbing ?? player.position))
+                Text(timeText(value))
                 Spacer()
-                Text("-" + timeText(max(player.duration - (scrubbing ?? player.position), 0)))
-            }.font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.6))
+                qualityBadge
+                Spacer()
+                Text("−" + timeText(max(player.duration - value, 0)))
+            }
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.55))
         }
+        .frame(height: metrics.progressHeight)
     }
-    var controls: some View {
-        HStack {
-            Button { player.previous() } label: {
-                Image(systemName: "backward.fill").font(.system(size: 34))
-            }.frame(maxWidth: .infinity)
+
+    private var qualityBadge: some View {
+        Label(player.quality.name, systemImage: "waveform")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .background(.black.opacity(0.35),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+    }
+
+    private func transport(width: CGFloat, height: CGFloat) -> some View {
+        let glyphScale = min(1, width / 280)
+        let slot = width / 5
+        return HStack(spacing: 0) {
+            transportButton(icon: "shuffle", label: "随机播放",
+                            size: 17 * glyphScale, width: slot, height: height,
+                            active: player.shuffle) { player.shuffle.toggle() }
+            transportButton(icon: "backward.fill", label: "上一首",
+                            size: 28 * glyphScale, width: slot, height: height) {
+                player.previous()
+            }
             Button { player.toggle() } label: {
-                if player.isLoading { ProgressView().tint(.white).scaleEffect(1.6) }
-                else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 52)) }
-            }.frame(maxWidth: .infinity)
-            Button { player.next() } label: {
-                Image(systemName: "forward.fill").font(.system(size: 34))
-            }.frame(maxWidth: .infinity)
-        }
-    }
-    var volumeRow: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.white.opacity(0.6))
-            Slider(value: Binding(get: { Double(player.volume) },
-                                  set: { player.volume = Float($0) }), in: 0...1)
-                .tint(.white.opacity(0.85))
-            Image(systemName: "speaker.wave.3.fill").font(.caption).foregroundStyle(.white.opacity(0.6))
-        }
-    }
-    var bottomRow: some View {
-        HStack {
-            Button { withAnimation { showLyrics.toggle() } } label: {
-                Image(systemName: "quote.bubble")
-                    .foregroundStyle(showLyrics ? .white : .white.opacity(0.65))
-                    .padding(8).background(showLyrics ? .white.opacity(0.22) : .clear, in: Circle())
-            }.frame(maxWidth: .infinity)
-            Button { player.shuffle.toggle() } label: {
-                Image(systemName: "shuffle")
-                    .foregroundStyle(player.shuffle ? .white : .white.opacity(0.65))
-                    .padding(8).background(player.shuffle ? .white.opacity(0.22) : .clear, in: Circle())
-            }.frame(maxWidth: .infinity)
-            Button { player.repeatOne.toggle() } label: {
-                Image(systemName: "repeat.1")
-                    .foregroundStyle(player.repeatOne ? .white : .white.opacity(0.65))
-                    .padding(8).background(player.repeatOne ? .white.opacity(0.22) : .clear, in: Circle())
-            }.frame(maxWidth: .infinity)
-            Menu {
-                ForEach(EQPreset.allCases) { preset in
-                    Button { player.eqPreset = preset } label: {
-                        if player.eqPreset == preset {
-                            Label(preset.name, systemImage: "checkmark")
-                        } else { Text(preset.name) }
+                Group {
+                    if player.isLoading {
+                        ProgressView().tint(.white).scaleEffect(1.4)
+                    } else if #available(iOS 17.0, *) {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 40 * glyphScale, weight: .semibold))
+                            .contentTransition(.symbolEffect(.replace))
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 40 * glyphScale, weight: .semibold))
                     }
                 }
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .foregroundStyle(player.eqPreset == .off ? .white.opacity(0.65) : .white)
-                    .padding(8)
-                    .background(player.eqPreset == .off ? .clear : .white.opacity(0.22), in: Circle())
-            }.frame(maxWidth: .infinity)
-            Button { showComments = true } label: {
-                Image(systemName: "text.bubble").foregroundStyle(.white.opacity(0.65)).padding(8)
-            }.frame(maxWidth: .infinity)
-            Button { showQueue = true } label: {
-                Image(systemName: "list.bullet").foregroundStyle(.white.opacity(0.65)).padding(8)
-            }.frame(maxWidth: .infinity)
-        }.font(.title3)
+                .frame(width: slot, height: height).contentShape(Rectangle())
+                .foregroundStyle(.white)
+            }
+            .buttonStyle(TransportButtonStyle(diameter: min(slot, height, 40 * glyphScale + 16)))
+            .accessibilityLabel(player.isLoading ? "正在加载" : (player.isPlaying ? "暂停" : "播放"))
+            transportButton(icon: "forward.fill", label: "下一首",
+                            size: 28 * glyphScale, width: slot, height: height) {
+                player.next()
+            }
+            transportButton(icon: player.repeatOne ? "repeat.1" : "repeat",
+                            label: "循环模式", size: 17 * glyphScale,
+                            width: slot, height: height,
+                            active: player.repeatOne) { player.repeatOne.toggle() }
+        }
     }
-    var queueSheet: some View {
+
+    private func transportButton(icon: String, label: String, size: CGFloat,
+                                 width: CGFloat, height: CGFloat,
+                                 active: Bool = false,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: width, height: height)
+                .background {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(active ? AnyShapeStyle(LinearGradient(
+                            colors: [.white.opacity(0.16), .white.opacity(0.07)],
+                            startPoint: .top, endPoint: .bottom))
+                            : AnyShapeStyle(Color.clear))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(active ? AnyShapeStyle(.white.opacity(0.18))
+                                                 : AnyShapeStyle(Color.clear), lineWidth: 0.5))
+                        .frame(width: min(width, size + 16), height: min(height, size + 12))
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(TransportButtonStyle(diameter: min(width, height, size + 16)))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: active)
+        .accessibilityLabel(label)
+        .accessibilityValue(active ? "已开启" : "")
+    }
+
+    private var volumeRow: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 13)).accessibilityHidden(true)
+            SystemVolumeSlider()
+                .frame(maxWidth: .infinity).frame(height: 32)
+                .layoutPriority(1)
+                .accessibilityLabel("音量")
+        }
+        .foregroundStyle(.white.opacity(0.6))
+    }
+
+    private var utilityBar: some View {
+        HStack(spacing: 0) {
+            RoutePicker().frame(width: 44, height: 44)
+                .accessibilityLabel("隔空播放")
+            Spacer(minLength: 12)
+            HStack(spacing: 8) {
+                utilityButton("歌曲评论", icon: "text.bubble", selected: showComments) {
+                    showComments = true
+                }
+                utilityButton("待播清单", icon: "list.bullet", selected: showQueue) {
+                    showQueue = true
+                }
+                utilityButton("歌词", icon: "quote.bubble", selected: showLyrics) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        showLyrics.toggle()
+                    }
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private func utilityButton(_ label: String, icon: String, selected: Bool,
+                               action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(selected ? .white : .white.opacity(0.6))
+                .frame(width: 44, height: 44)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(LinearGradient(
+                                colors: [.white.opacity(0.16), .white.opacity(0.07)],
+                                startPoint: .top, endPoint: .bottom))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                            .padding(4)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: selected)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private var queueSheet: some View {
         NavigationStack {
             List(player.queue) { song in
                 HStack {
@@ -656,8 +1010,27 @@ struct PlayerView: View {
             }.listStyle(.plain).navigationTitle("接下来播放")
         }.presentationDetents([.medium, .large])
     }
-    func timeText(_ s: Double) -> String {
+
+    private func timeText(_ s: Double) -> String {
         let v = max(Int(s), 0); return String(format: "%d:%02d", v / 60, v % 60)
+    }
+}
+
+private struct TransportButtonStyle: ButtonStyle {
+    var diameter: CGFloat = 44
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
+            .background {
+                Circle()
+                    .fill(Color.white.opacity(configuration.isPressed ? 0.1 : 0))
+                    .frame(width: diameter, height: diameter)
+                    .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+            }
+            .animation(reduceMotion ? nil
+                : .easeOut(duration: configuration.isPressed ? 0.1 : 0.24),
+                value: configuration.isPressed)
     }
 }
 
