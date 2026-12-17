@@ -2170,41 +2170,229 @@ struct CommentsView: View {
 
 struct ReportView: View {
     @EnvironmentObject var library: Library
+    @EnvironmentObject var player: Player
+
+    private var maxArtistCount: Int { library.topArtists.first?.1 ?? 1 }
+    private var maxSongCount: Int { library.topSongs.first?.count ?? 1 }
+    private var distinctSongs: Int { library.stats.count }
+    private var distinctArtists: Int { Set(library.stats.map { $0.song.artist }).count }
+    private var topCover: String? { library.topSongs.first?.song.cover }
+    private var todayText: String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEEE"; return f.string(from: Date())
+    }
+
     var body: some View {
-        List {
-            Section("概览") {
-                HStack { Text("今日播放"); Spacer(); Text("\(library.todayCount) 首").foregroundStyle(.secondary) }
-                HStack { Text("累计播放"); Spacer(); Text("\(library.totalPlays) 首").foregroundStyle(.secondary) }
-                HStack { Text("我喜欢"); Spacer(); Text("\(library.liked.count) 首").foregroundStyle(.secondary) }
-                HStack { Text("已下载 / 本地"); Spacer(); Text("\(library.downloads.count) 首").foregroundStyle(.secondary) }
-                HStack { Text("我的歌单"); Spacer(); Text("\(library.playlists.count) 个").foregroundStyle(.secondary) }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                PageTitleHeader(title: "听歌报告")
+                heroCard
+                statGrid
+                if !library.topArtists.isEmpty { artistsSection }
+                if !library.topSongs.isEmpty { songsSection }
+                if library.totalPlays == 0 { emptyCard }
+                Text("数据只保存在这台手机上")
+                    .font(.caption).foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 4)
             }
-            if !library.topArtists.isEmpty {
-                Section("最常听歌手") {
-                    ForEach(Array(library.topArtists.enumerated()), id: \.offset) { _, item in
-                        HStack { Text(item.0); Spacer(); Text("\(item.1) 次").foregroundStyle(.secondary) }
-                    }
-                }
-            }
-            if !library.topSongs.isEmpty {
-                Section("最常听歌曲") {
-                    ForEach(library.topSongs, id: \.song.id) { stat in
-                        HStack(spacing: 12) {
-                            CoverView(song: stat.song, size: 40)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(stat.song.name).lineLimit(1)
-                                Text(stat.song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer()
-                            Text("\(stat.count) 次").foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-            if library.totalPlays == 0 {
-                Section { Text("播几首歌，这里就会有你的听歌报告。").foregroundStyle(.secondary) }
-            }
+            .padding(.horizontal, SodaLayout.inset)
+            .padding(.top, 8)
+            .padding(.bottom, 110)
         }
         .navigationTitle("听歌报告")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // Hero: blurred top cover under accent gradient, big total.
+    private var heroCard: some View {
+        ZStack(alignment: .bottomLeading) {
+            CoverImage(cover: topCover)
+                .frame(height: 210).clipped()
+                .blur(radius: 36).saturation(1.4)
+                .overlay(sodaGradient.opacity(0.72))
+                .overlay(LinearGradient(colors: [.black.opacity(0.05), .black.opacity(0.45)],
+                                        startPoint: .top, endPoint: .bottom))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chart.bar.fill").font(.caption.weight(.bold))
+                    Text(todayText).font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(.white.opacity(0.85))
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(library.totalPlays)")
+                        .font(.system(size: 64, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                    Text("首累计播放").font(.headline)
+                }
+                .foregroundStyle(.white)
+                Text(library.totalPlays == 0
+                     ? "播几首歌，这里就会有你的听歌报告"
+                     : "听过 \(distinctSongs) 首歌 · \(distinctArtists) 位歌手 · 今日 \(library.todayCount) 首")
+                    .font(.subheadline).foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(2)
+            }
+            .padding(20)
+        }
+        .frame(height: 210)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+        .shadow(color: sodaColor.opacity(0.35), radius: 22, y: 10)
+    }
+
+    private var statGrid: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                            GridItem(.flexible(), spacing: 12)], spacing: 12) {
+            statCard(icon: "play.circle.fill", color: sodaColor,
+                     value: library.todayCount, unit: "首", label: "今日播放")
+            statCard(icon: "heart.fill", color: .pink,
+                     value: library.liked.count, unit: "首", label: "我喜欢的音乐")
+            statCard(icon: "arrow.down.circle.fill", color: .blue,
+                     value: library.downloads.count, unit: "首", label: "已下载 / 本地")
+            statCard(icon: "music.note.list", color: .orange,
+                     value: library.playlists.count, unit: "个", label: "我的歌单")
+        }
+    }
+
+    private func statCard(icon: String, color: Color, value: Int, unit: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: icon)
+                .font(.title3.weight(.semibold)).foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .background(color, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .shadow(color: color.opacity(0.35), radius: 8, y: 4)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("\(value)").font(.title.bold()).monospacedDigit()
+                Text(unit).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            Text(label).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color.primary.opacity(0.045),
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+    }
+
+    private var artistsSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SodaSectionHeader(title: "最常听歌手", subtitle: "按播放次数")
+            VStack(spacing: 18) {
+                ForEach(Array(library.topArtists.enumerated()), id: \.offset) { index, item in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            rankBadge(index)
+                            Text(item.0).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
+                            Spacer()
+                            Text("\(item.1) 次").font(.footnote.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.primary.opacity(0.07))
+                                Capsule().fill(sodaGradient)
+                                    .frame(width: max(10, geo.size.width * CGFloat(item.1) / CGFloat(max(maxArtistCount, 1))))
+                            }
+                        }
+                        .frame(height: 8)
+                        .padding(.leading, 40)
+                    }
+                }
+            }
+            .padding(18)
+            .background(Color.primary.opacity(0.045),
+                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        }
+    }
+
+    private var songsSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SodaSectionHeader(title: "最常听歌曲", subtitle: "点一首直接播放")
+            VStack(spacing: 0) {
+                ForEach(Array(library.topSongs.enumerated()), id: \.element.song.id) { index, stat in
+                    Button {
+                        player.play(stat.song, in: library.topSongs.map { $0.song })
+                    } label: {
+                        HStack(spacing: 12) {
+                            rankBadge(index)
+                            CoverView(song: stat.song, size: SodaLayout.trackArtwork)
+                                .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(stat.song.name).font(.body.weight(.semibold)).tracking(-0.2)
+                                    .foregroundStyle(player.current?.id == stat.song.id ? sodaColor : .primary)
+                                    .lineLimit(1)
+                                Text(stat.song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                GeometryReader { geo in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Color.primary.opacity(0.07))
+                                        Capsule().fill(sodaGradient)
+                                            .frame(width: max(8, geo.size.width * CGFloat(stat.count) / CGFloat(max(maxSongCount, 1))))
+                                    }
+                                }
+                                .frame(height: 5)
+                            }
+                            Spacer(minLength: 4)
+                            VStack(alignment: .trailing, spacing: 3) {
+                                if player.current?.id == stat.song.id {
+                                    Image(systemName: "waveform")
+                                        .font(.caption.weight(.bold)).foregroundStyle(sodaColor)
+                                }
+                                Text("\(stat.count) 次")
+                                    .font(.footnote.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if index < library.topSongs.count - 1 {
+                        Divider().padding(.leading, 92)
+                    }
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(Color.primary.opacity(0.045),
+                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        }
+    }
+
+    private func rankBadge(_ index: Int) -> some View {
+        Text("\(index + 1)")
+            .font(.footnote.weight(.bold).monospacedDigit())
+            .foregroundStyle(index < 3 ? .white : .secondary)
+            .frame(width: 28, height: 28)
+            .background {
+                if index == 0 { Circle().fill(Color.orange) }
+                else if index == 1 { Circle().fill(Color.gray) }
+                else if index == 2 { Circle().fill(Color.brown) }
+                else { Circle().fill(Color.primary.opacity(0.07)) }
+            }
+    }
+
+    private var emptyCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "music.note")
+                .font(.title.weight(.semibold)).foregroundStyle(.white)
+                .frame(width: 64, height: 64)
+                .background(sodaGradient, in: Circle())
+                .shadow(color: sodaColor.opacity(0.35), radius: 14, y: 6)
+            Text("还没有听歌记录").font(.headline)
+            Text("去搜索一首喜欢的歌，报告会自动生成")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 30).padding(.horizontal, 20)
+        .background(Color.primary.opacity(0.045),
+                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
     }
 }
