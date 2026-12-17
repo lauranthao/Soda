@@ -65,13 +65,16 @@ struct NativeSourceProvider {
 
     // MARK: - Provider entry
 
-    func resolve(song: Song, token: String = "flac24bit") async throws -> URL {
+    func resolve(song: Song, token: String = "flac24bit", fresh: Bool = false) async throws -> URL {
         if let local = song.localFile, FileManager.default.fileExists(atPath: local) {
             return URL(fileURLWithPath: local)
         }
         let target = Self.target(for: song)
         let cacheKey = [target.line?.rawValue ?? "cross", target.id ?? "", token, song.name, song.artist].joined(separator: "|")
-        if let cached = await NativeSourceCache.shared.value(for: cacheKey) { return cached }
+        // Recovery after a mid-song drop must not reuse the same
+        // address that just died (expired token / dead CDN node):
+        // fresh skips the cache read and overwrites the entry.
+        if !fresh, let cached = await NativeSourceCache.shared.value(for: cacheKey) { return cached }
         let url: URL
         do {
             url = try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: nil, name: song.name, artist: song.artist, durationMS: song.durationMS)

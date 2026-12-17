@@ -76,6 +76,28 @@ final class Player: ObservableObject {
     private var observer: Any?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
+    private var stallObserver: NSObjectProtocol?
+    private var statusObservation: NSKeyValueObservation?
+    /// Play intent, separate from the player's instantaneous rate:
+    /// a buffering stall drops rate to 0 but the listener never
+    /// paused, so recovery and the UI must key off intent.
+    private var wantsPlay = false
+    private var wasPlayingBeforeInterruption = false
+    /// Bumped on every start so a slow resolve from an earlier tap
+    /// (or a recovery) cannot install its item over a newer one.
+    private var startGeneration = 0
+    // Stall watchdog state.
+    private var lastAdvancePosition: Double = -1
+    private var lastAdvanceAt = Date()
+    private var lastNudgeAt = Date.distantPast
+    private var recoveryAttempts = 0
+    private var recovering = false
+    /// True only while start() resolves/installs; the time observer
+    /// must not publish the old item over the new song then. Stall
+    /// buffering uses isLoading for the spinner instead, so the
+    /// watchdog keeps ticking through a stall.
+    private var starting = false
+    private var lastIslandCheck = Date.distantPast
     private let resolver = NativeSourceProvider()
     private var artworkCache: [String: MPMediaItemArtwork] = [:]
     /// Animated-artwork entries per song, kept so every now-playing
@@ -288,9 +310,50 @@ final class Player: ObservableObject {
             }
         }
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            guard let self, let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  AVAudioSession.InterruptionType(rawValue: type) == .ended else { return }
-            Task { @MainActor in self.recoverAudio() }
+            guard let self, let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
+            Task { @MainActor in
+                switch type {
+                case .began:
+                    self.wasPlayingBeforeInterruption = self.wantsPlay
+                case .ended:
+                    if self.wasPlayingBeforeInterruption, shouldResume {
+                        self.wantsPlay = true
+                        self.recoverAudio()
+                        self.av?.play()
+                        self.isPlaying = true
+                        self.updateNowPlaying()
+                    }
+                    self.wasPlayingBeforeInterruption = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+        // Media server restart leaves the player silently dead
+        // while still claiming to play: rebuild the item at the
+        // saved position once it is back.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let song = self.current, self.av != nil else { return }
+                let resume = self.position, wasPlaying = self.wantsPlay
+                self.av = nil
+                await self.start(song, resumeAt: resume, autoplay: wasPlaying, countPlay: false, loadLyrics: false, fresh: true)
+            }
+        }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+            Task { @MainActor in
+                guard let self, self.wantsPlay else { return }
+                self.wantsPlay = false
+                self.av?.pause()
+                self.isPlaying = false
+                self.savePlaybackPosition(force: true)
+                self.updateNowPlaying()
+            }
         }
     }
 
@@ -299,25 +362,47 @@ final class Player: ObservableObject {
         Task { await start(song) }
     }
 
-    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil) async {
+    private func makeItem(url: URL) -> AVPlayerItem {
+        let item = AVPlayerItem(url: url)
+        // Lossless/master files are huge; a deep forward buffer is
+        // what keeps a network dip from becoming an audible drop.
+        if !url.isFileURL {
+            item.preferredForwardBufferDuration = 60
+            item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        }
+        return item
+    }
+    private func configure(_ player: AVPlayer) {
+        player.automaticallyWaitsToMinimizeStalling = true
+        player.volume = volume
+    }
+
+    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false) async {
         cancelMix()
+        startGeneration += 1
+        let generation = startGeneration
+        wantsPlay = autoplay
+        starting = true
+        if countPlay { recoveryAttempts = 0 }
+        lastAdvancePosition = resumeAt; lastAdvanceAt = Date()
         current = song; isLoading = true; error = nil; position = resumeAt; positionStamp = Date(); lastPositionPublish = resumeAt
         duration = Double(song.durationMS) / 1000
         savePlaybackState()
         if loadLyrics ?? countPlay { lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil; publishedLyric = nil }
         do {
-            let url = try await resolver.resolve(song: song, token: quality.rawValue)
-            guard current?.id == song.id else { return }
-            let item = AVPlayerItem(url: url)
+            let url = try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
+            guard generation == startGeneration, current?.id == song.id else { return }
+            let item = makeItem(url: url)
             await applyEQ(to: item)
+            guard generation == startGeneration else { return }
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
-            av?.volume = volume
+            if let av { configure(av) }
             if resumeAt > 0 {
                 await seekPrecise(item: item, to: resumeAt)
                 position = resumeAt
             }
             if autoplay { av?.play() }
-            isPlaying = autoplay; isLoading = false
+            isPlaying = autoplay; isLoading = false; starting = false
             if countPlay { onPlay?(song) }
             watch(item)
             updateNowPlaying()
@@ -331,7 +416,14 @@ final class Player: ObservableObject {
                 }
             }
         } catch {
-            isLoading = false; isPlaying = false; lyricsLoading = false
+            guard generation == startGeneration else { return }
+            // One silent fresh retry: a cached address can be dead
+            // on arrival, and that must not read as a dead song.
+            if !fresh, song.localFile == nil {
+                await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
+                return
+            }
+            isLoading = false; isPlaying = false; wantsPlay = false; lyricsLoading = false; starting = false
             self.error = "播放失败：\(error.localizedDescription)"
         }
     }
@@ -362,7 +454,7 @@ final class Player: ObservableObject {
         if let observer { av?.removeTimeObserver(observer) }
         observer = av?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self, weak item] time in
             Task { @MainActor in
-                guard let self, !self.isLoading, let item, self.av?.currentItem === item else { return }
+                guard let self, !self.starting, let item, self.av?.currentItem === item else { return }
                 let now = time.seconds.isFinite ? time.seconds : 0
                 // The lyric cursor follows at observer rate; the
                 // published position (and the page it re-renders)
@@ -374,7 +466,12 @@ final class Player: ObservableObject {
                     self.lastPositionPublish = now
                 }
                 if let d = self.av?.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
-                self.isPlaying = (self.av?.rate ?? 0) > 0
+                // Intent, not instantaneous rate: a stall zeroes
+                // the rate, and flipping isPlaying there made the
+                // UI (and every isPlaying gate) treat a buffering
+                // song as paused.
+                self.isPlaying = self.wantsPlay
+                self.checkStall(at: now, item: item)
                 if (self.duration > 0 && abs(self.duration - self.publishedDuration) > 0.5)
                     || self.publishedPlaying != self.isPlaying {
                     self.publishProgress()
@@ -385,8 +482,11 @@ final class Player: ObservableObject {
                 // system killed or refused the activity, re-request
                 // instead of waiting for the next lyric line.
                 if self.islandLyrics, self.isPlaying, #available(iOS 16.2, *),
-                   !LyricsLiveActivityController.shared.hasUsableActivity {
-                    self.syncLiveActivity(force: true)
+                   Date().timeIntervalSince(self.lastIslandCheck) >= 5 {
+                    self.lastIslandCheck = Date()
+                    if !LyricsLiveActivityController.shared.hasUsableActivity {
+                        self.syncLiveActivity(force: true)
+                    }
                 }
                 self.maybeBeginMix()
                 self.maybePrefetchNext()
@@ -401,10 +501,91 @@ final class Player: ObservableObject {
             let reason = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor in
                 guard let self, let item, self.av?.currentItem === item, self.mixing != true else { return }
-                self.isPlaying = false; self.isLoading = false
-                self.error = "播放中断：\(reason ?? "网络或音源异常")"
-                self.updateNowPlaying()
+                // A mid-song drop (expired address, dead CDN node)
+                // re-resolves fresh and resumes at the same spot;
+                // only exhausted attempts surface as an error.
+                self.recoverPlayback(reason: reason)
             }
+        }
+        if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
+        stallObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self, weak item] _ in
+            Task { @MainActor in
+                guard let self, let item, self.av?.currentItem === item, self.wantsPlay else { return }
+                self.isLoading = true
+                self.av?.play()
+            }
+        }
+        statusObservation?.invalidate()
+        statusObservation = item.observe(\.status, options: [.new]) { [weak self, weak item] observed, _ in
+            guard observed.status == .failed else { return }
+            let reason = observed.error?.localizedDescription
+            Task { @MainActor in
+                guard let self, let item, self.av?.currentItem === item, self.mixing != true else { return }
+                self.recoverPlayback(reason: reason)
+            }
+        }
+    }
+
+    /// Stall watchdog: intent to play + ready item + position not
+    /// advancing. A short stall just gets a play nudge (the deep
+    /// buffer usually refills); a long one re-resolves fresh.
+    private func checkStall(at now: Double, item: AVPlayerItem) {
+        guard wantsPlay, !recovering, !mixing, item.status == .readyToPlay else {
+            lastAdvancePosition = now; lastAdvanceAt = Date()
+            return
+        }
+        if abs(now - lastAdvancePosition) >= 0.25 {
+            lastAdvancePosition = now; lastAdvanceAt = Date()
+            if isLoading { isLoading = false }
+            return
+        }
+        let stalledFor = Date().timeIntervalSince(lastAdvanceAt)
+        let nearEnd = duration > 0 && duration - now < 2
+        guard !nearEnd else { return }
+        if stalledFor >= 3 {
+            isLoading = true
+            if Date().timeIntervalSince(lastNudgeAt) >= 3 {
+                lastNudgeAt = Date()
+                recoverAudio()
+                av?.play()
+            }
+        }
+        if stalledFor >= 10 {
+            lastAdvanceAt = Date()
+            recoverPlayback(reason: nil)
+        }
+    }
+
+    /// Re-resolve the current song fresh and resume where it
+    /// dropped. Bounded attempts with the position preserved;
+    /// a song that keeps dying finally reports instead of looping.
+    private func recoverPlayback(reason: String?) {
+        guard let song = current, wantsPlay, !recovering else {
+            if !wantsPlay { isLoading = false }
+            return
+        }
+        guard recoveryAttempts < 3 else {
+            isPlaying = false; wantsPlay = false; isLoading = false
+            error = "播放中断：\(reason ?? "网络或音源异常")"
+            updateNowPlaying()
+            return
+        }
+        recoveryAttempts += 1
+        recovering = true
+        isLoading = true
+        let resume = position
+        let attempt = recoveryAttempts
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Small backoff so a flapping network is not hammered.
+            try? await Task.sleep(nanoseconds: UInt64(attempt) * 800_000_000)
+            guard self.current?.id == song.id, self.wantsPlay else {
+                self.recovering = false
+                return
+            }
+            await self.start(song, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: false, fresh: true)
+            self.recovering = false
+            self.lastAdvancePosition = resume; self.lastAdvanceAt = Date()
         }
     }
 
@@ -431,9 +612,10 @@ final class Player: ObservableObject {
                     return
                 }
                 let fade = min(fadeSeconds, remainingNow)
-                let item = AVPlayerItem(url: url)
+                let item = makeItem(url: url)
                 await applyEQ(to: item)
                 let incoming = AVPlayer(playerItem: item)
+                incoming.automaticallyWaitsToMinimizeStalling = true
                 incoming.volume = 0
                 fadePlayer = incoming
                 incoming.play()
@@ -477,8 +659,26 @@ final class Player: ObservableObject {
     /// Racing + cache: resolve the next song early (address lands
     /// in the persistent cache) and warm its first bytes, so the
     /// switch is instant.
+    /// Seconds already buffered ahead of the playhead.
+    private func bufferedAhead() -> Double {
+        guard let item = av?.currentItem else { return 0 }
+        let now = item.currentTime().seconds
+        guard now.isFinite else { return 0 }
+        var ahead = 0.0
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            let start = range.start.seconds, end = start + range.duration.seconds
+            if start.isFinite, end.isFinite, now >= start - 1, end > now {
+                ahead = max(ahead, end - now)
+            }
+        }
+        return ahead
+    }
     private func maybePrefetchNext() {
-        guard isPlaying, duration > 0, duration - position <= 45,
+        // Only warm the next song once this one is safely buffered:
+        // prefetch traffic competing with a thin buffer is itself
+        // a cause of mid-song drops.
+        guard isPlaying, duration > 0, duration - position <= 45, bufferedAhead() >= 15,
               let nextSong = upcomingSong(), prefetchedID != nextSong.id else { return }
         prefetchedID = nextSong.id
         let quality = quality
@@ -487,12 +687,17 @@ final class Player: ObservableObject {
                   !url.isFileURL else { return }
             var req = URLRequest(url: url, timeoutInterval: 10)
             req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
-            // Stream to disk, never into memory: a server that
-            // ignores Range would otherwise hand back the whole
-            // lossless file as one Data blob mid-song.
-            if let (tmp, _) = try? await URLSession.shared.download(for: req) {
-                try? FileManager.default.removeItem(at: tmp)
-            }
+            // Hard byte cap while streaming: a server that ignores
+            // Range would otherwise send the whole lossless file
+            // and starve the song that is actually playing.
+            guard let (bytes, _) = try? await URLSession.shared.bytes(for: req) else { return }
+            var received = 0
+            do {
+                for try await _ in bytes {
+                    received += 1
+                    if received >= 262_144 { break }
+                }
+            } catch { return }
         }
     }
     private func cancelMix() {
@@ -512,11 +717,11 @@ final class Player: ObservableObject {
             }
             return
         }
-        if isPlaying {
-            cancelMix(); av.pause(); isPlaying = false
+        if wantsPlay {
+            cancelMix(); av.pause(); isPlaying = false; wantsPlay = false; isLoading = false
             let now = av.currentTime().seconds
             if now.isFinite { position = now }
-        } else { recoverAudio(); av.play(); isPlaying = true }
+        } else { recoverAudio(); av.play(); isPlaying = true; wantsPlay = true; lastAdvanceAt = Date() }
         positionStamp = Date(); lastPositionPublish = position
         refreshActiveLyric(at: position)
         savePlaybackPosition(force: true)
