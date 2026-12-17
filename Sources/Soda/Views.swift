@@ -2500,18 +2500,22 @@ struct ReportView: View {
     @MainActor
     private func renderShareImage() async {
         posterCover = await CoverCache.shared.image(for: topCover)
+        let totalMinutes = library.stats.reduce(0) {
+            $0 + $1.count * max($1.song.durationMS / 60000, 1)
+        }
         let poster = ReportPosterView(
             dateText: todayText,
+            totalMinutes: totalMinutes,
             totalPlays: library.totalPlays,
-            todayCount: library.todayCount,
             distinctSongs: distinctSongs,
             distinctArtists: distinctArtists,
             likedCount: library.liked.count,
-            topArtist: library.topArtists.first?.0,
-            topArtistCount: library.topArtists.first?.1 ?? 0,
-            topSongName: library.topSongs.first?.song.name,
-            topSongArtist: library.topSongs.first?.song.artist,
-            topSongCount: library.topSongs.first?.count ?? 0,
+            topSongs: library.topSongs.prefix(3).map {
+                ReportPosterView.TopEntry(title: $0.song.name, subtitle: $0.song.artist, plays: $0.count)
+            },
+            topArtists: library.topArtists.prefix(3).map {
+                ReportPosterView.TopEntry(title: $0.0, subtitle: "", plays: $0.1)
+            },
             cover: posterCover)
         let renderer = ImageRenderer(content: poster)
         renderer.scale = 3
@@ -2719,137 +2723,154 @@ struct ReportView: View {
     }
 }
 
-// Shareable listening-report poster (rendered to PNG via ImageRenderer).
+// Shareable listening-report card, same layout as HAo Music:
+// 360x640, cover header, big minutes, four stats, ranked lists.
 struct ReportPosterView: View {
+    struct TopEntry {
+        let title: String
+        let subtitle: String
+        let plays: Int
+    }
     let dateText: String
+    let totalMinutes: Int
     let totalPlays: Int
-    let todayCount: Int
     let distinctSongs: Int
     let distinctArtists: Int
     let likedCount: Int
-    let topArtist: String?
-    let topArtistCount: Int
-    let topSongName: String?
-    let topSongArtist: String?
-    let topSongCount: Int
+    let topSongs: [TopEntry]
+    let topArtists: [TopEntry]
     let cover: UIImage?
 
     var body: some View {
-        ZStack {
-            LinearGradient(colors: [sodaDeep, Color(red: 0.08, green: 0.05, blue: 0.09)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            if let cover {
-                Image(uiImage: cover).resizable().scaledToFill()
-                    .frame(width: 360, height: 480).clipped()
-                    .blur(radius: 42).saturation(1.35).opacity(0.55)
-                LinearGradient(colors: [.black.opacity(0.18), .black.opacity(0.62)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Image(systemName: "music.note")
-                        .font(.subheadline.weight(.bold)).foregroundStyle(.white)
-                        .frame(width: 30, height: 30)
-                        .background(sodaGradient, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    Text("Soda").font(.title3.bold()).foregroundStyle(.white)
-                    Spacer()
-                    Text(dateText).font(.footnote.weight(.semibold))
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                Group {
+                    if let cover {
+                        Image(uiImage: cover).resizable().scaledToFill()
+                    } else {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color.white.opacity(0.12))
+                            .overlay {
+                                Image(systemName: "music.note")
+                                    .font(.title2)
+                                    .foregroundStyle(.white.opacity(0.6))
+                            }
+                    }
+                }
+                .frame(width: 72, height: 72)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("听歌报告")
+                        .font(.caption.weight(.semibold)).tracking(1.2)
+                        .foregroundStyle(.white.opacity(0.55))
+                    Text("全部时间")
+                        .font(.title3.weight(.bold)).tracking(-0.4)
+                        .foregroundStyle(.white)
+                    Text(dateText)
+                        .font(.caption)
                         .foregroundStyle(.white.opacity(0.75))
                 }
-                Text("我的听歌报告")
-                    .font(.system(size: 30, weight: .bold)).foregroundStyle(.white)
-                    .padding(.top, 26)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(totalPlays)")
-                        .font(.system(size: 76, weight: .bold, design: .rounded))
-                        .monospacedDigit().foregroundStyle(.white)
-                    Text("首累计播放").font(.headline).foregroundStyle(.white.opacity(0.85))
-                }
-                .padding(.top, 10)
-                HStack(spacing: 10) {
-                    posterStat(value: todayCount, label: "今日播放")
-                    posterStat(value: distinctSongs, label: "听过的歌")
-                    posterStat(value: distinctArtists, label: "位歌手")
-                    posterStat(value: likedCount, label: "我喜欢")
-                }
-                .padding(.top, 18)
-                if let topArtist {
-                    posterRow(icon: "person.fill", title: "最常听歌手",
-                              value: topArtist, detail: "\(topArtistCount) 次")
-                        .padding(.top, 14)
-                }
-                if let topSongName {
-                    HStack(spacing: 12) {
-                        if let cover {
-                            Image(uiImage: cover).resizable().scaledToFill()
-                                .frame(width: 52, height: 52).clipped()
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("最常听歌曲").font(.caption.weight(.semibold))
-                                .foregroundStyle(.white.opacity(0.65))
-                            Text(topSongName).font(.body.weight(.bold))
-                                .foregroundStyle(.white).lineLimit(1)
-                            Text(topSongArtist ?? "").font(.footnote)
-                                .foregroundStyle(.white.opacity(0.75)).lineLimit(1)
-                        }
-                        Spacer()
-                        Text("\(topSongCount) 次")
-                            .font(.footnote.weight(.bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                    }
-                    .padding(14)
-                    .background(.white.opacity(0.13),
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-                    .padding(.top, 10)
-                }
-                Spacer()
-                Text(totalPlays == 0 ? "播几首歌，这里就会有你的听歌报告"
-                                     : "音乐陪我走过每一天")
+            }
+
+            Text("\(totalMinutes) 分钟")
+                .font(.system(size: 48, weight: .bold, design: .rounded))
+                .tracking(-1).monospacedDigit()
+                .foregroundStyle(.white)
+
+            HStack(spacing: 0) {
+                posterStat(value: totalPlays, label: "次播放")
+                posterStat(value: distinctSongs, label: "首歌")
+                posterStat(value: distinctArtists, label: "位歌手")
+                posterStat(value: likedCount, label: "我喜欢")
+            }
+            .padding(.vertical, 12)
+            .background(Color.white.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
+
+            if !topSongs.isEmpty { topSection(title: "最常听的歌曲", entries: topSongs) }
+            if !topArtists.isEmpty { topSection(title: "最常听的歌手", entries: topArtists) }
+            if totalPlays == 0 {
+                Text("播几首歌，这里就会有你的听歌报告")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.85))
-                Text("Soda · 听歌报告")
-                    .font(.caption).foregroundStyle(.white.opacity(0.55))
-                    .padding(.top, 4)
             }
-            .padding(26)
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 8) {
+                Capsule().fill(sodaGradient).frame(width: 28, height: 4)
+                Text("Soda")
+                    .font(.caption.weight(.semibold)).tracking(0.6)
+                    .foregroundStyle(.white.opacity(0.55))
+            }
         }
-        .frame(width: 360, height: 480)
-        .clipped()
+        .padding(24)
+        .frame(width: 360, height: 640, alignment: .topLeading)
+        .background {
+            ZStack {
+                LinearGradient(colors: [sodaDeep, Color.black.opacity(0.85)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                if let cover {
+                    Image(uiImage: cover).resizable().scaledToFill()
+                        .blur(radius: 24).opacity(0.4)
+                }
+                Color.black.opacity(0.25)
+            }
+            .frame(width: 360, height: 640)
+            .clipped()
+        }
     }
 
     private func posterStat(value: Int, label: String) -> some View {
-        VStack(spacing: 3) {
-            Text("\(value)").font(.title3.bold().monospacedDigit()).foregroundStyle(.white)
-            Text(label).font(.caption2).foregroundStyle(.white.opacity(0.7)).lineLimit(1)
+        VStack(spacing: 2) {
+            Text("\(value)")
+                .font(.system(.title3, design: .rounded).weight(.bold).monospacedDigit())
+                .tracking(-0.3).foregroundStyle(.white)
+            Text(label).font(.caption).foregroundStyle(.white.opacity(0.75))
         }
-        .frame(maxWidth: .infinity).padding(.vertical, 12)
-        .background(.white.opacity(0.13),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+        .frame(maxWidth: .infinity)
     }
 
-    private func posterRow(icon: String, title: String, value: String, detail: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.body.weight(.semibold)).foregroundStyle(.white)
-                .frame(width: 52, height: 52)
-                .background(sodaGradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.65))
-                Text(value).font(.body.weight(.bold)).foregroundStyle(.white).lineLimit(1)
+    private func topSection(title: String, entries: [TopEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.subheadline.weight(.semibold)).tracking(-0.2)
+                .foregroundStyle(.white.opacity(0.75))
+            ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
+                HStack(spacing: 10) {
+                    Text("\(index + 1)")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(sodaGradient, in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(entry.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white).lineLimit(1)
+                        if !entry.subtitle.isEmpty {
+                            Text(entry.subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.75)).lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Text("\(entry.plays) 次")
+                        .font(.caption).foregroundStyle(.white.opacity(0.55))
+                        .monospacedDigit()
+                }
             }
-            Spacer()
-            Text(detail).font(.footnote.weight(.bold).monospacedDigit()).foregroundStyle(.white)
         }
-        .padding(14)
-        .background(.white.opacity(0.13),
+        .padding(12)
+        .background(Color.white.opacity(0.06),
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+            .strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
     }
 }

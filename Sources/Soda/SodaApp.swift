@@ -2,8 +2,8 @@ import SwiftUI
 
 @main
 struct SodaApp: App {
-    @StateObject private var library = Library()
-    @StateObject private var player = Player()
+    @StateObject private var library = Library.shared
+    @StateObject private var player = Player.shared
     var body: some Scene {
         WindowGroup {
             ContentView()

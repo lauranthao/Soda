@@ -5,6 +5,7 @@ import UIKit
 
 @MainActor
 final class Player: ObservableObject {
+    static let shared = Player()
     @Published var current: Song?
     @Published var queue: [Song] = []
     @Published var isPlaying = false
@@ -79,6 +80,41 @@ final class Player: ObservableObject {
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, duration > 0 ? min(position, duration) : position)
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        syncLiveActivity()
+    }
+
+    private var islandArtwork: (id: String, data: Data)?
+    private func nextLyricLine() -> String? {
+        for (time, text) in lyrics where time > position + 0.1 {
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return nil
+    }
+    /// Dynamic Island / lock-screen lyrics + like state, the same
+    /// Live Activity route as HAo Music.
+    func syncLiveActivity(force: Bool = false) {
+        guard #available(iOS 16.2, *) else { return }
+        var artwork: Data?
+        if let current {
+            if islandArtwork?.id == current.id {
+                artwork = islandArtwork?.data
+            } else if let img = CoverCache.shared.peek(current.cover) {
+                let target = CGSize(width: 200, height: 200)
+                let resized = UIGraphicsImageRenderer(size: target).image { _ in
+                    img.draw(in: CGRect(origin: .zero, size: target))
+                }
+                artwork = resized.jpegData(compressionQuality: 0.7)
+                if let artwork { islandArtwork = (current.id, artwork) }
+            }
+        }
+        LyricsLiveActivityController.shared.sync(
+            song: current, lyricLine: currentLyricLine() ?? "",
+            nextLyric: nextLyricLine(), isPlaying: isPlaying,
+            isLiked: current.map { Library.shared.isLiked($0) } ?? false,
+            progress: position,
+            duration: duration > 0 ? duration : Double(current?.durationMS ?? 0) / 1000,
+            artworkData: artwork, force: force)
     }
 
     init() {
@@ -286,6 +322,7 @@ final class Player: ObservableObject {
         position = seconds
         publishProgress()
         publishLyricIfChanged()
+        syncLiveActivity(force: true)
     }
     func next(auto: Bool = false) {
         guard let current, !queue.isEmpty else { return }
@@ -332,6 +369,7 @@ final class Player: ObservableObject {
         }
         MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        syncLiveActivity()
         // Cover + lock-screen dynamic cover, filled in async so
         // playback never waits on artwork.
         let song = current
@@ -354,6 +392,7 @@ final class Player: ObservableObject {
             if self.duration > 0 { merged[MPMediaItemPropertyPlaybackDuration] = self.duration }
             guard self.current?.id == song.id else { return }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = merged
+            self.syncLiveActivity(force: true)
         }
     }
     private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {

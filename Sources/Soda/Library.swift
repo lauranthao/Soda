@@ -2,6 +2,7 @@ import Foundation
 
 @MainActor
 final class Library: ObservableObject {
+    static let shared = Library()
     @Published var liked: [Song] = []
     @Published var playlists: [Playlist] = []
     @Published var recent: [Song] = []
@@ -33,6 +34,7 @@ final class Library: ObservableObject {
     func toggleLike(_ song: Song) {
         if isLiked(song) { liked.removeAll { $0.id == song.id } } else { liked.insert(song, at: 0) }
         save()
+        Player.shared.syncLiveActivity(force: true)
     }
     func addRecent(_ song: Song) {
         let key = Self.dayKey()
