@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import MediaPlayer
+import UIKit
 
 @MainActor
 final class Player: ObservableObject {
@@ -24,6 +25,9 @@ final class Player: ObservableObject {
     @Published var repeatOne = false
     @Published var autoMix = UserDefaults.standard.bool(forKey: "autoMix") {
         didSet { UserDefaults.standard.set(autoMix, forKey: "autoMix"); if !autoMix { cancelMix() } }
+    }
+    @Published var dynamicCover = UserDefaults.standard.object(forKey: "dynamicCover") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(dynamicCover, forKey: "dynamicCover"); updateNowPlaying() }
     }
     @Published var volume: Float = 0.7 { didSet { av?.volume = volume } }
     @Published var quality: Quality = Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .hires {
@@ -126,6 +130,7 @@ final class Player: ObservableObject {
                 if let d = self.av?.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
                 self.isPlaying = (self.av?.rate ?? 0) > 0
                 self.maybeBeginMix()
+                self.maybePrefetchNext()
             }
         }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
@@ -192,6 +197,23 @@ final class Player: ObservableObject {
             }
         }
     }
+    private var prefetchedID: String?
+    /// Racing + cache: resolve the next song early (address lands
+    /// in the persistent cache) and warm its first bytes, so the
+    /// switch is instant.
+    private func maybePrefetchNext() {
+        guard isPlaying, duration > 0, duration - position <= 45,
+              let nextSong = upcomingSong(), prefetchedID != nextSong.id else { return }
+        prefetchedID = nextSong.id
+        let quality = quality
+        Task { [resolver] in
+            guard let url = try? await resolver.resolve(song: nextSong, token: quality.rawValue),
+                  !url.isFileURL else { return }
+            var req = URLRequest(url: url, timeoutInterval: 10)
+            req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+            _ = try? await URLSession.shared.data(for: req)
+        }
+    }
     private func cancelMix() {
         guard mixing else { return }
         mixTask?.cancel()
@@ -240,6 +262,23 @@ final class Player: ObservableObject {
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        // Cover + lock-screen dynamic cover, filled in async so
+        // playback never waits on artwork.
+        let song = current
+        Task { @MainActor [weak self] in
+            guard let self, let image = await CoverCache.shared.image(for: song.cover),
+                  self.current?.id == song.id else { return }
+            var merged = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
+            merged[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            if self.dynamicCover, #available(iOS 26.0, *), DynamicCover.isSupported {
+                let safeID = song.id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
+                for (key, value) in DynamicCover.shared.entries(id: String(safeID), cover: image) {
+                    merged[key] = value
+                }
+            }
+            guard self.current?.id == song.id else { return }
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = merged
+        }
     }
     private func setupRemote() {
         let c = MPRemoteCommandCenter.shared()

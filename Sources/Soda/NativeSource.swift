@@ -128,15 +128,13 @@ struct NativeSourceProvider {
         // hedge and whichever full stream lands first wins. NetEase
         // is the search's own home, so it never hedges against itself.
         if !name.isEmpty, line != .wy {
-            let base = (line == .mg || line == .qs) ? 600 : 1200
-            let delay = NativeLineStats.hedgeDelay(line: line, base: base)
-            return try await hedged(
-                first: native,
-                second: {
-                    try await crossResolve(
-                        name: name, artist: artist, durationMS: durationMS, token: token)
-                },
-                delayMS: delay)
+            // True race: native line and same-song lines start
+            // together, first playable address wins, rest cancel.
+            return try await raceFirst([
+                native,
+                { try await crossResolve(
+                    name: name, artist: artist, durationMS: durationMS, token: token) },
+            ])
         }
         do {
             return try await native()

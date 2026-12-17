@@ -34,6 +34,10 @@ final class CoverCache {
         guard let url = Self.normalized(raw) else { return nil }
         let key = url.absoluteString as NSString
         if let hit = cache.object(forKey: key) { return hit }
+        let disk = Self.diskURL(for: key as String)
+        if let data = try? Data(contentsOf: disk), let img = UIImage(data: data) {
+            cache.setObject(img, forKey: key); return img
+        }
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         if let host = url.host {
@@ -45,7 +49,16 @@ final class CoverCache {
               (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? true,
               let img = UIImage(data: data) else { return nil }
         cache.setObject(img, forKey: key)
+        try? data.write(to: disk, options: .atomic)
         return img
+    }
+    static func diskURL(for key: String) -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("covers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var hash: UInt64 = 5381
+        for byte in key.utf8 { hash = hash &* 33 &+ UInt64(byte) }
+        return dir.appendingPathComponent("\(hash).img")
     }
     static func normalized(_ raw: String?) -> URL? {
         guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
@@ -884,7 +897,10 @@ struct PlayerView: View {
             .shadow(color: .black.opacity(expanded ? (player.isPlaying ? 0.34 : 0.18) : 0),
                     radius: expanded ? (player.isPlaying ? 26 : 14) : 0,
                     y: expanded ? (player.isPlaying ? 15 : 8) : 0)
-            .scaleEffect(expanded ? bounceScale : 1)
+            .scaleEffect(expanded ? bounceScale * (player.dynamicCover && player.isPlaying ? 1.04 : 1) : 1)
+            .animation(player.dynamicCover && player.isPlaying && !reduceMotion
+                ? .easeInOut(duration: 6).repeatForever(autoreverses: true) : .default,
+                value: player.isPlaying)
             .frame(width: side, height: side)
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .onTapGesture {
@@ -1337,6 +1353,7 @@ struct SettingsView: View {
                 }
                 Section("播放") {
                     Toggle("AutoMix 交叉淡化", isOn: $player.autoMix)
+                    Toggle("动态封面（播放页 + 锁屏）", isOn: $player.dynamicCover)
                 }
                 Section("音效") {
                     Picker("均衡器", selection: $player.eqPreset) {
