@@ -75,7 +75,7 @@ final class Player: ObservableObject {
 
     private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true) async {
         cancelMix()
-        current = song; isLoading = true; error = nil; position = resumeAt; if countPlay { lyrics = [] }
+        current = song; isLoading = true; error = nil; position = resumeAt; duration = Double(song.durationMS) / 1000; if countPlay { lyrics = [] }
         do {
             let url = try await resolver.resolve(song: song, token: quality.rawValue)
             guard current?.id == song.id else { return }
@@ -130,6 +130,10 @@ final class Player: ObservableObject {
                 self.position = time.seconds.isFinite ? time.seconds : 0
                 if let d = self.av?.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
                 self.isPlaying = (self.av?.rate ?? 0) > 0
+                if (self.duration > 0 && abs(self.duration - self.publishedDuration) > 0.5)
+                    || self.publishedPlaying != self.isPlaying {
+                    self.publishProgress()
+                }
                 self.maybeBeginMix()
                 self.maybePrefetchNext()
             }
@@ -184,7 +188,7 @@ final class Player: ObservableObject {
                 mixing = false
                 current = nextSong
                 position = 0
-                duration = 0
+                duration = Double(nextSong.durationMS) / 1000
                 isPlaying = true
                 onPlay?(nextSong)
                 watch(item)
@@ -233,6 +237,7 @@ final class Player: ObservableObject {
         cancelMix()
         av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
         position = seconds
+        publishProgress()
     }
     func next(auto: Bool = false) {
         guard let current, !queue.isEmpty else { return }
@@ -258,10 +263,13 @@ final class Player: ObservableObject {
             MPMediaItemPropertyTitle: current.name,
             MPMediaItemPropertyArtist: current.artist,
             MPMediaItemPropertyAlbumTitle: current.album,
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, duration > 0 ? min(position, duration) : position),
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
-        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        let total = duration > 0 ? duration : Double(current.durationMS) / 1000
+        if total > 0 { info[MPMediaItemPropertyPlaybackDuration] = total }
+        publishedDuration = total; publishedPlaying = isPlaying
         // Dynamic Island / lock screen cover: artwork must ride in
         // the same info write, never dropped then re-added async.
         if let art = artworkCache[current.id] {
@@ -287,6 +295,10 @@ final class Player: ObservableObject {
                     merged[key] = value
                 }
             }
+            merged[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, self.duration > 0 ? min(self.position, self.duration) : self.position)
+            merged[MPNowPlayingInfoPropertyPlaybackRate] = self.isPlaying ? 1.0 : 0.0
+            merged[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+            if self.duration > 0 { merged[MPMediaItemPropertyPlaybackDuration] = self.duration }
             guard self.current?.id == song.id else { return }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = merged
         }
@@ -302,12 +314,37 @@ final class Player: ObservableObject {
         }
         return MPMediaItemArtwork(boundsSize: size) { _ in square }
     }
+    private var publishedDuration: Double = 0
+    private var publishedPlaying: Bool?
+    /// Island / lock-screen progress: merge elapsed + duration +
+    /// rate into the existing info (artwork untouched). The system
+    /// extrapolates elapsed from the rate between writes, so this
+    /// only runs when duration lands, play state flips, or on seek.
+    private func publishProgress() {
+        guard current != nil else { return }
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo, !info.isEmpty else {
+            updateNowPlaying(); return
+        }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, duration > 0 ? min(position, duration) : position)
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        publishedDuration = duration; publishedPlaying = isPlaying
+    }
     private func setupRemote() {
         let c = MPRemoteCommandCenter.shared()
         c.playCommand.addTarget { [weak self] _ in Task { @MainActor in if self?.isPlaying == false { self?.toggle() } }; return .success }
         c.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in if self?.isPlaying == true { self?.toggle() } }; return .success }
         c.nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
         c.previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
+        c.changePlaybackPositionCommand.isEnabled = true
+        c.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            Task { @MainActor in self?.seek(e.positionTime) }
+            return .success
+        }
     }
 
     func download(_ song: Song) async throws -> Song {
