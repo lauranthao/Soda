@@ -40,6 +40,7 @@ final class Library: ObservableObject {
             liked.insert(song, at: 0); likedIDs.insert(song.id)
         }
         save()
+        Player.shared.syncLiveActivity(force: true)
     }
     func addRecent(_ song: Song) {
         let key = Self.dayKey()

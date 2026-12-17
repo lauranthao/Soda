@@ -2278,7 +2278,7 @@ struct SettingsView: View {
                 Section("播放") {
                     Toggle("AutoMix 交叉淡化", isOn: $player.autoMix)
                     Toggle("动态封面（播放页 + 锁屏）", isOn: $player.dynamicCover)
-                    Toggle("锁屏显示歌词", isOn: $player.lockLyrics)
+                    Toggle("锁屏与灵动岛显示歌词", isOn: $player.islandLyrics)
                 }
                 Section("音效") {
                     Picker("均衡器", selection: $player.eqPreset) {
