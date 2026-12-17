@@ -81,6 +81,72 @@ final class Player: ObservableObject {
     private var publishedLyric: String?
     private var positionStamp = Date()
     private var lastPositionPublish: Double = -1
+    private var lastProgressSave: Double = -1
+
+    private struct SavedPlayback: Codable {
+        var song: Song
+        var queue: [Song]
+        var position: Double
+    }
+    private static let savedPlaybackKey = "savedPlayback"
+    private static let savedPositionKey = "savedPlaybackPosition"
+    private static let savedPositionSongKey = "savedPlaybackPositionSongID"
+
+    /// Persist the current song + queue (on track change) so the
+    /// next launch restores exactly where playback left off.
+    private func savePlaybackState() {
+        guard let current else { return }
+        let saved = SavedPlayback(song: current,
+                                  queue: queue.isEmpty ? [current] : queue,
+                                  position: position)
+        if let data = try? JSONEncoder().encode(saved) {
+            UserDefaults.standard.set(data, forKey: Self.savedPlaybackKey)
+        }
+        savePlaybackPosition(force: true)
+    }
+    /// Position alone, throttled while playing; forced on pause,
+    /// seek, background and termination.
+    private func savePlaybackPosition(force: Bool = false) {
+        guard let current else { return }
+        let now = av?.currentTime().seconds
+        let value = (now?.isFinite == true && (now ?? 0) > 0) ? (now ?? position) : position
+        guard force || abs(value - lastProgressSave) >= 2 else { return }
+        lastProgressSave = value
+        UserDefaults.standard.set(value, forKey: Self.savedPositionKey)
+        UserDefaults.standard.set(current.id, forKey: Self.savedPositionSongKey)
+    }
+    private func restorePlaybackState() {
+        guard let data = UserDefaults.standard.data(forKey: Self.savedPlaybackKey),
+              let saved = try? JSONDecoder().decode(SavedPlayback.self, from: data)
+        else { return }
+        current = saved.song
+        queue = saved.queue.isEmpty ? [saved.song] : saved.queue
+        duration = Double(saved.song.durationMS) / 1000
+        var restored = saved.position
+        if UserDefaults.standard.string(forKey: Self.savedPositionSongKey) == saved.song.id {
+            restored = UserDefaults.standard.double(forKey: Self.savedPositionKey)
+        }
+        if !restored.isFinite || restored < 0 { restored = 0 }
+        if duration > 0 {
+            // Finished (or nearly): start over next time.
+            restored = restored >= duration - 2 ? 0 : min(restored, duration)
+        }
+        position = restored
+        positionStamp = Date()
+        lastPositionPublish = restored
+        lastProgressSave = restored
+        isPlaying = false
+        // Lyrics ready for the restored song without waiting for play.
+        lyricsLoading = true
+        let song = saved.song
+        Task { @MainActor [weak self] in
+            let loaded = await SearchService.lyrics(for: song)
+            guard let self, self.current?.id == song.id, self.av == nil else { return }
+            self.lyrics = loaded
+            self.lyricsLoading = false
+            self.refreshActiveLyric(at: self.position)
+        }
+    }
 
     /// Playback time for the lyric wipe, interpolated between the
     /// position publishes so the sung characters light smoothly.
@@ -189,6 +255,13 @@ final class Player: ObservableObject {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
         setupRemote()
+        restorePlaybackState()
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.savePlaybackPosition(force: true) }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.savePlaybackPosition(force: true) }
+        }
         NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 self?.artworkCache.removeAll()
@@ -207,11 +280,12 @@ final class Player: ObservableObject {
         Task { await start(song) }
     }
 
-    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true) async {
+    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil) async {
         cancelMix()
         current = song; isLoading = true; error = nil; position = resumeAt; positionStamp = Date(); lastPositionPublish = resumeAt
         duration = Double(song.durationMS) / 1000
-        if countPlay { lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil; publishedLyric = nil }
+        savePlaybackState()
+        if loadLyrics ?? countPlay { lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil; publishedLyric = nil }
         do {
             let url = try await resolver.resolve(song: song, token: quality.rawValue)
             guard current?.id == song.id else { return }
@@ -228,7 +302,8 @@ final class Player: ObservableObject {
             if countPlay { onPlay?(song) }
             watch(item)
             updateNowPlaying()
-            if countPlay {
+            savePlaybackPosition(force: true)
+            if loadLyrics ?? countPlay {
                 let loaded = await SearchService.lyrics(for: song)
                 if current?.id == song.id {
                     lyrics = loaded; lyricsLoading = false
@@ -286,6 +361,7 @@ final class Player: ObservableObject {
                     self.publishProgress()
                 }
                 self.publishLyricIfChanged()
+                self.savePlaybackPosition()
                 // Island self-heal (same as HAo Music): if the
                 // system killed or refused the activity, re-request
                 // instead of waiting for the next lyric line.
@@ -361,6 +437,7 @@ final class Player: ObservableObject {
                 duration = Double(nextSong.durationMS) / 1000
                 isPlaying = true
                 onPlay?(nextSong)
+                savePlaybackState()
                 watch(item)
                 updateNowPlaying()
                 let loaded = await SearchService.lyrics(for: nextSong)
@@ -409,7 +486,13 @@ final class Player: ObservableObject {
         av?.volume = volume
     }
     func toggle() {
-        guard let av else { if let current { Task { await start(current) } }; return }
+        guard let av else {
+            if let current {
+                let resume = position
+                Task { await start(current, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: lyrics.lines.isEmpty) }
+            }
+            return
+        }
         if isPlaying {
             cancelMix(); av.pause(); isPlaying = false
             let now = av.currentTime().seconds
@@ -417,6 +500,7 @@ final class Player: ObservableObject {
         } else { recoverAudio(); av.play(); isPlaying = true }
         positionStamp = Date(); lastPositionPublish = position
         refreshActiveLyric(at: position)
+        savePlaybackPosition(force: true)
         updateNowPlaying()
     }
     func seek(_ seconds: Double) {
@@ -424,6 +508,7 @@ final class Player: ObservableObject {
         av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
         position = seconds; positionStamp = Date(); lastPositionPublish = seconds
         refreshActiveLyric(at: seconds)
+        savePlaybackPosition(force: true)
         publishProgress()
         publishLyricIfChanged()
         syncLiveActivity(force: true)

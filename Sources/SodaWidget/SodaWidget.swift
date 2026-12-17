@@ -86,8 +86,12 @@ struct SodaWidgetBundle: WidgetBundle {
 @available(iOS 16.1, *)
 struct SodaLyricsActivityWidget: Widget {
     var body: some WidgetConfiguration {
-        ActivityConfiguration(for: SodaLyricsActivityAttributes.self) { context in
-            lockScreenView(context: context)
+        ActivityConfiguration(for: SodaLyricsActivityAttributes.self) { _ in
+            // No lock-screen card: lyrics live in the Dynamic Island
+            // and the system Now Playing card only.
+            EmptyView()
+                .frame(width: 0, height: 0)
+                .activityBackgroundTint(.clear)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
@@ -177,33 +181,6 @@ struct SodaLyricsActivityWidget: Widget {
                 .foregroundStyle(context.state.isLiked
                     ? Color(red: 0.925, green: 0.286, blue: 0.286) : .secondary)
         }
-    }
-
-    @ViewBuilder
-    private func lockScreenView(context: ActivityViewContext<SodaLyricsActivityAttributes>) -> some View {
-        HStack(spacing: 12) {
-            islandCover(context: context)
-                .frame(width: 56, height: 56)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text(context.state.title).font(.headline).lineLimit(1)
-                    Spacer(minLength: 0)
-                    likeButton(context: context)
-                    IslandWaveform(color: tintColor(context: context), isPlaying: context.state.isPlaying)
-                }
-                Text(context.state.artist)
-                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                if !context.state.lyricLine.isEmpty {
-                    Text(context.state.lyricLine)
-                        .font(.body).fontWeight(.semibold).lineLimit(2)
-                }
-                if context.state.duration > 0 {
-                    playbackProgress(context: context)
-                }
-            }
-        }
-        .padding(12)
     }
 
     @ViewBuilder
