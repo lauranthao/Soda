@@ -35,8 +35,10 @@ final class Player: ObservableObject {
         guard new != quality else { return }
         quality = new
         guard let song = current, song.localFile == nil else { return }
-        let resume = position
+        let now = av?.currentTime().seconds ?? position
+        let resume = now.isFinite && now > 0 ? now : position
         let wasPlaying = isPlaying
+        av?.pause()
         Task { await start(song, resumeAt: resume, autoplay: wasPlaying, countPlay: false) }
     }
     var onPlay: ((Song) -> Void)?
@@ -76,7 +78,10 @@ final class Player: ObservableObject {
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
             applyEQ(to: item)
             av?.volume = volume
-            if resumeAt > 0 { await av?.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600)) }
+            if resumeAt > 0 {
+                await seekPrecise(item: item, to: resumeAt)
+                position = resumeAt
+            }
             if autoplay { av?.play() }
             isPlaying = autoplay; isLoading = false
             if countPlay { onPlay?(song) }
@@ -89,6 +94,24 @@ final class Player: ObservableObject {
         }
     }
 
+    private func seekPrecise(item: AVPlayerItem, to seconds: Double) async {
+        for _ in 0..<50 {
+            if item.status == .readyToPlay { break }
+            if item.status == .failed { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let target = CMTime(seconds: seconds, preferredTimescale: 600)
+        for _ in 0..<3 {
+            let ok: Bool = await withCheckedContinuation { cont in
+                av?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                    cont.resume(returning: finished)
+                }
+            }
+            let now = av?.currentTime().seconds ?? 0
+            if ok && now.isFinite && abs(now - seconds) < 1.5 { return }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+    }
     private func applyEQ(to item: AVPlayerItem) {
         if eqPreset == .off { item.audioMix = nil; return }
         let state = eqState
@@ -98,7 +121,7 @@ final class Player: ObservableObject {
         if let observer { av?.removeTimeObserver(observer) }
         observer = av?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, !self.isLoading else { return }
                 self.position = time.seconds.isFinite ? time.seconds : 0
                 if let d = self.av?.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
                 self.isPlaying = (self.av?.rate ?? 0) > 0
