@@ -110,7 +110,7 @@ enum AudioEQ {
                 guard let storage = MTAudioProcessingTapGetStorage(tap) else { return }
                 let ctx = Unmanaged<EQTapContext>.fromOpaque(storage).takeUnretainedValue()
                 ctx.sampleRate = format.pointee.mSampleRate > 0 ? format.pointee.mSampleRate : 44100
-                ctx.isFloat = format.pointee.mFormatFlags & kAudioFormatFlagIsFloat != 0
+                ctx.isFloat = (format.pointee.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsFloat)) != 0
                 ctx.appliedVersion = -1
             },
             unprepare: { _ in },
@@ -126,7 +126,8 @@ enum AudioEQ {
                 guard channelCount > 0 else { return }
                 ctx.refreshCoefficients(channelCount: channelCount)
                 var channel = 0
-                for buffer in buffers {
+                for bufferIndex in buffers.indices {
+                    let buffer = buffers[bufferIndex]
                     guard let data = buffer.mData else { channel += Int(buffer.mNumberChannels); continue }
                     let samples = data.assumingMemoryBound(to: Float.self)
                     let perChannel = Int(buffer.mNumberChannels)
