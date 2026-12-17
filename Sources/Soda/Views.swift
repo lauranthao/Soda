@@ -4,7 +4,7 @@ import AVKit
 import MediaPlayer
 import UniformTypeIdentifiers
 
-let sodaColor = Color(red: 0.04, green: 0.61, blue: 0.78)
+let sodaColor = Color(red: 0.98, green: 0.18, blue: 0.28) // Apple Music accent
 
 struct ContentView: View {
     @EnvironmentObject var library: Library
@@ -13,12 +13,12 @@ struct ContentView: View {
     var body: some View {
         TabView {
             SearchView().tabItem { Label("搜索", systemImage: "magnifyingglass") }
-            LibraryView().tabItem { Label("歌单", systemImage: "music.note.list") }
+            LibraryView().tabItem { Label("资料库", systemImage: "music.note.list") }
             SettingsView().tabItem { Label("设置", systemImage: "gearshape") }
         }
         .tint(sodaColor)
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
-        .sheet(isPresented: $showPlayer) { PlayerView() }
+        .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
         .alert("提示", isPresented: Binding(get: { player.error != nil }, set: { if !$0 { player.error = nil } })) {
             Button("好") { player.error = nil }
         } message: { Text(player.error ?? "") }
@@ -126,17 +126,22 @@ struct SongRow: View {
         HStack(spacing: 12) {
             CoverView(song: song)
             VStack(alignment: .leading, spacing: 2) {
-                Text(song.name).lineLimit(1)
+                Text(song.name).font(.body).lineLimit(1)
                     .foregroundStyle(player.current?.id == song.id ? sodaColor : .primary)
-                Text(song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Text(song.durationText).font(.caption).foregroundStyle(.secondary)
+            if player.current?.id == song.id {
+                Image(systemName: "waveform").font(.caption.weight(.semibold)).foregroundStyle(sodaColor)
+            } else {
+                Text(song.durationText).font(.caption).foregroundStyle(.secondary)
+            }
             Button { library.toggleLike(song) } label: {
                 Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
                     .foregroundStyle(library.isLiked(song) ? .red : .secondary)
             }.buttonStyle(.plain)
         }
+        .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onTapGesture { player.play(song, in: list) }
         .contextMenu {
@@ -196,7 +201,7 @@ struct SearchView: View {
                 }
                 content
             }
-            .navigationTitle("Soda")
+            .navigationTitle("搜索")
             .searchable(text: $keyword, prompt: "歌名或歌手")
             .onSubmit(of: .search) { runSearch() }
             .onChange(of: keyword) { _ in
@@ -223,7 +228,7 @@ struct SearchView: View {
                         NavigationLink { ArtistView(artist: artist) } label: {
                             HStack(spacing: 12) {
                                 CoverImage(cover: artist.cover)
-                                    .frame(width: 48, height: 48).clipped().clipShape(Circle())
+                                    .frame(width: 56, height: 56).clipped().clipShape(Circle())
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(artist.name).lineLimit(1)
                                     Text(artist.detail).font(.caption).foregroundStyle(.secondary)
@@ -237,8 +242,8 @@ struct SearchView: View {
                         NavigationLink { AlbumView(album: album) } label: {
                             HStack(spacing: 12) {
                                 CoverImage(cover: album.cover)
-                                    .frame(width: 48, height: 48).clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    .frame(width: 56, height: 56).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(album.name).lineLimit(1)
                                     Text(album.artist + " · " + album.detail)
@@ -253,8 +258,8 @@ struct SearchView: View {
                         NavigationLink { PlaylistHitView(hit: hit) } label: {
                             HStack(spacing: 12) {
                                 CoverImage(cover: hit.cover)
-                                    .frame(width: 48, height: 48).clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    .frame(width: 56, height: 56).clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(hit.name).lineLimit(1)
                                     Text(hit.detail).font(.caption).foregroundStyle(.secondary)
@@ -338,22 +343,35 @@ struct LibraryView: View {
             List {
                 Section {
                     NavigationLink { SongListView(title: "我喜欢的音乐", songs: library.liked) } label: {
-                        Label("我喜欢的音乐", systemImage: "heart.fill").foregroundStyle(.red)
+                        libraryRow("我喜欢的音乐", icon: "heart.fill", color: sodaColor, count: library.liked.count)
                     }
                     NavigationLink { SongListView(title: "最近播放", songs: library.recent) } label: {
-                        Label("最近播放", systemImage: "clock")
+                        libraryRow("最近播放", icon: "clock.fill", color: .gray, count: library.recent.count)
                     }
                     NavigationLink { DownloadsView() } label: {
-                        Label("已下载 / 本地", systemImage: "arrow.down.circle")
+                        libraryRow("已下载 / 本地", icon: "arrow.down.circle.fill", color: .blue, count: library.downloads.count)
                     }
                     NavigationLink { ReportView() } label: {
-                        Label("听歌报告", systemImage: "chart.bar")
+                        libraryRow("听歌报告", icon: "chart.bar.fill", color: .orange, count: nil)
                     }
                 }
                 Section("我的歌单") {
                     ForEach(library.playlists) { playlist in
                         NavigationLink { SongListView(title: playlist.name, songs: playlist.songs) } label: {
-                            HStack { Text(playlist.name); Spacer(); Text("\(playlist.songs.count) 首").foregroundStyle(.secondary) }
+                            HStack(spacing: 12) {
+                                if let first = playlist.songs.first {
+                                    CoverView(song: first, size: 48)
+                                } else {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.15))
+                                        Image(systemName: "music.note.list").foregroundStyle(.secondary)
+                                    }.frame(width: 48, height: 48)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(playlist.name).lineLimit(1)
+                                    Text("\(playlist.songs.count) 首").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }.padding(.vertical, 2)
                         }
                     }
                     .onDelete { offsets in
@@ -366,7 +384,8 @@ struct LibraryView: View {
                     Button { showFileImporter = true } label: { Label("导入本地音频", systemImage: "folder") }
                 }
             }
-            .navigationTitle("歌单")
+            .listStyle(.insetGrouped)
+            .navigationTitle("资料库")
             .sheet(isPresented: $showImport) { ImportView() }
             .alert("新建歌单", isPresented: $showCreate) {
                 TextField("歌单名", text: $newName)
@@ -390,6 +409,16 @@ struct LibraryView: View {
                 Button("好") { message = nil }
             } message: { Text(message ?? "") }
         }
+    }
+    private func libraryRow(_ title: String, icon: String, color: Color, count: Int?) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            Text(title)
+            Spacer()
+            if let count { Text("\(count)").foregroundStyle(.secondary) }
+        }.padding(.vertical, 2)
     }
     func importLocal(_ url: URL) {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -415,13 +444,47 @@ struct SongListView: View {
                 EmptyState(title: "还没有歌曲", icon: "music.note")
             } else {
                 List {
-                    Button {
-                        if let first = songs.first { player.play(first, in: songs) }
-                    } label: { Label("播放全部", systemImage: "play.fill") }
+                    Section {
+                        VStack(spacing: 12) {
+                            if let first = songs.first {
+                                CoverView(song: first, size: 200)
+                                    .shadow(color: .black.opacity(0.25), radius: 16, y: 8)
+                            }
+                            VStack(spacing: 3) {
+                                Text(title).font(.title3.weight(.bold)).multilineTextAlignment(.center).lineLimit(2)
+                                Text("\(songs.count) 首歌曲").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            HStack(spacing: 12) {
+                                Button {
+                                    player.shuffle = false
+                                    if let first = songs.first { player.play(first, in: songs) }
+                                } label: {
+                                    Label("播放", systemImage: "play.fill")
+                                        .font(.body.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 10)
+                                }
+                                .buttonStyle(.plain).foregroundStyle(.white)
+                                .background(sodaColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                Button {
+                                    player.shuffle = true
+                                    if let song = songs.randomElement() { player.play(song, in: songs) }
+                                } label: {
+                                    Label("随机播放", systemImage: "shuffle")
+                                        .font(.body.weight(.semibold)).frame(maxWidth: .infinity).padding(.vertical, 10)
+                                }
+                                .buttonStyle(.plain).foregroundStyle(sodaColor)
+                                .background(Color.secondary.opacity(0.15), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .listRowSeparator(.hidden)
+                    }
                     ForEach(songs) { song in SongRow(song: song, list: songs) }
                 }.listStyle(.plain)
             }
-        }.navigationTitle(title)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -525,18 +588,18 @@ struct MiniPlayer: View {
             Button(action: open) {
                 HStack(alignment: .top, spacing: 8) {
                     CoverImage(cover: song.cover)
-                        .frame(width: 30, height: 30)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.name)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(player.isLoading ? "加载中…" : song.artist)
-                            .font(.caption2.weight(.medium))
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -668,19 +731,37 @@ struct PlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
-            ZStack {
+            ZStack(alignment: .top) {
                 background(size: geo.size)
                 if let song = player.current {
-                    page(song, size: geo.size)
+                    page(song, size: geo.size, topInset: geo.safeAreaInsets.top,
+                         bottomInset: geo.safeAreaInsets.bottom)
                 } else {
                     EmptyState(title: "还没播放", icon: "music.note")
                         .foregroundStyle(.white)
                         .frame(width: geo.size.width, height: geo.size.height)
                 }
+                // Apple Music full-screen grabber + dismiss
+                HStack {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 17, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("关闭播放页")
+                    Spacer()
+                    Capsule().fill(.white.opacity(0.45)).frame(width: 36, height: 5)
+                    Spacer()
+                    Color.clear.frame(width: 44, height: 44)
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, geo.safeAreaInsets.top + 2)
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
         }
+        .ignoresSafeArea()
+        .statusBarHidden(true)
+        .persistentSystemOverlays(.hidden)
         .sheet(isPresented: $showQueue) { queueSheet }
         .sheet(isPresented: $showComments) {
             if let song = player.current { CommentsView(song: song) }
@@ -694,22 +775,22 @@ struct PlayerView: View {
                 CoverImage(cover: cover)
                     .frame(width: size.width, height: size.height)
                     .clipped()
-                    .blur(radius: 60).opacity(0.7)
+                    .blur(radius: 80).opacity(0.85)
             }
-            Color.black.opacity(0.3)
+            Color.black.opacity(0.35)
         }
         .frame(width: size.width, height: size.height)
         .clipped()
         .ignoresSafeArea()
     }
 
-    private func page(_ song: Song, size: CGSize) -> some View {
+    private func page(_ song: Song, size: CGSize, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let inset: CGFloat = 24
         let width = max(0, min(size.width - inset * 2, 960))
         let controlsWidth = max(0, min(width - 16, 420))
         let metrics = AppleMetrics(width: controlsWidth)
         let coverSize = max(0, min(width,
-            size.height - 34 - 8 - metrics.controlsHeight - 56 - 32))
+            size.height - topInset - bottomInset - 52 - metrics.controlsHeight - 56 - 32))
         return VStack(spacing: 0) {
             if showLyrics {
                 HStack(spacing: 12) {
@@ -732,7 +813,7 @@ struct PlayerView: View {
             controls(width: controlsWidth, metrics: metrics)
         }
         .frame(width: width)
-        .padding(.top, 34).padding(.bottom, 8)
+        .padding(.top, topInset + 44).padding(.bottom, bottomInset + 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(.white)
         .gesture(DragGesture(minimumDistance: 24).onEnded { value in
@@ -1152,9 +1233,11 @@ struct EmptyState: View {
     let title: String; let icon: String; var detail: String? = nil
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: icon).font(.largeTitle).foregroundStyle(.secondary)
-            Text(title).font(.headline)
-            if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            Image(systemName: icon).font(.system(size: 40)).foregroundStyle(sodaColor)
+                .frame(width: 84, height: 84)
+                .background(Color.secondary.opacity(0.12), in: Circle())
+            Text(title).font(.title3.weight(.bold))
+            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
