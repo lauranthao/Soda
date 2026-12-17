@@ -1080,6 +1080,9 @@ struct SettingsView: View {
                     }
                     .onChange(of: quality) { new in player.quality = new }
                 }
+                Section("播放") {
+                    Toggle("AutoMix 交叉淡化", isOn: $player.autoMix)
+                }
                 Section("音效") {
                     Picker("均衡器", selection: $player.eqPreset) {
                         ForEach(EQPreset.allCases) { preset in Text(preset.name).tag(preset) }

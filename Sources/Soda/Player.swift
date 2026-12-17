@@ -22,6 +22,9 @@ final class Player: ObservableObject {
     }
     private let eqState = EQState()
     @Published var repeatOne = false
+    @Published var autoMix = UserDefaults.standard.bool(forKey: "autoMix") {
+        didSet { UserDefaults.standard.set(autoMix, forKey: "autoMix"); if !autoMix { cancelMix() } }
+    }
     @Published var volume: Float = 0.7 { didSet { av?.volume = volume } }
     var quality: Quality {
         get { Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .hires }
@@ -30,6 +33,9 @@ final class Player: ObservableObject {
     var onPlay: ((Song) -> Void)?
 
     private var av: AVPlayer?
+    private var fadePlayer: AVPlayer?
+    private var mixing = false
+    private var mixTask: Task<Void, Never>?
     private var observer: Any?
     private var endObserver: NSObjectProtocol?
     private let resolver = NativeSourceProvider()
@@ -52,6 +58,7 @@ final class Player: ObservableObject {
     }
 
     private func start(_ song: Song) async {
+        cancelMix()
         current = song; isLoading = true; error = nil; position = 0; lyrics = []
         onPlay?(song)
         do {
@@ -83,14 +90,76 @@ final class Player: ObservableObject {
                 self.position = time.seconds.isFinite ? time.seconds : 0
                 if let d = self.av?.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
                 self.isPlaying = (self.av?.rate ?? 0) > 0
+                self.maybeBeginMix()
             }
         }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.next(auto: true) }
+            Task { @MainActor in if self?.mixing != true { self?.next(auto: true) } }
         }
     }
 
+    private func upcomingSong() -> Song? {
+        guard let current, queue.count > 1 else { return nil }
+        if shuffle { return queue.filter { $0.id != current.id }.randomElement() }
+        let idx = queue.firstIndex { $0.id == current.id } ?? 0
+        return queue[(idx + 1) % queue.count]
+    }
+    private func maybeBeginMix() {
+        guard autoMix, isPlaying, !repeatOne, !mixing, duration > 20 else { return }
+        let remaining = duration - position
+        guard remaining > 0.5, remaining <= 8, let nextSong = upcomingSong(), let old = av else { return }
+        mixing = true
+        let fadeSeconds = remaining
+        mixTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let url = try await resolver.resolve(song: nextSong, token: quality.rawValue)
+                guard !Task.isCancelled, mixing else { return }
+                let item = AVPlayerItem(url: url)
+                let incoming = AVPlayer(playerItem: item)
+                incoming.volume = 0
+                fadePlayer = incoming
+                applyEQ(to: item)
+                incoming.play()
+                let steps = 40
+                for step in 1...steps {
+                    if Task.isCancelled { return }
+                    let t = Float(step) / Float(steps)
+                    old.volume = volume * (1 - t)
+                    incoming.volume = volume * t
+                    try? await Task.sleep(nanoseconds: UInt64(fadeSeconds / Double(steps) * 1_000_000_000))
+                }
+                guard !Task.isCancelled else { return }
+                old.pause()
+                av = incoming
+                fadePlayer = nil
+                mixing = false
+                current = nextSong
+                position = 0
+                duration = 0
+                isPlaying = true
+                onPlay?(nextSong)
+                watch(item)
+                updateNowPlaying()
+                lyrics = await SearchService.lyrics(for: nextSong)
+            } catch {
+                mixing = false
+                fadePlayer?.pause()
+                fadePlayer = nil
+                av?.volume = volume
+            }
+        }
+    }
+    private func cancelMix() {
+        guard mixing else { return }
+        mixTask?.cancel()
+        mixTask = nil
+        fadePlayer?.pause()
+        fadePlayer = nil
+        mixing = false
+        av?.volume = volume
+    }
     func toggle() {
         guard let av else { if let current { Task { await start(current) } }; return }
         if isPlaying { av.pause(); isPlaying = false } else { recoverAudio(); av.play(); isPlaying = true }
