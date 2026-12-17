@@ -290,61 +290,170 @@ struct PlayerView: View {
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss
     @State private var showLyrics = false
+    @State private var showQueue = false
     @State private var scrubbing: Double?
+    @State private var volume: Double = 0.7
     var body: some View {
-        VStack(spacing: 20) {
-            HStack {
-                Button { dismiss() } label: { Image(systemName: "chevron.down") }
-                Spacer()
-                if let song = player.current {
-                    Button { library.toggleLike(song) } label: {
-                        Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
-                            .foregroundStyle(library.isLiked(song) ? .red : .primary)
-                    }
-                }
-            }
+        ZStack {
+            background
             if let song = player.current {
-                if showLyrics {
-                    LyricsView().frame(maxHeight: .infinity)
-                } else {
-                    CoverView(song: song, size: 280).padding(.top, 12)
-                    Spacer()
-                }
-                VStack(spacing: 4) {
-                    Text(song.name).font(.title3.bold()).lineLimit(1)
-                    Text(song.artist).foregroundStyle(.secondary).lineLimit(1)
-                }
-                VStack(spacing: 4) {
-                    Slider(value: Binding(get: { scrubbing ?? player.position },
-                                          set: { scrubbing = $0 }),
-                           in: 0...max(player.duration, 1)) { editing in
-                        if !editing, let value = scrubbing { player.seek(value); scrubbing = nil }
+                VStack(spacing: 0) {
+                    Capsule().fill(.white.opacity(0.45)).frame(width: 36, height: 5)
+                        .padding(.top, 10).padding(.bottom, 18)
+                        .onTapGesture { dismiss() }
+                    if showLyrics {
+                        LyricsView().frame(maxHeight: .infinity)
+                    } else {
+                        cover(song)
                     }
-                    HStack {
-                        Text(timeText(scrubbing ?? player.position))
-                        Spacer(); Text(timeText(player.duration))
-                    }.font(.caption).foregroundStyle(.secondary)
+                    titleRow(song).padding(.top, 22)
+                    scrubber.padding(.top, 18)
+                    controls.padding(.top, 14)
+                    volumeRow.padding(.top, 18)
+                    bottomRow.padding(.top, 16).padding(.bottom, 10)
                 }
-                HStack(spacing: 36) {
-                    Button { player.shuffle.toggle() } label: {
-                        Image(systemName: "shuffle").foregroundStyle(player.shuffle ? sodaColor : .secondary)
-                    }
-                    Button { player.previous() } label: { Image(systemName: "backward.fill").font(.title) }
-                    Button { player.toggle() } label: {
-                        Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.system(size: 64)).foregroundStyle(sodaColor)
-                    }
-                    Button { player.next() } label: { Image(systemName: "forward.fill").font(.title) }
-                    Button { player.repeatOne.toggle() } label: {
-                        Image(systemName: "repeat.1").foregroundStyle(player.repeatOne ? sodaColor : .secondary)
-                    }
-                }
-                Button(showLyrics ? "看封面" : "看歌词") { showLyrics.toggle() }
+                .padding(.horizontal, 28)
+                .foregroundStyle(.white)
             } else {
-                EmptyState(title: "还没播放", icon: "music.note")
+                EmptyState(title: "还没播放", icon: "music.note").foregroundStyle(.white)
             }
         }
-        .padding()
+        .sheet(isPresented: $showQueue) { queueSheet }
+    }
+    @ViewBuilder var background: some View {
+        ZStack {
+            Color.black
+            if let url = player.current?.cover.flatMap(URL.init(string:)) {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: { Color.black }
+                .blur(radius: 60).opacity(0.75)
+                .scaleEffect(1.4)
+            }
+            Color.black.opacity(0.25)
+        }.ignoresSafeArea()
+    }
+    func cover(_ song: Song) -> some View {
+        AsyncImage(url: song.cover.flatMap(URL.init(string:))) { image in
+            image.resizable().scaledToFill()
+        } placeholder: {
+            ZStack { sodaColor.opacity(0.35); Image(systemName: "music.note").font(.system(size: 64)) }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+        .scaleEffect(player.isPlaying ? 1 : 0.92)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: player.isPlaying)
+        .onTapGesture { withAnimation { showLyrics = true } }
+    }
+    func titleRow(_ song: Song) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(song.name).font(.title3.bold()).lineLimit(1)
+                Text(song.artist).font(.title3).foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+            }
+            Spacer()
+            Button { library.toggleLike(song) } label: {
+                Image(systemName: library.isLiked(song) ? "star.fill" : "star")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .background(.white.opacity(0.18), in: Circle())
+            }
+            Menu {
+                Button { library.toggleLike(song) } label: { Label("我喜欢", systemImage: "heart") }
+                ForEach(library.playlists) { playlist in
+                    Button { library.addToPlaylist(playlist.id, song: song) } label: {
+                        Label("加入「\(playlist.name)」", systemImage: "plus")
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 34, height: 34)
+                    .background(.white.opacity(0.18), in: Circle())
+            }
+        }
+    }
+    var scrubber: some View {
+        VStack(spacing: 6) {
+            GeometryReader { geo in
+                let total = max(player.duration, 1)
+                let value = scrubbing ?? player.position
+                let ratio = min(max(value / total, 0), 1)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.28)).frame(height: 5)
+                    Capsule().fill(.white.opacity(0.85)).frame(width: geo.size.width * ratio, height: 5)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { g in scrubbing = min(max(g.location.x / geo.size.width, 0), 1) * total }
+                    .onEnded { _ in if let v = scrubbing { player.seek(v); scrubbing = nil } })
+            }.frame(height: 22)
+            HStack {
+                Text(timeText(scrubbing ?? player.position))
+                Spacer()
+                Text("-" + timeText(max(player.duration - (scrubbing ?? player.position), 0)))
+            }.font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.6))
+        }
+    }
+    var controls: some View {
+        HStack {
+            Button { player.previous() } label: {
+                Image(systemName: "backward.fill").font(.system(size: 34))
+            }.frame(maxWidth: .infinity)
+            Button { player.toggle() } label: {
+                if player.isLoading { ProgressView().tint(.white).scaleEffect(1.6) }
+                else { Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 52)) }
+            }.frame(maxWidth: .infinity)
+            Button { player.next() } label: {
+                Image(systemName: "forward.fill").font(.system(size: 34))
+            }.frame(maxWidth: .infinity)
+        }
+    }
+    var volumeRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.white.opacity(0.6))
+            Slider(value: $volume, in: 0...1).tint(.white.opacity(0.85))
+            Image(systemName: "speaker.wave.3.fill").font(.caption).foregroundStyle(.white.opacity(0.6))
+        }
+    }
+    var bottomRow: some View {
+        HStack {
+            Button { withAnimation { showLyrics.toggle() } } label: {
+                Image(systemName: "quote.bubble")
+                    .foregroundStyle(showLyrics ? .white : .white.opacity(0.65))
+                    .padding(8).background(showLyrics ? .white.opacity(0.22) : .clear, in: Circle())
+            }.frame(maxWidth: .infinity)
+            Button { player.shuffle.toggle() } label: {
+                Image(systemName: "shuffle")
+                    .foregroundStyle(player.shuffle ? .white : .white.opacity(0.65))
+                    .padding(8).background(player.shuffle ? .white.opacity(0.22) : .clear, in: Circle())
+            }.frame(maxWidth: .infinity)
+            Button { player.repeatOne.toggle() } label: {
+                Image(systemName: "repeat.1")
+                    .foregroundStyle(player.repeatOne ? .white : .white.opacity(0.65))
+                    .padding(8).background(player.repeatOne ? .white.opacity(0.22) : .clear, in: Circle())
+            }.frame(maxWidth: .infinity)
+            Button { showQueue = true } label: {
+                Image(systemName: "list.bullet").foregroundStyle(.white.opacity(0.65)).padding(8)
+            }.frame(maxWidth: .infinity)
+        }.font(.title3)
+    }
+    var queueSheet: some View {
+        NavigationStack {
+            List(player.queue) { song in
+                HStack {
+                    CoverView(song: song, size: 40)
+                    VStack(alignment: .leading) {
+                        Text(song.name).lineLimit(1)
+                            .foregroundStyle(player.current?.id == song.id ? sodaColor : .primary)
+                        Text(song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }.onTapGesture { player.play(song, in: player.queue) }
+            }.listStyle(.plain).navigationTitle("接下来播放")
+        }.presentationDetents([.medium, .large])
     }
     func timeText(_ s: Double) -> String {
         let v = max(Int(s), 0); return String(format: "%d:%02d", v / 60, v % 60)
@@ -363,7 +472,7 @@ struct LyricsView: View {
                         ForEach(Array(player.lyrics.enumerated()), id: \.offset) { index, line in
                             Text(line.1)
                                 .font(index == activeIndex ? .title3.bold() : .body)
-                                .foregroundStyle(index == activeIndex ? sodaColor : .secondary)
+                                .foregroundStyle(index == activeIndex ? .white : .white.opacity(0.45))
                                 .id(index)
                                 .onTapGesture { player.seek(line.0) }
                         }
