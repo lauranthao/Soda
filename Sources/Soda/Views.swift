@@ -1400,7 +1400,13 @@ struct PlayerView: View {
         .frame(width: width)
         .padding(.top, 34)
         .padding(.bottom, 8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Cap the page at the safe-area size the GeometryReader
+        // reported. The backdrop ignores the safe area and
+        // expands the surrounding stack to the full screen; without
+        // this cap the page stretches with it, the utility row ends
+        // up 8pt from the screen edge instead of 8pt above the home
+        // indicator, and the cover floats far above the title.
+        .frame(width: size.width, height: size.height)
         .foregroundStyle(.white)
     }
 
