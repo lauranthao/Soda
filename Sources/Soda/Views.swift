@@ -1202,6 +1202,9 @@ struct PlayerView: View {
     @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
     @State private var showCarMode = false
+    @State private var exportURL: URL?
+    @State private var showExportShare = false
+    @State private var showImportPicker = false
     @State private var showPoster = false
     @State private var resolvingArtist = false
     @State private var artistMessage: String?
@@ -2474,6 +2477,14 @@ struct SettingsView: View {
                         Label("车载模式", systemImage: "car.fill")
                     }
                     Toggle("离线模式", isOn: $offlineMode)
+                    Button { exportBackup() } label: {
+                        Label("导出歌单数据", systemImage: "square.and.arrow.up")
+                    }
+                    Button { showImportPicker = true } label: {
+                        Label("导入歌单数据", systemImage: "square.and.arrow.down")
+                    }
+                    Text("导出包含我喜欢、本地歌单、最近播放和听歌记录，存成文件换手机也不丢。导入是合并去重，不覆盖现有数据。")
+                        .font(.caption).foregroundStyle(.secondary)
                     } label: {
                         sectionLabel("通用", "gearshape.fill")
                     }
@@ -2489,6 +2500,34 @@ struct SettingsView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: expandedSections)
+            .sheet(isPresented: $showExportShare) {
+                VStack(spacing: 18) {
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 40)).foregroundStyle(sodaColor)
+                    Text("歌单备份已生成").font(.headline)
+                    Text(exportURL?.lastPathComponent ?? "")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let exportURL {
+                        ShareLink(item: exportURL,
+                                  preview: SharePreview("Soda 歌单备份")) {
+                            Label("保存或分享备份文件", systemImage: "square.and.arrow.up")
+                                .font(.body.weight(.semibold))
+                                .frame(maxWidth: .infinity).frame(height: 50)
+                                .foregroundStyle(.white)
+                                .background(sodaGradient, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button("关闭") { showExportShare = false }
+                }
+                .padding(24)
+                .presentationDetents([.medium])
+            }
+            .fileImporter(isPresented: $showImportPicker,
+                          allowedContentTypes: [.json],
+                          allowsMultipleSelection: false) { result in
+                importBackup(result)
+            }
             .fullScreenCover(isPresented: $showCarMode) {
                 CarModeView().environmentObject(player).environmentObject(Library.shared)
             }
@@ -2498,6 +2537,31 @@ struct SettingsView: View {
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好") { message = nil }
             } message: { Text(message ?? "") }
+        }
+    }
+    private func exportBackup() {
+        do {
+            exportURL = try Library.shared.exportBackupFile()
+            showExportShare = true
+        } catch {
+            message = "导出失败：\(error.localizedDescription)"
+        }
+    }
+    private func importBackup(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            message = "导入失败：\(error.localizedDescription)"
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let outcome = try Library.shared.importBackup(data: data)
+                message = outcome.summary
+            } catch {
+                message = "导入失败：\(error.localizedDescription)"
+            }
         }
     }
     private func updateSource() {

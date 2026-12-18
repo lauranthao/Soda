@@ -90,3 +90,116 @@ extension Library {
     }
     var todayCount: Int { todayKey == Self.dayKey() ? todayPlays : 0 }
 }
+
+// MARK: - 歌单数据导出 / 导入
+
+struct SodaBackup: Codable {
+    var app: String = "Soda"
+    var version: Int = 1
+    var exportedAt: String
+    var liked: [Song]
+    var playlists: [Playlist]
+    var recent: [Song]
+    var stats: [PlayStat]
+}
+
+struct SodaImportResult {
+    var newPlaylists: Int
+    var newSongs: Int
+    var newLiked: Int
+    var newStats: Int
+    var summary: String {
+        "导入完成：新增歌单 \(newPlaylists) 个，新增歌曲 \(newSongs) 首（我喜欢新增 \(newLiked) 首），听歌记录合并 \(newStats) 首。现有数据没有被覆盖。"
+    }
+}
+
+enum SodaBackupError: LocalizedError {
+    case notSodaBackup
+    case unsupportedVersion(Int)
+    case damaged
+    var errorDescription: String? {
+        switch self {
+        case .notSodaBackup: return "这个文件不是 Soda 的歌单备份，导入不了。"
+        case .unsupportedVersion(let v): return "备份文件版本是 v\(v)，比当前 Soda 支持的更新，请先更新 Soda 再导入。"
+        case .damaged: return "备份文件损坏或格式不对，导入不了，现有数据没动。"
+        }
+    }
+}
+
+extension Library {
+    func exportBackupData() throws -> Data {
+        let f = ISO8601DateFormatter()
+        let backup = SodaBackup(exportedAt: f.string(from: Date()),
+                                liked: liked, playlists: playlists,
+                                recent: recent, stats: stats)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(backup)
+    }
+
+    func exportBackupFile() throws -> URL {
+        let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmm"
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Soda歌单备份-\(f.string(from: Date())).json")
+        try exportBackupData().write(to: url, options: .atomic)
+        return url
+    }
+
+    @discardableResult
+    func importBackup(data: Data) throws -> SodaImportResult {
+        let backup: SodaBackup
+        do {
+            backup = try JSONDecoder().decode(SodaBackup.self, from: data)
+        } catch {
+            throw SodaBackupError.damaged
+        }
+        guard backup.app == "Soda" else { throw SodaBackupError.notSodaBackup }
+        guard backup.version <= 1 else { throw SodaBackupError.unsupportedVersion(backup.version) }
+
+        var newSongs = 0
+        var newLiked = 0
+        for song in backup.liked where !likedIDs.contains(song.id) {
+            liked.append(song); likedIDs.insert(song.id)
+            newLiked += 1; newSongs += 1
+        }
+
+        var newPlaylists = 0
+        for incoming in backup.playlists {
+            if let i = playlists.firstIndex(where: { $0.name == incoming.name }) {
+                let existing = Set(playlists[i].songs.map(\.id))
+                for song in incoming.songs where !existing.contains(song.id) {
+                    playlists[i].songs.append(song); newSongs += 1
+                }
+            } else {
+                var playlist = incoming
+                if playlists.contains(where: { $0.id == playlist.id }) {
+                    playlist.id = UUID().uuidString
+                }
+                // 去掉歌单内重复歌曲
+                var seen = Set<String>()
+                playlist.songs = playlist.songs.filter { seen.insert($0.id).inserted }
+                newSongs += playlist.songs.count
+                playlists.append(playlist)
+                newPlaylists += 1
+            }
+        }
+
+        let recentIDs = Set(recent.map(\.id))
+        let extraRecent = backup.recent.filter { !recentIDs.contains($0.id) }
+        recent = Array((recent + extraRecent).prefix(200))
+
+        var newStats = 0
+        for stat in backup.stats {
+            if let i = stats.firstIndex(where: { $0.song.id == stat.song.id }) {
+                stats[i].count = max(stats[i].count, stat.count)
+                stats[i].lastMS = max(stats[i].lastMS, stat.lastMS)
+            } else {
+                stats.append(stat); newStats += 1
+            }
+        }
+
+        save()
+        return SodaImportResult(newPlaylists: newPlaylists, newSongs: newSongs,
+                                newLiked: newLiked, newStats: newStats)
+    }
+}
