@@ -11,6 +11,7 @@ struct CarModeView: View {
     @Environment(\.dismiss) var dismiss
     @State private var showQueue = false
     var body: some View {
+        GeometryReader { geo in
         ZStack {
             Color.black.ignoresSafeArea()
             if let song = player.current {
@@ -20,32 +21,43 @@ struct CarModeView: View {
                         .clipped().blur(radius: 60).opacity(0.55)
                 }
                 .ignoresSafeArea()
-                Color.black.opacity(0.45).ignoresSafeArea()
+                LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.55), .black.opacity(0.85)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
             }
-            VStack(spacing: 18) {
+            VStack(spacing: 12) {
                 HStack {
                     Label("车载模式", systemImage: "car.fill")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(Capsule().fill(.white.opacity(0.12)))
+                        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
                     Spacer()
                     Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 40)).foregroundStyle(.white.opacity(0.8))
-                            .frame(width: 72, height: 72).contentShape(Rectangle())
+                        Image(systemName: "xmark")
+                            .font(.system(size: 20, weight: .bold)).foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 52, height: 52)
+                            .background(Circle().fill(.white.opacity(0.12)))
+                            .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 1))
+                            .contentShape(Circle())
                     }
                     .accessibilityLabel("退出车载模式")
                 }
                 if let song = player.current {
                     CoverImage(cover: song.cover, large: true)
-                        .frame(width: 240, height: 240)
-                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                        .shadow(color: .black.opacity(0.5), radius: 24, y: 10)
+                        .frame(width: geo.size.height > 850 ? 210 : 180,
+                               height: geo.size.height > 850 ? 210 : 180)
+                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            .stroke(.white.opacity(0.16), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.55), radius: 28, y: 14)
                     VStack(spacing: 6) {
-                        Text(song.name).font(.system(size: 32, weight: .bold))
+                        Text(song.name).font(.system(size: 30, weight: .bold))
                             .foregroundStyle(.white).lineLimit(1)
                             .minimumScaleFactor(0.7)
-                        Text(song.artist).font(.system(size: 22))
-                            .foregroundStyle(.white.opacity(0.65)).lineLimit(1)
+                        Text(song.artist).font(.system(size: 19, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                     }
                     CarLyricLine(clock: player.clock)
                     CarProgress(clock: player.clock)
@@ -60,8 +72,9 @@ struct CarModeView: View {
                                         .font(.system(size: 60)).foregroundStyle(.black)
                                 }
                             }
-                            .frame(width: 128, height: 128)
+                            .frame(width: 112, height: 112)
                             .background(Circle().fill(.white))
+                            .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
                             .contentShape(Circle())
                         }
                         .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
@@ -92,7 +105,9 @@ struct CarModeView: View {
                             .font(.system(size: 20)).foregroundStyle(.white.opacity(0.7))
                     }
                     .frame(minHeight: 56)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 20)
+                    .background(Capsule().fill(.white.opacity(0.10)))
+                    .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 1))
                 } else {
                     Spacer()
                     Image(systemName: "car.fill")
@@ -105,9 +120,12 @@ struct CarModeView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 28)
-            .padding(.bottom, 28)
+            .padding(.horizontal, 24)
+            .padding(.top, geo.safeAreaInsets.top + 4)
+            .padding(.bottom, max(geo.safeAreaInsets.bottom, 12))
         }
+        }
+        .ignoresSafeArea()
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueue) { carQueue }
     }
@@ -150,9 +168,10 @@ struct CarModeView: View {
     }
     private func carButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 42)).foregroundStyle(.white)
-                .frame(width: 100, height: 100)
-                .background(Circle().fill(.white.opacity(0.16)))
+            Image(systemName: icon).font(.system(size: 36)).foregroundStyle(.white)
+                .frame(width: 88, height: 88)
+                .background(Circle().fill(.white.opacity(0.14)))
+                .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 1))
                 .contentShape(Circle())
         }
         .accessibilityLabel(label)
@@ -166,9 +185,11 @@ struct CarModeView: View {
                 Text(label).font(.system(size: 15, weight: .semibold))
             }
             .foregroundStyle(active ? tint : .white.opacity(0.75))
-            .frame(maxWidth: .infinity, minHeight: 76)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(active ? tint.opacity(0.22) : .white.opacity(0.12)))
+            .frame(maxWidth: .infinity, minHeight: 72)
+            .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(active ? tint.opacity(0.24) : .white.opacity(0.10)))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(active ? tint.opacity(0.35) : .white.opacity(0.12), lineWidth: 1))
             .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
@@ -214,7 +235,8 @@ private struct CarProgress: View {
     @ObservedObject var clock: PlaybackClock
     @State private var scrubbing: Double?
     var body: some View {
-        let duration = max(clock.duration, 1)
+        let catalog = Double(player.current?.durationMS ?? 0) / 1000
+        let duration = max(catalog > 0 ? catalog : clock.duration, 1)
         let value = scrubbing ?? min(clock.position, duration)
         VStack(spacing: 2) {
             Slider(value: Binding(get: { value },

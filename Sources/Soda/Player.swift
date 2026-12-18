@@ -554,7 +554,17 @@ final class Player: ObservableObject {
                     self.positionStamp = Date()
                     self.lastPositionPublish = now
                 }
-                if let d = self.av?.currentItem?.duration.seconds, d.isFinite, d > 0 { self.duration = d }
+                if let d = self.av?.currentItem?.duration.seconds, d.isFinite, d > 0 {
+                    // A stream can report a wildly wrong duration
+                    // (remaining time then reads nonsense); the
+                    // catalog length wins unless they roughly agree.
+                    let catalog = Double(self.current?.durationMS ?? 0) / 1000
+                    if catalog <= 0 || abs(d - catalog) <= max(10, catalog * 0.1) {
+                        self.duration = d
+                    } else {
+                        self.duration = catalog
+                    }
+                }
                 // Intent, not instantaneous rate: a stall zeroes
                 // the rate, and flipping isPlaying there made the
                 // UI (and every isPlaying gate) treat a buffering
