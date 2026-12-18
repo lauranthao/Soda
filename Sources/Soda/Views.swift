@@ -1779,7 +1779,7 @@ final class SystemVolume: ObservableObject {
 /// path to the device volume; the visible bar is drawn by
 /// SystemVolumeSlider from the observed system value.
 private struct VolumeWriteBridge: UIViewRepresentable {
-    final class Coordinator {
+    final class Writer {
         weak var slider: UISlider?
         func set(_ level: Float) {
             guard let slider else { return }
@@ -1787,7 +1787,7 @@ private struct VolumeWriteBridge: UIViewRepresentable {
             slider.sendActions(for: .valueChanged)
         }
     }
-    let coordinator: Coordinator
+    let writer: Writer
     func makeUIView(context: Context) -> MPVolumeView {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -1796,12 +1796,12 @@ private struct VolumeWriteBridge: UIViewRepresentable {
         view.showsVolumeSlider = true
         view.alpha = 0.01
         view.isUserInteractionEnabled = false
-        coordinator.slider = view.subviews.first { $0 is UISlider } as? UISlider
+        writer.slider = view.subviews.first { $0 is UISlider } as? UISlider
         return view
     }
     func updateUIView(_ uiView: MPVolumeView, context: Context) {
-        if coordinator.slider == nil {
-            coordinator.slider = uiView.subviews.first { $0 is UISlider } as? UISlider
+        if writer.slider == nil {
+            writer.slider = uiView.subviews.first { $0 is UISlider } as? UISlider
         }
     }
 }
@@ -1809,7 +1809,7 @@ private struct VolumeWriteBridge: UIViewRepresentable {
 struct SystemVolumeSlider: View {
     var trackHeight: CGFloat = AppleSliderStyle.trackHeight
     @ObservedObject private var volume = SystemVolume.shared
-    @State private var bridge = VolumeWriteBridge.Coordinator()
+    @State private var bridge = VolumeWriteBridge.Writer()
 
     var body: some View {
         AppleSlider(fraction: Double(volume.value), trackHeight: trackHeight) { fraction in
@@ -1821,7 +1821,7 @@ struct SystemVolumeSlider: View {
             volume.refresh()
         }
         .background {
-            VolumeWriteBridge(coordinator: bridge)
+            VolumeWriteBridge(writer: bridge)
                 .frame(width: 120, height: 32)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
