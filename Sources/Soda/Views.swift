@@ -4859,9 +4859,136 @@ private struct TransportButtonStyle: ButtonStyle {
     }
 }
 
+// Online update: ask GitHub for the newest published release of
+// lauranthao/Soda and compare it with the running build. A release
+// tag may carry a plain version (v0.1.1), a build number
+// (v0.1.0-build110) or both; whichever parts are present take part
+// in the comparison, so a same-version rebuild still counts.
+struct SodaUpdate {
+    let versionLabel: String
+    let notes: String?
+    let downloadURL: URL
+    let releaseURL: URL
+}
+
+enum SodaUpdateChecker {
+    static let websiteURL = URL(string: "https://lauranthao.github.io/Soda/")!
+    static let repositoryURL = URL(string: "https://github.com/lauranthao/Soda")!
+    private static let latestReleaseURL =
+        URL(string: "https://api.github.com/repos/lauranthao/Soda/releases/latest")!
+
+    static var currentVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+    }
+    static var currentBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+    }
+
+    private struct Release: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let browserDownloadURL: URL
+            enum CodingKeys: String, CodingKey {
+                case name
+                case browserDownloadURL = "browser_download_url"
+            }
+        }
+        let tagName: String
+        let name: String?
+        let body: String?
+        let htmlURL: URL
+        let assets: [Asset]
+        enum CodingKeys: String, CodingKey {
+            case tagName = "tag_name"
+            case name, body, assets
+            case htmlURL = "html_url"
+        }
+    }
+
+    enum CheckError: LocalizedError {
+        case noRelease
+        case badResponse(Int)
+        var errorDescription: String? {
+            switch self {
+            case .noRelease: return "还没有发布过发行版。"
+            case .badResponse(let code): return "GitHub 返回了 \(code)，稍后再试。"
+            }
+        }
+    }
+
+    /// Returns the newer release, or nil when already up to date.
+    static func check() async throws -> SodaUpdate? {
+        var request = URLRequest(url: latestReleaseURL)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Soda/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        request.timeoutInterval = 15
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            if http.statusCode == 404 { throw CheckError.noRelease }
+            throw CheckError.badResponse(http.statusCode)
+        }
+        let release = try JSONDecoder().decode(Release.self, from: data)
+        guard isNewer(tag: release.tagName) else { return nil }
+        let package = release.assets.first { $0.name.lowercased().hasSuffix(".ipa") }
+        let notes = release.body?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return SodaUpdate(
+            versionLabel: release.name?.isEmpty == false ? release.name! : release.tagName,
+            notes: notes?.isEmpty == true ? nil : notes,
+            downloadURL: package?.browserDownloadURL ?? release.htmlURL,
+            releaseURL: release.htmlURL)
+    }
+
+    private static func isNewer(tag: String) -> Bool {
+        let lowered = tag.lowercased()
+        let releaseBuild = firstNumber(in: lowered, pattern: #"build[-_ ]?(\d+)"#)
+        let currentBuildNumber = Int(currentBuild) ?? 0
+        if let core = versionCore(in: lowered) {
+            let current = versionCore(in: currentVersion) ?? [0, 0, 0]
+            if core != current { return core.lexicographicallyPrecedes(current) == false }
+            // Same version: only a higher build number is an update.
+            guard let releaseBuild else { return false }
+            return releaseBuild > currentBuildNumber
+        }
+        if let releaseBuild { return releaseBuild > currentBuildNumber }
+        // Unrecognised tag shape: surface it rather than hide a release.
+        return lowered != "v\(currentVersion)" && lowered != currentVersion
+    }
+
+    private static func versionCore(in text: String) -> [Int]? {
+        guard let match = firstMatch(in: text, pattern: #"(\d+)\.(\d+)(?:\.(\d+))?"#) else {
+            return nil
+        }
+        var parts = [match[1], match[2]].compactMap { $0.flatMap(Int.init) }
+        parts.append(match.count > 3 ? (match[3].flatMap(Int.init) ?? 0) : 0)
+        return parts
+    }
+
+    private static func firstNumber(in text: String, pattern: String) -> Int? {
+        firstMatch(in: text, pattern: pattern)?[1].flatMap(Int.init)
+    }
+
+    private static func firstMatch(in text: String, pattern: String) -> [String?]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(
+                in: text, range: NSRange(text.startIndex..., in: text)) else {
+            return nil
+        }
+        return (0..<match.numberOfRanges).map { index in
+            let range = match.range(at: index)
+            guard range.location != NSNotFound,
+                  let swiftRange = Range(range, in: text) else { return nil }
+            return String(text[swiftRange])
+        }
+    }
+}
+
 struct SettingsView: View {
     @EnvironmentObject var player: Player
+    @Environment(\.openURL) private var openURL
     @State private var message: String?
+    @State private var checkingUpdate = false
+    @State private var availableUpdate: SodaUpdate?
     @State private var updatingSource = false
     @State private var checkingLines = false
     @State private var lineResults: [NativeLine: NativeLineProbeResult] = [:]
@@ -5098,7 +5225,68 @@ struct SettingsView: View {
                 .ambientCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("关于")) {
-                    HStack { Text("Soda"); Spacer(); Text("0.1.0").foregroundStyle(.secondary) }
+                    HStack {
+                        Text("Soda"); Spacer()
+                        Text("\(SodaUpdateChecker.currentVersion) (\(SodaUpdateChecker.currentBuild))")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack { Text("发行人"); Spacer(); Text("HAo Studio").foregroundStyle(.secondary) }
+                    Link(destination: SodaUpdateChecker.websiteURL) {
+                        HStack {
+                            Text("官网"); Spacer()
+                            Text("lauranthao.github.io/Soda")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    Link(destination: SodaUpdateChecker.repositoryURL) {
+                        HStack {
+                            Text("GitHub"); Spacer()
+                            Text("github.com/lauranthao/Soda")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    Button {
+                        checkForUpdate()
+                    } label: {
+                        HStack {
+                            Label("检查更新", systemImage: "arrow.down.circle")
+                            Spacer()
+                            if checkingUpdate { ProgressView() }
+                        }
+                    }.disabled(checkingUpdate)
+                    if let availableUpdate {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("新版本 \(availableUpdate.versionLabel)")
+                                .font(.headline)
+                            if let notes = availableUpdate.notes, !notes.isEmpty {
+                                Text(notes)
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(6)
+                            }
+                            HStack(spacing: 12) {
+                                Button {
+                                    openURL(availableUpdate.downloadURL)
+                                } label: {
+                                    Label("下载更新", systemImage: "arrow.down.to.line")
+                                        .font(.body.weight(.semibold))
+                                }
+                                Button("查看发行页") {
+                                    openURL(availableUpdate.releaseURL)
+                                }
+                            }
+                            Text("下载后用 TrollStore 或自签工具安装，覆盖旧版即可，歌单和喜欢不会丢。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
                     Text("无登录，歌单和喜欢都存在本机。")
                         .font(.caption).foregroundStyle(.secondary)
                     } label: {
@@ -5172,6 +5360,22 @@ struct SettingsView: View {
             } catch {
                 message = "导入失败：\(error.localizedDescription)"
             }
+        }
+    }
+    private func checkForUpdate() {
+        checkingUpdate = true
+        Task {
+            do {
+                if let update = try await SodaUpdateChecker.check() {
+                    availableUpdate = update
+                } else {
+                    availableUpdate = nil
+                    message = "已是最新版（\(SodaUpdateChecker.currentVersion) build \(SodaUpdateChecker.currentBuild)）。"
+                }
+            } catch {
+                message = "检查更新失败：\(error.localizedDescription)"
+            }
+            checkingUpdate = false
         }
     }
     private func updateSource() {
