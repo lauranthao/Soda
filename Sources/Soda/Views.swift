@@ -1,18 +1,19 @@
 import SwiftUI
 import UIKit
 import AVKit
+import AVFoundation
 import MediaPlayer
 import UniformTypeIdentifiers
 import CoreImage
 import PhotosUI
 
-let sodaColor = Color(red: 0.925, green: 0.286, blue: 0.286) // accent #EC4949
-let sodaDeep = Color(red: 0.788, green: 0.161, blue: 0.161) // #C92929
-let sodaLight = Color(red: 0.973, green: 0.357, blue: 0.357) // #F75959
+let sodaColor = Color(red: 0.898, green: 0.278, blue: 0.302) // accent #E5474D
+let sodaDeep = Color(red: 0.761, green: 0.180, blue: 0.220) // #C22E38
+let sodaLight = Color(red: 0.937, green: 0.388, blue: 0.408) // #EF6368
 // Settings controls use a muted version of the accent: the full
 // saturated red on every switch and picker value shouted against
 // the pale ambient wash.
-let sodaMuted = Color(red: 0.87, green: 0.43, blue: 0.43)
+let sodaMuted = Color(red: 0.84, green: 0.45, blue: 0.47)
 var sodaGradient: LinearGradient {
     LinearGradient(colors: [sodaLight, sodaColor, sodaDeep],
                    startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -278,7 +279,7 @@ struct DetailHero<Actions: View>: View {
                                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
                         }
                     }
-                    .shadow(color: .black.opacity(0.26), radius: 28, y: 16)
+                    .shadow(color: .black.opacity(0.20), radius: 20, y: 12)
                 Text(title).font(.title2.bold()).tracking(-0.5)
                     .multilineTextAlignment(.center).lineLimit(2)
                     .padding(.top, 24).padding(.horizontal, SodaLayout.inset)
@@ -322,11 +323,11 @@ struct PlayShuffleActions: View {
             } label: {
                 Label("播放", systemImage: "play.fill")
                     .font(.body.weight(.semibold)).tracking(-0.2)
-                    .frame(maxWidth: .infinity).frame(height: 60)
+                    .frame(maxWidth: .infinity).frame(height: 54)
                     .foregroundStyle(.white)
                     .background(sodaGradient, in: Capsule())
                     .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
-                    .shadow(color: sodaColor.opacity(0.3), radius: 14, y: 6)
+                    .shadow(color: sodaColor.opacity(0.22), radius: 10, y: 4)
             }
             .buttonStyle(.plain).disabled(songs.isEmpty)
             Button {
@@ -335,11 +336,11 @@ struct PlayShuffleActions: View {
             } label: {
                 Label("随机播放", systemImage: "shuffle")
                     .font(.body.weight(.semibold)).tracking(-0.2)
-                    .frame(maxWidth: .infinity).frame(height: 60)
+                    .frame(maxWidth: .infinity).frame(height: 54)
                     .foregroundStyle(sodaColor)
                     .background(.regularMaterial, in: Capsule())
                     .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.16), radius: 12, y: 6)
+                    .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
             }
             .buttonStyle(.plain).disabled(songs.isEmpty)
         }
@@ -595,10 +596,21 @@ struct CoverImage: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                ZStack { sodaColor.opacity(0.15); Image(systemName: "music.note").foregroundStyle(sodaColor) }
+                ZStack { Color.primary.opacity(0.06); Image(systemName: "music.note").foregroundStyle(.tertiary) }
             }
         }
-        .task(id: (cover ?? "") + (large ? "#hd" : "")) { image = await CoverCache.shared.image(for: cover, large: large) }
+        .task(id: (cover ?? "") + (large ? "#hd" : "")) {
+            // A changed cover must not keep showing the previous
+            // song while loading, and a slow stale load must not
+            // land over the new one.
+            if let seeded = CoverCache.shared.peek(cover, large: large) {
+                image = seeded
+            } else if image != nil {
+                image = nil
+            }
+            let loaded = await CoverCache.shared.image(for: cover, large: large)
+            if !Task.isCancelled { image = loaded }
+        }
     }
 }
 
@@ -649,6 +661,8 @@ struct CoverView: View {
         CoverImage(cover: song.cover)
             .frame(width: size, height: size).clipped()
             .clipShape(RoundedRectangle(cornerRadius: size > 60 ? 18 : 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: size > 60 ? 18 : 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
     }
 }
 
@@ -676,7 +690,7 @@ struct SongRow: View {
                 CoverView(song: song, size: SodaLayout.trackArtwork)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(song.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
+                Text(song.name).font(.body.weight(.medium)).tracking(-0.2).lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundStyle(player.current?.id == song.id ? sodaColor : .primary)
                 Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
@@ -713,7 +727,7 @@ struct SongRow: View {
         .background {
             if player.current?.id == song.id {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LinearGradient(colors: [sodaColor.opacity(0.12), sodaColor.opacity(0.05)],
+                    .fill(LinearGradient(colors: [sodaColor.opacity(0.09), sodaColor.opacity(0.035)],
                                          startPoint: .leading, endPoint: .trailing))
             }
         }
@@ -744,7 +758,7 @@ struct SongRow: View {
                     }
                 } label: { Label("看专辑", systemImage: "square.stack") }
             }
-            Button { player.play(song, in: list); player.switchSource() } label: {
+            Button { player.switchSource(song, in: list) } label: {
                 Label("换个平台播", systemImage: "arrow.triangle.2.circlepath")
             }
             Button { showComments = true } label: { Label("评论", systemImage: "text.bubble") }
@@ -776,6 +790,7 @@ struct SearchView: View {
     @State private var searched = false
     @State private var generation = 0
     @State private var tab = 0
+    @State private var searchedKeyword = ""
     @State private var platformPages: [String: Int] = [:]
     @State private var hasMore = false
     @State private var loadingMore = false
@@ -997,7 +1012,9 @@ struct SearchView: View {
         UserDefaults.standard.set(history, forKey: "soda.searchHistory")
     }
     func runSearch() {
+        tab = 0
         let key = keyword.trimmingCharacters(in: .whitespaces)
+        searchedKeyword = key
         guard !key.isEmpty else {
             results = []; artists = []; albums = []; playlists = []
             searched = false; failedPlatforms = []; hasMore = false; platformPages = [:]
@@ -1030,7 +1047,7 @@ struct SearchView: View {
         }
     }
     func loadMore() {
-        let key = keyword.trimmingCharacters(in: .whitespaces)
+        let key = searchedKeyword
         guard !key.isEmpty, hasMore, !loadingMore else { return }
         loadingMore = true
         let gen = generation
@@ -1158,7 +1175,8 @@ struct LibraryView: View {
                         }
                     }
                     .onDelete { offsets in
-                        for i in offsets { library.deletePlaylist(library.playlists[i].id) }
+                        let ids = offsets.map { library.playlists[$0].id }
+                        ids.forEach { library.deletePlaylist($0) }
                     }
                 }
                 .listRowBackground(Color.clear)
@@ -1390,7 +1408,7 @@ struct SongListView: View {
                     .listRowBackground(Color.clear)
                     if downloading {
                         Section {
-                            let current = songs.compactMap { player.downloadProgress[$0.id] }.first ?? 0
+                            let current = max(0, songs.compactMap { player.downloadProgress[$0.id] }.first ?? 0)
                             let overall = downloadTotal > 0
                                 ? (Double(downloadDone) + current) / Double(downloadTotal) : 0
                             VStack(alignment: .leading, spacing: 6) {
@@ -1504,7 +1522,8 @@ struct DownloadsView: View {
                 List {
                     ForEach(library.downloads) { song in SongRow(song: song, list: library.downloads) }
                         .onDelete { offsets in
-                            for i in offsets { library.deleteDownload(library.downloads[i]) }
+                            let songs = offsets.map { library.downloads[$0] }
+                            songs.forEach { library.deleteDownload($0) }
                         }
                         .listRowBackground(Color.clear)
                 }.listStyle(.plain)
@@ -1725,22 +1744,89 @@ private struct AppleControlMetrics {
     }
 }
 
-private struct SystemVolumeSlider: UIViewRepresentable {
-    final class AlignedVolumeView: MPVolumeView {
-        override func volumeSliderRect(forBounds bounds: CGRect) -> CGRect { bounds }
+// System volume, one source of truth: the value shown is always
+// AVAudioSession.outputVolume, observed live so hardware buttons
+// and Control Center move the bar too. Dragging writes back
+// through a real MPVolumeView slider (the only public route to
+// the device volume). The bare MPVolumeView alone could sit at
+// zero on entry: created before the session was active, its
+// internal slider never refreshed until first touched.
+@MainActor
+final class SystemVolume: ObservableObject {
+    static let shared = SystemVolume()
+    @Published private(set) var value: Float
+    private var observation: NSKeyValueObservation?
+
+    init() {
+        let session = AVAudioSession.sharedInstance()
+        value = session.outputVolume
+        observation = session.observe(\.outputVolume, options: [.initial, .new]) { [weak self] session, _ in
+            let level = session.outputVolume
+            Task { @MainActor in self?.value = level }
+        }
     }
+
+    func refresh() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        value = AVAudioSession.sharedInstance().outputVolume
+    }
+
+    func show(_ level: Float) { value = min(max(level, 0), 1) }
+}
+
+/// Hidden MPVolumeView kept in the hierarchy purely as the write
+/// path to the device volume; the visible bar is drawn by
+/// SystemVolumeSlider from the observed system value.
+private struct VolumeWriteBridge: UIViewRepresentable {
+    final class Coordinator {
+        weak var slider: UISlider?
+        func set(_ level: Float) {
+            guard let slider else { return }
+            slider.setValue(level, animated: false)
+            slider.sendActions(for: .valueChanged)
+        }
+    }
+    let coordinator: Coordinator
     func makeUIView(context: Context) -> MPVolumeView {
-        let view = AlignedVolumeView(frame: CGRect(x: 0, y: 0, width: 200, height: 32))
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 120, height: 32))
         view.showsRouteButton = false
-        view.tintColor = .white
+        view.showsVolumeSlider = true
+        view.alpha = 0.01
+        view.isUserInteractionEnabled = false
+        coordinator.slider = view.subviews.first { $0 is UISlider } as? UISlider
         return view
     }
     func updateUIView(_ uiView: MPVolumeView, context: Context) {
-        uiView.tintColor = .white
+        if coordinator.slider == nil {
+            coordinator.slider = uiView.subviews.first { $0 is UISlider } as? UISlider
+        }
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: MPVolumeView,
-                      context: Context) -> CGSize {
-        CGSize(width: proposal.width ?? 200, height: 32)
+}
+
+struct SystemVolumeSlider: View {
+    var trackHeight: CGFloat = AppleSliderStyle.trackHeight
+    @ObservedObject private var volume = SystemVolume.shared
+    @State private var bridge = VolumeWriteBridge.Coordinator()
+
+    var body: some View {
+        AppleSlider(fraction: Double(volume.value), trackHeight: trackHeight) { fraction in
+            let level = Float(fraction)
+            volume.show(level)
+            bridge.set(level)
+        } onEnded: { fraction in
+            bridge.set(Float(fraction))
+            volume.refresh()
+        }
+        .background {
+            VolumeWriteBridge(coordinator: bridge)
+                .frame(width: 120, height: 32)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .onAppear { volume.refresh() }
     }
 }
 
@@ -1956,7 +2042,10 @@ struct PlayerView: View {
             .simultaneousGesture(dismissDrag(
                 pageHeight: geo.size.height,
                 excludedBottomHeight: (panel == .lyrics
-                    ? metrics.controlsHeight : metrics.utilityHeight) + 32))
+                    ? metrics.controlsHeight : metrics.utilityHeight) + 32,
+                // Down-swipe closes only from the cover state; in
+                // lyrics/queue/comments a downward drag is scroll.
+                allowDown: panel == .lyrics && !showLyrics))
         }
         .preferredColorScheme(.dark)
         .fullScreenCover(isPresented: $showCarMode) {
@@ -2218,7 +2307,8 @@ struct PlayerView: View {
     }
 
     private func dismissDrag(pageHeight: CGFloat = 0,
-                             excludedBottomHeight: CGFloat = 0) -> some Gesture {
+                             excludedBottomHeight: CGFloat = 0,
+                             allowDown: Bool = true) -> some Gesture {
         DragGesture(minimumDistance: 24).onEnded { value in
             // A drag that started on the progress bar is a scrub,
             // however far right it travelled. The end timestamp
@@ -2236,7 +2326,7 @@ struct PlayerView: View {
             // the player page; vertical lyric scrolling keeps its
             // own gesture via simultaneous use, and the scrubber is
             // excluded above.
-            if h > 90 || (w > 80 && w > abs(h) * 1.5) { dismiss() }
+            if (allowDown && h > 90 && h > abs(w)) || (w > 80 && w > abs(h) * 1.5) { dismiss() }
         }
     }
 
@@ -3059,7 +3149,6 @@ private struct TransportButtonStyle: ButtonStyle {
 
 struct SettingsView: View {
     @EnvironmentObject var player: Player
-    @State private var quality: Quality = .master
     @State private var message: String?
     @State private var updatingSource = false
     @State private var checkingLines = false
@@ -3095,10 +3184,11 @@ struct SettingsView: View {
             Form {
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("音质")) {
-                    Picker("播放音质", selection: $quality) {
+                    Picker("播放音质", selection: Binding(
+                        get: { player.quality },
+                        set: { player.setQuality($0) })) {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
-                    .onChange(of: quality) { new in player.setQuality(new) }
                     Picker("下载音质", selection: $player.downloadQuality) {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
@@ -3273,6 +3363,7 @@ struct SettingsView: View {
                     Toggle("听歌周报推送（每周一）", isOn: $weeklyReport).controlSize(.small)
                         .onChange(of: weeklyReport) { on in
                             if on { Library.shared.scheduleWeeklyReport() }
+                            else { Library.shared.cancelWeeklyReport() }
                         }
                     Button { exportBackup() } label: {
                         Label("导出歌单数据", systemImage: "square.and.arrow.up")
@@ -3334,7 +3425,6 @@ struct SettingsView: View {
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
-            .onAppear { quality = player.quality }
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好") { message = nil }
             } message: { Text(message ?? "") }
@@ -4166,6 +4256,7 @@ struct StorageSpaceView: View {
                 }
             }
             await MainActor.run {
+                if key == "downloads" { Library.shared.clearDownloadRecords() }
                 clearing = false
                 Task { await reload() }
             }

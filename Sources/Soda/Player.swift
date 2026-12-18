@@ -40,12 +40,16 @@ final class Player: ObservableObject {
     @Published var lyricsLoading = false
     @Published var error: String?
     @Published var shuffle = false {
-        didSet { if shuffle != oldValue { clearPreparedNext() } }
+        didSet {
+            if shuffle { repeatOne = false }
+            if shuffle != oldValue { clearPreparedNext() }
+        }
     }
     @Published var eqPreset: EQPreset = EQPreset(rawValue: UserDefaults.standard.string(forKey: "eqPreset") ?? "") ?? .off {
         didSet {
             UserDefaults.standard.set(eqPreset.rawValue, forKey: "eqPreset")
             eqState.set(eqPreset)
+            clearPreparedNext()
             // Swapping an audio mix on an already-playing item
             // mutes it; rebuild the item at the same position with
             // the tap attached before playback instead.
@@ -56,7 +60,9 @@ final class Player: ObservableObject {
         }
     }
     private let eqState = EQState()
-    @Published var repeatOne = false
+    @Published var repeatOne = false {
+        didSet { if repeatOne { shuffle = false } }
+    }
     /// Remote-command playback rate; 1 is normal speed.
     @Published var playbackRate: Double = 1
     private var seekTask: Task<Void, Never>?
@@ -92,7 +98,7 @@ final class Player: ObservableObject {
             updateNowPlaying()
         }
     }
-    @Published var volume: Float = 0.7 { didSet { applyVolume() } }
+    @Published var volume: Float = 1 { didSet { applyVolume() } }
     /// Loudness leveling across platforms: each source masters at
     /// a slightly different level, so a fixed per-platform gain
     /// keeps switches from jumping. Applied on top of the user
@@ -152,12 +158,17 @@ final class Player: ObservableObject {
     }
     private func fadeOutAndPause() async {
         guard let av, isPlaying else { return }
+        let songID = current?.id
         let from = av.volume
         let steps = 50
         for step in 1...steps {
+            // A song change mid-fade must not inherit the fade:
+            // the new song keeps its volume and keeps playing.
+            guard current?.id == songID, wantsPlay else { applyVolume(); return }
             av.volume = from * Float(1 - Double(step) / Double(steps))
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+        guard current?.id == songID else { applyVolume(); return }
         cancelMix(); av.pause(); isPlaying = false; wantsPlay = false; isLoading = false
         applyVolume(); updateNowPlaying(); savePlaybackPosition(force: true)
     }
@@ -177,6 +188,7 @@ final class Player: ObservableObject {
     func setQuality(_ new: Quality) {
         guard new != quality else { return }
         quality = new
+        clearPreparedNext()
         guard let song = current, song.localFile == nil else { return }
         let now = av?.currentTime().seconds ?? position
         let resume = now.isFinite && now > 0 ? now : position
@@ -321,6 +333,7 @@ final class Player: ObservableObject {
         lastPositionPublish = restored
         lastProgressSave = restored
         isPlaying = false
+        updateNowPlaying()
         // Lyrics ready for the restored song without waiting for play.
         lyricsLoading = true
         let song = saved.song
@@ -414,14 +427,20 @@ final class Player: ObservableObject {
                 switch type {
                 case .began:
                     self.wasPlayingBeforeInterruption = self.wantsPlay
+                    self.cancelMix()
+                    self.av?.pause()
+                    self.isPlaying = false
+                    self.updateNowPlaying()
                 case .ended:
-                    if self.wasPlayingBeforeInterruption, shouldResume {
-                        self.wantsPlay = true
+                    if self.wasPlayingBeforeInterruption, shouldResume, self.wantsPlay {
                         self.recoverAudio()
                         self.playAtRate()
                         self.isPlaying = true
-                        self.updateNowPlaying()
+                    } else {
+                        self.isPlaying = false
+                        if !shouldResume { self.wantsPlay = false }
                     }
+                    self.updateNowPlaying()
                     self.wasPlayingBeforeInterruption = false
                 @unknown default:
                     break
@@ -445,8 +464,10 @@ final class Player: ObservableObject {
             Task { @MainActor in
                 guard let self, self.wantsPlay else { return }
                 self.wantsPlay = false
+                self.cancelMix()
                 self.av?.pause()
                 self.isPlaying = false
+                self.isLoading = false
                 self.savePlaybackPosition(force: true)
                 self.updateNowPlaying()
             }
@@ -484,12 +505,14 @@ final class Player: ObservableObject {
 
     /// One-tap source switch: same song from another platform,
     /// tight matching with version markers excluded.
-    func switchSource() {
-        guard let song = current, song.localFile == nil else { return }
-        let resume = position
+    func switchSource(_ target: Song? = nil, in list: [Song]? = nil) {
+        guard let song = target ?? current, song.localFile == nil else { return }
+        if let list, !list.isEmpty { queue = list }
+        let sameSong = song.id == current?.id
+        let resume = sameSong ? position : 0
         error = nil
-        Task { await start(song, resumeAt: resume, autoplay: true,
-                           countPlay: false, loadLyrics: false, crossOnly: true) }
+        Task { await start(song, resumeAt: resume, autoplay: sameSong ? wantsPlay : true,
+                           countPlay: false, loadLyrics: !sameSong, crossOnly: true) }
     }
 
     private func makeItem(url: URL) -> AVPlayerItem {
@@ -1103,6 +1126,7 @@ final class Player: ObservableObject {
     }
     private func cancelMix() {
         mixGeneration += 1
+        let oldEnded = mixOldEnded
         mixOldEnded = false
         guard mixing else { return }
         mixTask?.cancel()
@@ -1111,8 +1135,13 @@ final class Player: ObservableObject {
         fadePlayer = nil
         mixing = false
         applyVolume()
+        // The outgoing song already finished under the fade and
+        // its end signal was consumed by the mix: advance now or
+        // playback sits silent with no event left to move it.
+        if oldEnded, wantsPlay { next(auto: true) }
     }
     func toggle() {
+        seekTask?.cancel(); seekTask = nil
         guard let av else {
             if let current {
                 let resume = position
@@ -1130,10 +1159,11 @@ final class Player: ObservableObject {
         savePlaybackPosition(force: true)
         updateNowPlaying()
     }
-    func seek(_ seconds: Double) {
+    func seek(_ rawSeconds: Double) {
         cancelMix()
         mixAttemptedFromID = nil
-        plannedNextID = nil
+        let ceiling = duration > 1 ? duration - 0.5 : rawSeconds
+        let seconds = min(max(rawSeconds, 0), max(ceiling, 0))
         av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
         position = seconds; positionStamp = Date(); lastPositionPublish = seconds
         refreshActiveLyric(at: seconds)
@@ -1149,20 +1179,20 @@ final class Player: ObservableObject {
             updateNowPlaying(); savePlaybackPosition(force: true)
             return
         }
-        if auto && repeatOne { Task { await start(current) }; return }
+        if auto && repeatOne { Task { await start(current, autoplay: true) }; return }
         // Advance to the planned song: in shuffle the prepared
         // deck was armed for that pick, and re-rolling here
         // threw it away and resolved fresh at the seam.
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
         let nextSong = upcomingSong() ?? queue[(idx + 1) % queue.count]
-        Task { await start(nextSong) }
+        Task { await start(nextSong, autoplay: auto || wantsPlay) }
     }
     func previous() {
         guard let current, !queue.isEmpty else { return }
         if position > 3 { seek(0); return }
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
         let prevSong = queue[(idx - 1 + queue.count) % queue.count]
-        Task { await start(prevSong) }
+        Task { await start(prevSong, autoplay: wantsPlay) }
     }
     private func recoverAudio() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
@@ -1384,7 +1414,15 @@ final class Player: ObservableObject {
     /// Songs currently downloading, for the downloads page list.
     @Published var downloadSongs: [String: Song] = [:]
 
+    private var downloadTasks: [String: Task<Song, Error>] = [:]
     func download(_ song: Song) async throws -> Song {
+        if let running = downloadTasks[song.id] { return try await running.value }
+        let task = Task { @MainActor in try await self.performDownload(song) }
+        downloadTasks[song.id] = task
+        defer { downloadTasks[song.id] = nil }
+        return try await task.value
+    }
+    private func performDownload(_ song: Song) async throws -> Song {
         downloadProgress[song.id] = 0
         downloadSongs[song.id] = song
         defer { downloadProgress[song.id] = nil; downloadSongs[song.id] = nil }

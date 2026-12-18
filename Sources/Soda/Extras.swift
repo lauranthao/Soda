@@ -177,8 +177,8 @@ struct CarModeView: View {
         HStack(spacing: m.s(14)) {
             Image(systemName: "speaker.fill")
                 .font(.system(size: m.font(20))).foregroundStyle(.white.opacity(0.7))
-            Slider(value: $player.volume, in: 0...1)
-                .tint(.white)
+            SystemVolumeSlider(trackHeight: max(6, m.s(8)))
+                .frame(height: max(44, m.s(56)))
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: m.font(20))).foregroundStyle(.white.opacity(0.7))
         }
@@ -651,8 +651,8 @@ struct RingtoneView: View {
             }
             .task { await loadSource() }
             .onDisappear { stopPreview() }
-            .onChange(of: length) { _ in clampRange() }
-            .onChange(of: start) { _ in clampRange() }
+            .onChange(of: length) { _ in exportedURL = nil; clampRange() }
+            .onChange(of: start) { _ in exportedURL = nil; clampRange() }
         }
     }
 

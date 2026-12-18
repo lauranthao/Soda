@@ -93,6 +93,24 @@ final class Library: ObservableObject {
         try? FileManager.default.removeItem(at: Self.coverURL(cover))
         playlists[i].coverFile = nil; save()
     }
+    /// Storage page cleared the download files: drop the records
+    /// too and strip stale local paths everywhere, or the songs
+    /// stay listed with no file and no way to download again.
+    func clearDownloadRecords() {
+        downloads.removeAll()
+        func strip(_ songs: inout [Song]) {
+            for i in songs.indices where songs[i].localFile != nil {
+                songs[i].localFile = nil
+            }
+        }
+        strip(&liked); strip(&recent)
+        for i in playlists.indices { strip(&playlists[i].songs) }
+        save()
+    }
+    func cancelWeeklyReport() {
+        UNUserNotificationCenter.current()
+            .removePendingNotificationRequests(withIdentifiers: ["soda.weeklyReport"])
+    }
     func addDownload(_ song: Song) {
         downloads.removeAll { $0.id == song.id }
         downloads.insert(song, at: 0); save()

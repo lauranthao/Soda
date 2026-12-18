@@ -331,22 +331,27 @@ enum SearchService {
         // Share text carries a short link (163cn.tv / c6.y.qq.com) with
         // no playlist id in it; follow the redirect first, the final
         // URL carries the id.
-        if let link = firstMatch(trimmed, pattern: #"(https?://[^\s]+)"#),
-           link.contains("163cn.tv") || link.contains("c6.y.qq.com")
-            || link.contains("t.cn") || link.contains("url.cn") {
+        if let rawLink = firstMatch(trimmed, pattern: #"(https?://[^\s]+)"#) {
+            // Share text often glues punctuation to the link.
+            let link = rawLink.trimmingCharacters(
+                in: CharacterSet(charactersIn: "，。；：、）】》」』”’.,;:!?)]}>"))
+            if link.contains("163cn.tv") || link.contains("c6.y.qq.com")
+            || link.contains("t.cn") || link.contains("url.cn")
+            || link.contains("spotify.link") || link.contains("v.douyin.com") {
             // Only short links need redirect following. Following a
             // full platform link can land on a login/region page and
             // lose the playlist id that was already in the link.
             let resolved = await resolveRedirect(link)
             if resolved != link { trimmed = resolved }
+            }
         }
         if trimmed.contains("music.163.com") || trimmed.contains("163cn.tv") {
-            guard let id = firstMatch(trimmed, pattern: #"id=(\d+)"#) ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
+            guard let id = firstMatch(trimmed, pattern: #"(?<![A-Za-z])id=(\d+)"#) ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
             else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
             return try await neteasePlaylist(id)
         }
         if trimmed.contains("y.qq.com") || trimmed.contains("qq.com") {
-            guard let id = firstMatch(trimmed, pattern: #"id=(\d+)"#) ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
+            guard let id = firstMatch(trimmed, pattern: #"(?<![A-Za-z])id=(\d+)"#) ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
                     ?? firstMatch(trimmed, pattern: #"disstid=(\d+)"#)
             else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
             return try await qqPlaylist(id)
@@ -359,10 +364,10 @@ enum SearchService {
             return try await kugouPlaylist(id)
         }
         if trimmed.contains("kuwo.cn") || trimmed.contains("bodian") {
-            guard let id = firstMatch(trimmed, pattern: #"pid=(\d+)"#)
+            guard let id = firstMatch(trimmed, pattern: #"(?<![A-Za-z])pid=(\d+)"#)
                     ?? firstMatch(trimmed, pattern: #"playlist_detail/(\d+)"#)
                     ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
-                    ?? firstMatch(trimmed, pattern: #"id=(\d+)"#)
+                    ?? firstMatch(trimmed, pattern: #"(?<![A-Za-z])id=(\d+)"#)
             else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
             return try await kuwoPlaylist(id, bodian: trimmed.contains("bodian"))
         }
@@ -384,9 +389,12 @@ enum SearchService {
             return try await spotifyPlaylist(id)
         }
         if trimmed.contains("youtube.com") || trimmed.contains("youtu.be") {
-            guard let id = firstMatch(trimmed, pattern: #"list=([A-Za-z0-9_-]+)"#)
+            guard let id = firstMatch(trimmed, pattern: #"(?<![A-Za-z])list=([A-Za-z0-9_-]+)"#)
             else { throw SodaError.message("没找到歌单 ID，链接里要有 list=") }
             return try await youtubePlaylist(id)
+        }
+        if trimmed.contains("http://") || trimmed.contains("https://") {
+            throw SodaError.message("这个链接暂时认不出来，换个平台的歌单链接试试")
         }
         // Text lines: "歌名 - 歌手" per line, unified search match.
         let lines = trimmed.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
