@@ -1988,6 +1988,29 @@ enum PlayerStyle: String, CaseIterable, Identifiable {
     }
 }
 
+// Spinning record wrapper. The angle state lives here, not in
+// PlayerView: updating it 20 times a second used to re-render
+// the whole player page, which broke the top-bar menu in the
+// vinyl and turntable styles (items would not respond).
+struct DiscSpin<Content: View>: View {
+    let spinning: Bool
+    @ViewBuilder var content: () -> Content
+    @State private var angle: Double = 0
+
+    var body: some View {
+        content()
+            .rotationEffect(.degrees(angle))
+            .task(id: spinning) {
+                guard spinning else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(50)) }
+                    catch { return }
+                    angle += 2.25
+                }
+            }
+    }
+}
+
 struct PlayerView: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
@@ -2027,7 +2050,6 @@ struct PlayerView: View {
     @State private var backdropSecondary: Color = .black
     @State private var backdropDrift = false
     @AppStorage("soda.playerStyle") private var playerStyleRaw = PlayerStyle.classic.rawValue
-    @State private var discAngle: Double = 0
     @ObservedObject private var systemVolume = SystemVolume.shared
     @State private var knobWriter = VolumeWriteBridge.Writer()
     @State private var knobStartLevel: Float?
@@ -2916,14 +2938,6 @@ struct PlayerView: View {
         .clipped()
         .foregroundStyle(.white)
         .onAppear { SystemVolume.shared.refresh() }
-        .task(id: "\(playerStyle.rawValue)-\(player.isPlaying)") {
-            guard player.isPlaying, !reduceMotion,
-                  playerStyle == .vinyl || playerStyle == .turntable else { return }
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-                discAngle += 2.25
-            }
-        }
     }
 
     // MARK: - Styled lyrics / queue / comments pages
@@ -3489,6 +3503,7 @@ struct PlayerView: View {
                           creamLabel: Bool) -> some View {
         let labelSide = side * 0.35
         return ZStack {
+            DiscSpin(spinning: player.isPlaying && !reduceMotion) {
             ZStack {
                 Circle().fill(RadialGradient(
                     colors: [Color(white: 0.17), Color(white: 0.05), .black],
@@ -3559,7 +3574,7 @@ struct PlayerView: View {
                     .offset(x: -side * 0.335, y: side * 0.335)
             }
             .frame(width: side, height: side)
-            .rotationEffect(.degrees(discAngle))
+            }
             Circle().fill(AngularGradient(
                 stops: [
                     .init(color: .clear, location: 0),
