@@ -243,6 +243,9 @@ struct RingtoneView: View {
     @State private var start: Double = 0
     @State private var length: Double = 30
     @State private var busy = false
+    @State private var stage = ""
+    @State private var previewing = false
+    @State private var previewTask: Task<Void, Never>?
     @State private var exported: URL?
     @State private var message: String?
     private var total: Double { max(player.duration, 1) }
@@ -289,10 +292,17 @@ struct RingtoneView: View {
                 }
                 Section {
                     Button {
+                        if previewing { stopPreview() } else { preview() }
+                    } label: {
+                        Label(previewing ? "停止试听" : "试听片段",
+                              systemImage: previewing ? "stop.circle" : "play.circle")
+                    }
+                    .disabled(player.current == nil)
+                    Button {
                         Task { await export() }
                     } label: {
                         if busy {
-                            HStack { ProgressView(); Text("正在生成铃声…") }
+                            HStack { ProgressView(); Text(stage.isEmpty ? "正在生成铃声…" : stage) }
                         } else {
                             Label("生成铃声文件", systemImage: "bell.badge")
                         }
@@ -320,21 +330,43 @@ struct RingtoneView: View {
                 }
             }
             .onAppear { start = min(player.position, max(total - 5, 0)) }
+            .onDisappear { stopPreview() }
         }
     }
     private static func timeText(_ s: Double) -> String {
         let v = max(Int(s), 0)
         return String(format: "%d:%02d", v / 60, v % 60)
     }
+    private func preview() {
+        previewTask?.cancel()
+        player.seek(start)
+        if !player.isPlaying { player.toggle() }
+        previewing = true
+        let clip = length
+        previewTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(clip * 1_000_000_000))
+            if !Task.isCancelled { stopPreview() }
+        }
+    }
+    private func stopPreview() {
+        previewTask?.cancel(); previewTask = nil
+        if previewing && player.isPlaying { player.toggle() }
+        previewing = false
+    }
     @MainActor private func export() async {
         guard let song = player.current else { return }
+        stopPreview()
         busy = true; exported = nil; message = nil
-        defer { busy = false }
+        defer { busy = false; stage = "" }
         do {
-            let saved = try await player.download(song)
+            stage = "正在下载歌曲文件…"
+            let saved = try await withTimeout(90) { try await player.download(song) }
             library.addDownload(saved)
             guard let path = saved.localFile else { throw RingtoneError.noFile }
+            stage = "正在截取片段…"
             let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+            let tracks = try await asset.loadTracks(withMediaType: .audio)
+            guard !tracks.isEmpty else { throw RingtoneError.unsupported }
             guard let session = AVAssetExportSession(asset: asset,
                                                      presetName: AVAssetExportPresetAppleM4A)
             else { throw RingtoneError.unsupported }
@@ -349,23 +381,39 @@ struct RingtoneView: View {
             session.timeRange = CMTimeRange(
                 start: CMTime(seconds: start, preferredTimescale: 600),
                 duration: CMTime(seconds: clip, preferredTimescale: 600))
-            await session.export()
-            guard session.status == .completed else {
-                throw session.error ?? RingtoneError.failed
+            try await withTimeout(60) {
+                await session.export()
+                guard session.status == .completed else {
+                    throw session.error ?? RingtoneError.failed
+                }
             }
             exported = out
             message = "已生成 \(Int(clip)) 秒铃声，点分享保存，再按下面步骤设为铃声。"
         } catch {
-            message = "生成失败：\(error.localizedDescription)"
+            message = "生成失败：\(error.localizedDescription)，换个开始位置或稍后再试。"
+        }
+    }
+    private func withTimeout<T>(_ seconds: Double,
+                                _ work: @escaping () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await work() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                throw RingtoneError.timeout
+            }
+            guard let result = try await group.next() else { throw RingtoneError.failed }
+            group.cancelAll()
+            return result
         }
     }
     enum RingtoneError: LocalizedError {
-        case noFile, unsupported, failed
+        case noFile, unsupported, failed, timeout
         var errorDescription: String? {
             switch self {
             case .noFile: return "歌曲文件没拿到"
             case .unsupported: return "这首歌的格式不支持截取"
             case .failed: return "导出失败"
+            case .timeout: return "超时了"
             }
         }
     }
