@@ -1899,6 +1899,12 @@ struct PlayerView: View {
     @State private var controlsCollapsed = false
     @State private var controlsGeneration = 0
     @State private var scrubbing: Double?
+    // While the progress bar is being dragged (and briefly after it
+    // ends, whichever gesture reports first), the page-level swipe
+    // that closes the player must not fire: a rightward scrub is
+    // not a request to leave the page.
+    @State private var scrubGestureActive = false
+    @State private var scrubGestureEndedAt: Date?
     @State private var bounceScale: CGFloat = 1
     @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
@@ -1926,6 +1932,9 @@ struct PlayerView: View {
 
     var body: some View {
         GeometryReader { geo in
+            let metrics = AppleControlMetrics(
+                width: max(0, min(max(0, min(geo.size.width - 48, 960)) - 16, 420)),
+                height: geo.size.height)
             ZStack {
                 backdrop(size: CGSize(
                     width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
@@ -1933,9 +1942,7 @@ struct PlayerView: View {
                     .offset(x: (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2,
                             y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
                 if let song = player.current {
-                    page(song, size: geo.size, metrics: AppleControlMetrics(
-                        width: max(0, min(max(0, min(geo.size.width - 48, 960)) - 16, 420)),
-                        height: geo.size.height))
+                    page(song, size: geo.size, metrics: metrics)
                 } else {
                     EmptyState(title: "还没播放", icon: "music.note")
                         .foregroundStyle(.white)
@@ -1943,7 +1950,13 @@ struct PlayerView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .simultaneousGesture(dismissDrag)
+            // The close swipe covers the page but never starts in
+            // the bottom controls: dragging the progress bar (or the
+            // volume slider) rightward used to close the player.
+            .simultaneousGesture(dismissDrag(
+                pageHeight: geo.size.height,
+                excludedBottomHeight: (panel == .lyrics
+                    ? metrics.controlsHeight : metrics.utilityHeight) + 32))
         }
         .preferredColorScheme(.dark)
         .fullScreenCover(isPresented: $showCarMode) {
@@ -2136,7 +2149,7 @@ struct PlayerView: View {
                 .offset(y: showsArtwork && !reduceMotion ? 40 : 0)
                 .opacity(showsArtwork ? 0 : 1)
                 .animation(reduceMotion ? nil : (showsArtwork ? smoothAnim(0.24) : smoothAnim(0.40)?.delay(0.08)), value: showsArtwork)
-                .gesture(dismissDrag)
+                .gesture(dismissDrag())
 
                 panelContent(song, metrics: metrics)
                     .frame(width: controlsWidth)
@@ -2204,13 +2217,36 @@ struct PlayerView: View {
         .foregroundStyle(.white)
     }
 
-    private var dismissDrag: some Gesture {
+    private func dismissDrag(pageHeight: CGFloat = 0,
+                             excludedBottomHeight: CGFloat = 0) -> some Gesture {
         DragGesture(minimumDistance: 24).onEnded { value in
+            // A drag that started on the progress bar is a scrub,
+            // however far right it travelled. The end timestamp
+            // covers the case where the scrubber reports its end
+            // before this gesture does.
+            if scrubGestureActive { return }
+            if let endedAt = scrubGestureEndedAt,
+               Date().timeIntervalSince(endedAt) < 0.6 { return }
+            if excludedBottomHeight > 0, pageHeight > 0,
+               value.startLocation.y >= pageHeight - excludedBottomHeight {
+                return
+            }
             let w = value.translation.width, h = value.translation.height
             // Swipe down or swipe right (rightward-dominant) closes
-            // the player page; vertical lyric scrolling and the
-            // scrubber keep their own gestures via simultaneous use.
+            // the player page; vertical lyric scrolling keeps its
+            // own gesture via simultaneous use, and the scrubber is
+            // excluded above.
             if h > 90 || (w > 80 && w > abs(h) * 1.5) { dismiss() }
+        }
+    }
+
+    private func noteScrubGesture(active: Bool) {
+        if active {
+            scrubGestureActive = true
+            scrubGestureEndedAt = nil
+        } else {
+            scrubGestureActive = false
+            scrubGestureEndedAt = Date()
         }
     }
 
@@ -2459,7 +2495,7 @@ struct PlayerView: View {
                     }
                 }
             }
-            .gesture(dismissDrag)
+            .gesture(dismissDrag())
             .accessibilityLabel(expanded ? "显示歌词" : "显示大封面")
     }
 
@@ -2767,7 +2803,8 @@ struct PlayerView: View {
     private func scrubber(metrics: AppleControlMetrics) -> some View {
         PlayerScrubber(clock: player.clock, metrics: metrics,
                        scrubbing: $scrubbing,
-                       onActivity: registerControlsActivity)
+                       onActivity: registerControlsActivity,
+                       onScrubbingChanged: noteScrubGesture)
     }
 }
 
@@ -2777,6 +2814,7 @@ private struct PlayerScrubber: View {
     let metrics: AppleControlMetrics
     @Binding var scrubbing: Double?
     let onActivity: () -> Void
+    let onScrubbingChanged: (Bool) -> Void
     private var glassRim: LinearGradient {
         LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.06), .primary.opacity(0.05)],
                        startPoint: .top, endPoint: .bottom)
@@ -2795,14 +2833,17 @@ private struct PlayerScrubber: View {
                 AppleSlider(fraction: fraction, fillColor: .white,
                            trackColor: .white.opacity(AppleSliderStyle.trackOpacity),
                            trackHeight: metrics.trackHeight, onChanged: { value in
+                    onScrubbingChanged(true)
                     onActivity()
                     scrubbing = value * total
                 }, onEnded: { value in
                     player.seek(value * total)
                     scrubbing = nil
+                    onScrubbingChanged(false)
                     onActivity()
                 }, onCancelled: {
                     scrubbing = nil
+                    onScrubbingChanged(false)
                 })
                 .frame(height: 24)
                 HStack {
