@@ -405,6 +405,37 @@ final class Player: ObservableObject {
         Task { await start(song) }
     }
 
+    /// Insert right after the current track.
+    func playNext(_ song: Song) {
+        queue.removeAll { $0.id == song.id }
+        if let i = queue.firstIndex(where: { $0.id == current?.id }) {
+            queue.insert(song, at: i + 1)
+        } else { queue.insert(song, at: 0) }
+        savePlaybackState()
+    }
+
+    func moveQueue(from offsets: IndexSet, to destination: Int) {
+        queue.move(fromOffsets: offsets, toOffset: destination)
+        savePlaybackState()
+    }
+
+    func removeFromQueue(at offsets: IndexSet) {
+        for i in offsets.sorted(by: >) where queue[i].id != current?.id {
+            queue.remove(at: i)
+        }
+        savePlaybackState()
+    }
+
+    /// One-tap source switch: same song from another platform,
+    /// tight matching with version markers excluded.
+    func switchSource() {
+        guard let song = current, song.localFile == nil else { return }
+        let resume = position
+        error = nil
+        Task { await start(song, resumeAt: resume, autoplay: true,
+                           countPlay: false, loadLyrics: false, crossOnly: true) }
+    }
+
     private func makeItem(url: URL) -> AVPlayerItem {
         let item = AVPlayerItem(url: url)
         // Lossless/master files are huge; a deep forward buffer is
@@ -420,7 +451,7 @@ final class Player: ObservableObject {
         player.volume = effectiveVolume
     }
 
-    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false) async {
+    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false) async {
         cancelMix()
         startGeneration += 1
         let generation = startGeneration
@@ -433,7 +464,7 @@ final class Player: ObservableObject {
         savePlaybackState()
         if loadLyrics ?? countPlay { lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil; publishedLyric = nil }
         do {
-            let url = try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
+            let url = crossOnly ? try await resolver.resolveCross(song: song, token: quality.rawValue) : try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
             guard generation == startGeneration, current?.id == song.id else { return }
             let item = makeItem(url: url)
             await applyEQ(to: item)
@@ -462,7 +493,7 @@ final class Player: ObservableObject {
             guard generation == startGeneration else { return }
             // One silent fresh retry: a cached address can be dead
             // on arrival, and that must not read as a dead song.
-            if !fresh, song.localFile == nil {
+            if !fresh, !crossOnly, song.localFile == nil {
                 await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
                 return
             }

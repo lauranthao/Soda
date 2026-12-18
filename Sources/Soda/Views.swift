@@ -141,18 +141,31 @@ struct ContentView: View {
     @EnvironmentObject var player: Player
     @ObservedObject private var network = NetworkMonitor.shared
     @AppStorage("offlineMode") private var offlineMode = false
+    @AppStorage("soda.weeklyReport") private var weeklyReport = false
     private var offline: Bool { offlineMode || network.isOffline }
     @State private var showPlayer = false
     @State private var selectedTab = 0
+    @State private var showBackupReminder = false
     var body: some View {
         tabInterface
         .tint(sodaColor)
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
-        .alert("提示", isPresented: Binding(get: { player.error != nil && !offline }, set: { if !$0 { player.error = nil } })) {
-            Button("好") { player.error = nil }
+        .alert("播放失败", isPresented: Binding(get: { player.error != nil && !offline }, set: { if !$0 { player.error = nil } })) {
+            Button("一键换源") { player.switchSource() }
+            Button("好", role: .cancel) { player.error = nil }
         } message: { Text(player.error ?? "") }
+        .alert("该备份歌单了", isPresented: $showBackupReminder) {
+            Button("去设置导出") { selectedTab = 3 }
+            Button("稍后", role: .cancel) {}
+        } message: { Text("已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在设置 → 通用里导出。") }
+        .onAppear {
+            if library.backupDue { showBackupReminder = true }
+            if UserDefaults.standard.bool(forKey: "soda.weeklyReport") {
+                library.scheduleWeeklyReport()
+            }
+        }
     }
 
     // iOS 26: system tab bar capsule that minimizes on scroll down,
@@ -392,6 +405,8 @@ struct SongRow: View {
     var index: Int? = nil // album style: track number instead of artwork
     @State private var message: String?
     @State private var showComments = false
+    @State private var artistHit: ArtistHit?
+    @State private var albumHit: AlbumHit?
     var body: some View {
         HStack(spacing: 12) {
             if let index {
@@ -436,11 +451,32 @@ struct SongRow: View {
         .contentShape(Rectangle())
         .onTapGesture { player.play(song, in: list) }
         .contextMenu {
+            Button { player.playNext(song); message = "已设为下一首播放" } label: {
+                Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
             Button { library.toggleLike(song) } label: { Label(library.isLiked(song) ? "取消喜欢" : "我喜欢", systemImage: "heart") }
             ForEach(library.playlists) { playlist in
                 Button { library.addToPlaylist(playlist.id, song: song) } label: {
                     Label("加入「\(playlist.name)」", systemImage: "plus")
                 }
+            }
+            Button {
+                Task {
+                    let name = song.artist.components(separatedBy: CharacterSet(charactersIn: "/、&")).first ?? song.artist
+                    artistHit = await SearchService.searchArtists(name.trimmingCharacters(in: .whitespaces)).first
+                    if artistHit == nil { message = "没找到歌手页" }
+                }
+            } label: { Label("看歌手", systemImage: "person") }
+            if !song.album.isEmpty {
+                Button {
+                    Task {
+                        albumHit = await SearchService.searchAlbums(song.album).first
+                        if albumHit == nil { message = "没找到专辑页" }
+                    }
+                } label: { Label("看专辑", systemImage: "square.stack") }
+            }
+            Button { player.play(song, in: list); player.switchSource() } label: {
+                Label("换个平台播", systemImage: "arrow.triangle.2.circlepath")
             }
             Button { showComments = true } label: { Label("评论", systemImage: "text.bubble") }
             if song.localFile == nil {
@@ -456,6 +492,8 @@ struct SongRow: View {
             Button("好") { message = nil }
         } message: { Text(message ?? "") }
         .sheet(isPresented: $showComments) { CommentsView(song: song) }
+        .sheet(item: $artistHit) { hit in NavigationStack { ArtistView(artist: hit) } }
+        .sheet(item: $albumHit) { hit in NavigationStack { AlbumView(album: hit) } }
     }
 }
 
@@ -474,6 +512,7 @@ struct SearchView: View {
     @State private var loadingMore = false
     @State private var loadMoreStalled = false
     @State private var failedPlatforms: [String] = []
+    @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "soda.searchHistory") ?? []
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -507,7 +546,7 @@ struct SearchView: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "搜索歌曲、歌手、专辑、歌单")
-            .onSubmit(of: .search) { runSearch() }
+            .onSubmit(of: .search) { recordHistory(); runSearch() }
             .onChange(of: keyword) { _ in
                 generation += 1
                 let gen = generation
@@ -522,7 +561,31 @@ struct SearchView: View {
         if searching && results.isEmpty && artists.isEmpty {
             ProgressView("搜索中").frame(maxHeight: .infinity)
         } else if !searched {
-            EmptyState(title: "搜歌", icon: "magnifyingglass", detail: "歌曲、歌手、专辑、歌单一起搜")
+            if history.isEmpty {
+                EmptyState(title: "搜歌", icon: "magnifyingglass", detail: "歌曲、歌手、专辑、歌单一起搜")
+            } else {
+                List {
+                    Section {
+                        ForEach(history, id: \.self) { word in
+                            Button {
+                                keyword = word; recordHistory(word); runSearch()
+                            } label: {
+                                Label(word, systemImage: "clock.arrow.circlepath")
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("搜索历史")
+                            Spacer()
+                            Button("清空") {
+                                history = []
+                                UserDefaults.standard.removeObject(forKey: "soda.searchHistory")
+                            }.font(.caption)
+                        }
+                    }
+                }.listStyle(.plain)
+            }
         } else {
             List {
                 switch tab {
@@ -604,6 +667,14 @@ struct SearchView: View {
                 }
             }.listStyle(.plain)
         }
+    }
+    func recordHistory(_ word: String? = nil) {
+        let key = (word ?? keyword).trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty else { return }
+        history.removeAll { $0 == key }
+        history.insert(key, at: 0)
+        history = Array(history.prefix(20))
+        UserDefaults.standard.set(history, forKey: "soda.searchHistory")
     }
     func runSearch() {
         let key = keyword.trimmingCharacters(in: .whitespaces)
@@ -773,6 +844,11 @@ struct LibraryView: View {
 
 struct SongListView: View {
     @EnvironmentObject var player: Player
+    @EnvironmentObject var library: Library
+    @State private var downloading = false
+    @State private var downloadDone = 0
+    @State private var downloadTotal = 0
+    @State private var message: String?
     let title: String; let songs: [Song]
     var cover: String? = nil
     var subtitle: String? = nil
@@ -809,6 +885,44 @@ struct SongListView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if albumStyle {
+                        Button {
+                            library.addPlaylist(name: title, songs: songs)
+                            message = "整张专辑已收藏到我的歌单"
+                        } label: { Label("收藏整张专辑", systemImage: "heart") }
+                    }
+                    Button { batchDownload() } label: {
+                        Label(downloading ? "下载中 \(downloadDone)/\(downloadTotal)" : "批量下载全部",
+                              systemImage: "arrow.down.circle")
+                    }.disabled(downloading)
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("好") { message = nil }
+        } message: { Text(message ?? "") }
+    }
+    private func batchDownload() {
+        let pending = songs.filter { song in
+            song.localFile == nil && !library.downloads.contains { $0.id == song.id }
+        }
+        guard !pending.isEmpty else { message = "这个歌单已经全部下载过了"; return }
+        downloading = true; downloadDone = 0; downloadTotal = pending.count
+        Task {
+            var failed = 0
+            for song in pending {
+                do { library.addDownload(try await player.download(song)) }
+                catch { failed += 1 }
+                downloadDone += 1
+            }
+            downloading = false
+            message = failed == 0
+                ? "全部下载完成，共 \(pending.count) 首"
+                : "下载完成：成功 \(pending.count - failed) 首，失败 \(failed) 首，失败的可以单独重试"
+        }
     }
 }
 
@@ -1202,10 +1316,8 @@ struct PlayerView: View {
     @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
     @State private var showCarMode = false
-    @State private var exportURL: URL?
-    @State private var showExportShare = false
-    @State private var showImportPicker = false
     @State private var showPoster = false
+    @State private var editingQueue = false
     @State private var resolvingArtist = false
     @State private var artistMessage: String?
     @State private var comments: [SongComment] = []
@@ -1607,12 +1719,29 @@ struct PlayerView: View {
                         .foregroundStyle(.white.opacity(0.8))
                     Spacer()
                 }
-                Text("继续播放")
-                    .font(.title3.bold()).tracking(-0.4)
-                    .foregroundStyle(.white)
-                LazyVStack(spacing: 0) {
-                    ForEach(player.queue) { song in
-                        queueRow(song)
+                HStack {
+                    Text("继续播放")
+                        .font(.title3.bold()).tracking(-0.4)
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button(editingQueue ? "完成" : "编辑队列") { editingQueue.toggle() }
+                        .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
+                }
+                if editingQueue {
+                    List {
+                        ForEach(player.queue) { song in queueRow(song) }
+                            .onMove { player.moveQueue(from: $0, to: $1) }
+                            .onDelete { player.removeFromQueue(at: $0) }
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .environment(\.editMode, .constant(.active))
+                    .frame(minHeight: CGFloat(player.queue.count) * 64)
+                } else {
+                    LazyVStack(spacing: 0) {
+                        ForEach(player.queue) { song in
+                            queueRow(song)
+                        }
                     }
                 }
             }
@@ -1996,6 +2125,9 @@ struct PlayerView: View {
                     Label(player.sleepLabel.map { "睡眠定时 · " + $0 } ?? "睡眠定时",
                           systemImage: "moon.zzz")
                 }
+                Button { player.switchSource() } label: {
+                    Label("一键换源", systemImage: "arrow.triangle.2.circlepath")
+                }
                 Button { showPoster = true } label: {
                     Label("歌词海报", systemImage: "photo.on.rectangle")
                 }
@@ -2321,6 +2453,9 @@ struct SettingsView: View {
     @State private var sourceConfig: NativeSourceConfig = .current
     @State private var expandedSections: Set<String> = ["音质", "播放"]
     @State private var showCarMode = false
+    @State private var exportURL: URL?
+    @State private var showExportShare = false
+    @State private var showImportPicker = false
     @AppStorage("showTranslation") private var showTranslation = true
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("offlineMode") private var offlineMode = false
@@ -2477,6 +2612,10 @@ struct SettingsView: View {
                         Label("车载模式", systemImage: "car.fill")
                     }
                     Toggle("离线模式", isOn: $offlineMode)
+                    Toggle("听歌周报推送（每周一）", isOn: $weeklyReport)
+                        .onChange(of: weeklyReport) { on in
+                            if on { Library.shared.scheduleWeeklyReport() }
+                        }
                     Button { exportBackup() } label: {
                         Label("导出歌单数据", systemImage: "square.and.arrow.up")
                     }
@@ -2542,6 +2681,7 @@ struct SettingsView: View {
     private func exportBackup() {
         do {
             exportURL = try Library.shared.exportBackupFile()
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "soda.lastBackupExport")
             showExportShare = true
         } catch {
             message = "导出失败：\(error.localizedDescription)"

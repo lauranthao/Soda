@@ -139,6 +139,12 @@ struct NativeSourceProvider {
         return url
     }
 
+    /// Same-song search only, skipping the track's own line.
+    func resolveCross(song: Song, token: String) async throws -> URL {
+        try await Self.crossResolve(name: song.name, artist: song.artist,
+                                    durationMS: song.durationMS, token: token)
+    }
+
     /// Which line serves this track, and the handle it is asked with.
     /// No line means the same-song search is the only route.
     private struct Target {

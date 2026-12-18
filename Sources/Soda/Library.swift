@@ -1,4 +1,5 @@
 import Foundation
+import UserNotifications
 
 @MainActor
 final class Library: ObservableObject {
@@ -9,6 +10,7 @@ final class Library: ObservableObject {
     @Published var downloads: [Song] = []
     @Published var stats: [PlayStat] = []
     @Published var todayPlays: Int = 0
+    @Published var playDays: [String: Int] = [:]
     private var todayKey: String = ""
 
     private var file: URL {
@@ -17,18 +19,18 @@ final class Library: ObservableObject {
     }
     private struct Store: Codable {
         var liked: [Song]; var playlists: [Playlist]; var recent: [Song]; var downloads: [Song]
-        var stats: [PlayStat]?; var todayPlays: Int?; var todayKey: String?
+        var stats: [PlayStat]?; var todayPlays: Int?; var todayKey: String?; var playDays: [String: Int]?
     }
     init() {
         if let data = try? Data(contentsOf: file),
            let s = try? JSONDecoder().decode(Store.self, from: data) {
             liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
             likedIDs = Set(s.liked.map(\.id))
-            stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""
+            stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
         }
     }
     func save() {
-        let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey)
+        let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey, playDays: playDays)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: file, options: .atomic) }
     }
     private var likedIDs: Set<String> = []
@@ -45,6 +47,7 @@ final class Library: ObservableObject {
         let key = Self.dayKey()
         if todayKey != key { todayKey = key; todayPlays = 0 }
         todayPlays += 1
+        playDays[key, default: 0] += 1
         if let i = stats.firstIndex(where: { $0.song.id == song.id }) {
             stats[i].count += 1; stats[i].song = song
             stats[i].lastMS = Int(Date().timeIntervalSince1970 * 1000)
@@ -201,5 +204,45 @@ extension Library {
         save()
         return SodaImportResult(newPlaylists: newPlaylists, newSongs: newSongs,
                                 newLiked: newLiked, newStats: newStats)
+    }
+}
+
+extension Library {
+    /// Plays in the last 7 days from real daily records.
+    var weekPlays: Int {
+        let cal = Calendar.current
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
+        return (0..<7).reduce(0) { sum, back in
+            guard let day = cal.date(byAdding: .day, value: -back, to: Date()) else { return sum }
+            return sum + (playDays[f.string(from: day)] ?? 0)
+        }
+    }
+    var backupDue: Bool {
+        guard !liked.isEmpty || !playlists.isEmpty else { return false }
+        let last = UserDefaults.standard.double(forKey: "soda.lastBackupExport")
+        return last == 0 || Date().timeIntervalSince1970 - last > 30 * 24 * 3600
+    }
+    /// Weekly report push every Monday 9:00, real numbers.
+    func scheduleWeeklyReport() {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            Task { @MainActor in
+                let plays = self.weekPlays
+                let top = self.topSongs.first?.song.name
+                let content = UNMutableNotificationContent()
+                content.title = "上周听歌报告"
+                content.body = plays > 0
+                    ? "上周听了 \(plays) 首" + (top.map { "，最爱《\($0)》" } ?? "") + "，点开看完整报告。"
+                    : "上周还没听歌，这周从漫游开始吧。"
+                content.sound = .default
+                var when = DateComponents(); when.weekday = 2; when.hour = 9; when.minute = 0
+                let trigger = UNCalendarNotificationTrigger(dateMatching: when, repeats: true)
+                let request = UNNotificationRequest(identifier: "soda.weeklyReport",
+                                                    content: content, trigger: trigger)
+                center.removePendingNotificationRequests(withIdentifiers: ["soda.weeklyReport"])
+                center.add(request)
+            }
+        }
     }
 }

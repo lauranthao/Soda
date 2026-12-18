@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 // MARK: - Lyric model
 
@@ -659,14 +660,23 @@ struct LyricsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(LyricPressButtonStyle(isSeekTarget: isSeekTarget))
-        .onLongPressGesture {
-            longPressAt = Date()
-            let song = player.current
-            shareText = song.map { "\(line.text)\n——《\($0.name)》\($0.artist)" } ?? line.text
+        .contextMenu {
+            Button {
+                UIPasteboard.general.string = line.text
+            } label: { Label("复制这句歌词", systemImage: "doc.on.doc") }
+            Button {
+                UIPasteboard.general.string = player.lyrics.lines.map(\.text)
+                    .filter { !$0.isEmpty }.joined(separator: "\n")
+            } label: { Label("复制整段歌词", systemImage: "doc.on.doc.fill") }
+            Button {
+                longPressAt = Date()
+                let song = player.current
+                shareText = song.map { "\(line.text)\n——《\($0.name)》\($0.artist)" } ?? line.text
+            } label: { Label("分享这句歌词", systemImage: "square.and.arrow.up") }
         }
         .accessibilityAddTraits(isActive ? [.isSelected] : [])
         .accessibilityLabel("歌词：\(line.text)")
-        .accessibilityHint("点按跳转到这句歌词，长按分享这句歌词")
+        .accessibilityHint("点按跳转到这句歌词，长按复制或分享歌词")
         .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: browsing)
     }
 }
