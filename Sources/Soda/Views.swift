@@ -1198,6 +1198,8 @@ struct PlayerView: View {
     @State private var bounceScale: CGFloat = 1
     @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
+    @State private var showCarMode = false
+    @State private var showPoster = false
     @State private var resolvingArtist = false
     @State private var artistMessage: String?
     @State private var comments: [SongComment] = []
@@ -1238,6 +1240,12 @@ struct PlayerView: View {
             .simultaneousGesture(dismissDrag)
         }
         .preferredColorScheme(.dark)
+        .fullScreenCover(isPresented: $showCarMode) {
+            CarModeView().environmentObject(player).environmentObject(library)
+        }
+        .sheet(isPresented: $showPoster) {
+            LyricPosterView().environmentObject(player)
+        }
         .sheet(item: $artistHit) { artist in
             NavigationStack {
                 ArtistView(artist: artist)
@@ -1970,6 +1978,24 @@ struct PlayerView: View {
                 } label: {
                     Label("歌曲评论", systemImage: "text.bubble")
                 }
+                Menu {
+                    Button("15 分钟") { player.setSleep(minutes: 15) }
+                    Button("30 分钟") { player.setSleep(minutes: 30) }
+                    Button("60 分钟") { player.setSleep(minutes: 60) }
+                    Button("播完这首停") { player.setSleepAfterCurrent() }
+                    if player.sleepLabel != nil {
+                        Button("取消定时", role: .destructive) { player.clearSleep() }
+                    }
+                } label: {
+                    Label(player.sleepLabel.map { "睡眠定时 · " + $0 } ?? "睡眠定时",
+                          systemImage: "moon.zzz")
+                }
+                Button { showPoster = true } label: {
+                    Label("歌词海报", systemImage: "photo.on.rectangle")
+                }
+                Button { showCarMode = true } label: {
+                    Label("车载模式", systemImage: "car.fill")
+                }
                 if song.localFile == nil {
                     Button {
                         Task {
@@ -2288,6 +2314,7 @@ struct SettingsView: View {
     @State private var lastSourceUpdate: Date? = NativeSourceProvider.lastConfigurationUpdate
     @State private var sourceConfig: NativeSourceConfig = .current
     @State private var expandedSections: Set<String> = ["音质", "播放"]
+    @State private var showCarMode = false
     private func sectionBinding(_ name: String) -> Binding<Bool> {
         Binding(get: { expandedSections.contains(name) },
                 set: { if $0 { expandedSections.insert(name) } else { expandedSections.remove(name) } })
@@ -2310,6 +2337,31 @@ struct SettingsView: View {
                     Toggle("AutoMix 交叉淡化", isOn: $player.autoMix)
                     Toggle("动态封面（播放页 + 锁屏）", isOn: $player.dynamicCover)
                     Toggle("锁屏显示歌词", isOn: $player.lockLyrics)
+                    Toggle("音量均衡", isOn: $player.loudnessNormalize)
+                    Toggle("淡入淡出切歌", isOn: $player.crossfade)
+                    if player.crossfade {
+                        Picker("淡化时长", selection: $player.crossfadeSeconds) {
+                            Text("1 秒").tag(1.0)
+                            Text("2 秒").tag(2.0)
+                            Text("3 秒").tag(3.0)
+                            Text("5 秒").tag(5.0)
+                        }
+                    }
+                    Menu {
+                        Button("15 分钟") { player.setSleep(minutes: 15) }
+                        Button("30 分钟") { player.setSleep(minutes: 30) }
+                        Button("60 分钟") { player.setSleep(minutes: 60) }
+                        Button("播完这首停") { player.setSleepAfterCurrent() }
+                        if player.sleepLabel != nil {
+                            Button("取消定时", role: .destructive) { player.clearSleep() }
+                        }
+                    } label: {
+                        HStack {
+                            Text("睡眠定时").foregroundStyle(.primary)
+                            Spacer()
+                            Text(player.sleepLabel ?? "关").foregroundStyle(.secondary)
+                        }
+                    }
                     } label: {
                         Text("播放").font(.headline)
                     }
@@ -2401,6 +2453,9 @@ struct SettingsView: View {
                     } label: {
                         Label("存储空间", systemImage: "internaldrive")
                     }
+                    Button { showCarMode = true } label: {
+                        Label("车载模式", systemImage: "car.fill")
+                    }
                     } label: {
                         Text("通用").font(.headline)
                     }
@@ -2416,6 +2471,9 @@ struct SettingsView: View {
                 }
             }
             .animation(.easeInOut(duration: 0.25), value: expandedSections)
+            .fullScreenCover(isPresented: $showCarMode) {
+                CarModeView().environmentObject(player).environmentObject(Library.shared)
+            }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
             .onAppear { quality = player.quality }

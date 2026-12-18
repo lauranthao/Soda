@@ -72,7 +72,78 @@ final class Player: ObservableObject {
             updateNowPlaying()
         }
     }
-    @Published var volume: Float = 0.7 { didSet { av?.volume = volume } }
+    @Published var volume: Float = 0.7 { didSet { applyVolume() } }
+    /// Loudness leveling across platforms: each source masters at
+    /// a slightly different level, so a fixed per-platform gain
+    /// keeps switches from jumping. Applied on top of the user
+    /// volume, never touches the EQ tap.
+    @Published var loudnessNormalize = UserDefaults.standard.object(forKey: "loudnessNormalize") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(loudnessNormalize, forKey: "loudnessNormalize"); applyVolume() }
+    }
+    var effectiveVolume: Float {
+        guard loudnessNormalize, let current else { return volume }
+        let gain: Float
+        switch current.platform {
+        case .netease: gain = 0.92
+        case .qq: gain = 1.0
+        case .kugou: gain = 0.95
+        case .qishui: gain = 0.90
+        case .bodian: gain = 0.95
+        case .local: gain = 1.0
+        }
+        return min(volume * gain, 1)
+    }
+    func applyVolume() { av?.volume = effectiveVolume }
+    /// Crossfade on manual track change.
+    @Published var crossfade = UserDefaults.standard.object(forKey: "crossfade") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(crossfade, forKey: "crossfade") }
+    }
+    @Published var crossfadeSeconds: Double = UserDefaults.standard.object(forKey: "crossfadeSeconds") as? Double ?? 2 {
+        didSet { UserDefaults.standard.set(crossfadeSeconds, forKey: "crossfadeSeconds") }
+    }
+    // Sleep timer: either a deadline or stop after this song.
+    @Published var sleepEndsAt: Date?
+    @Published var sleepAfterCurrent = false
+    private var sleepTask: Task<Void, Never>?
+    var sleepLabel: String? {
+        if sleepAfterCurrent { return "播完这首停" }
+        if let sleepEndsAt {
+            let mins = max(Int(ceil(sleepEndsAt.timeIntervalSinceNow / 60)), 0)
+            return "约 \(mins) 分钟后停"
+        }
+        return nil
+    }
+    func setSleep(minutes: Int?) {
+        sleepTask?.cancel(); sleepTask = nil
+        sleepAfterCurrent = false
+        guard let minutes else { sleepEndsAt = nil; return }
+        let deadline = Date().addingTimeInterval(Double(minutes) * 60)
+        sleepEndsAt = deadline
+        sleepTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Double(minutes) * 60 * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.sleepEndsAt == deadline else { return }
+            await self.fadeOutAndPause()
+            self.sleepEndsAt = nil
+        }
+    }
+    func setSleepAfterCurrent() {
+        sleepTask?.cancel(); sleepTask = nil; sleepEndsAt = nil
+        sleepAfterCurrent = true
+    }
+    func clearSleep() {
+        sleepTask?.cancel(); sleepTask = nil; sleepEndsAt = nil; sleepAfterCurrent = false
+    }
+    private func fadeOutAndPause() async {
+        guard let av, isPlaying else { return }
+        let from = av.volume
+        let steps = 50
+        for step in 1...steps {
+            av.volume = from * Float(1 - Double(step) / Double(steps))
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        cancelMix(); av.pause(); isPlaying = false; wantsPlay = false; isLoading = false
+        applyVolume(); updateNowPlaying(); savePlaybackPosition(force: true)
+    }
     @Published var quality: Quality = Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .master {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: "quality") }
     }
@@ -346,7 +417,7 @@ final class Player: ObservableObject {
     }
     private func configure(_ player: AVPlayer) {
         player.automaticallyWaitsToMinimizeStalling = true
-        player.volume = volume
+        player.volume = effectiveVolume
     }
 
     private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false) async {
@@ -558,7 +629,7 @@ final class Player: ObservableObject {
         return queue[(idx + 1) % queue.count]
     }
     private func maybeBeginMix() {
-        guard autoMix, isPlaying, !repeatOne, !mixing, duration > 20 else { return }
+        guard autoMix, isPlaying, !repeatOne, !sleepAfterCurrent, !mixing, duration > 20 else { return }
         let remaining = duration - position
         guard remaining > 0.5, remaining <= 8, let nextSong = upcomingSong(), let old = av else { return }
         mixing = true
@@ -585,8 +656,8 @@ final class Player: ObservableObject {
                 for step in 1...steps {
                     if Task.isCancelled { return }
                     let t = Float(step) / Float(steps)
-                    old.volume = volume * sqrt(1 - t)
-                    incoming.volume = volume * sqrt(t)
+                    old.volume = effectiveVolume * sqrt(1 - t)
+                    incoming.volume = effectiveVolume * sqrt(t)
                     try? await Task.sleep(nanoseconds: UInt64(fade / Double(steps) * 1_000_000_000))
                 }
                 guard !Task.isCancelled else { return }
@@ -613,7 +684,7 @@ final class Player: ObservableObject {
                 mixing = false
                 fadePlayer?.pause()
                 fadePlayer = nil
-                av?.volume = volume
+                applyVolume()
             }
         }
     }
@@ -669,7 +740,7 @@ final class Player: ObservableObject {
         fadePlayer?.pause()
         fadePlayer = nil
         mixing = false
-        av?.volume = volume
+        applyVolume()
     }
     func toggle() {
         guard let av else {
@@ -700,16 +771,50 @@ final class Player: ObservableObject {
     }
     func next(auto: Bool = false) {
         guard let current, !queue.isEmpty else { return }
+        if auto && sleepAfterCurrent {
+            sleepAfterCurrent = false
+            cancelMix(); av?.pause(); isPlaying = false; wantsPlay = false; isLoading = false
+            updateNowPlaying(); savePlaybackPosition(force: true)
+            return
+        }
         if auto && repeatOne { Task { await start(current) }; return }
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
         let nextSong = shuffle ? (queue.randomElement() ?? current) : queue[(idx + 1) % queue.count]
-        Task { await start(nextSong) }
+        if auto { Task { await start(nextSong) } } else { transition(to: nextSong) }
     }
     func previous() {
         guard let current, !queue.isEmpty else { return }
         if position > 3 { seek(0); return }
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
-        Task { await start(queue[(idx - 1 + queue.count) % queue.count]) }
+        transition(to: queue[(idx - 1 + queue.count) % queue.count])
+    }
+    /// Manual switch with optional crossfade: ramp the old song
+    /// down, start the new one, ramp back up to the leveled
+    /// volume. Any failure path restores the volume.
+    private func transition(to song: Song) {
+        guard crossfade, isPlaying, let av else {
+            Task { await start(song) }
+            return
+        }
+        let half = max(crossfadeSeconds, 0.4) / 2
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let from = av.volume
+            let steps = 20
+            for step in 1...steps {
+                av.volume = from * Float(1 - Double(step) / Double(steps))
+                try? await Task.sleep(nanoseconds: UInt64(half / Double(steps) * 1_000_000_000))
+            }
+            await start(song)
+            guard let player = self.av else { return }
+            let target = effectiveVolume
+            player.volume = 0
+            for step in 1...steps {
+                player.volume = target * Float(Double(step) / Double(steps))
+                try? await Task.sleep(nanoseconds: UInt64(half / Double(steps) * 1_000_000_000))
+            }
+            applyVolume()
+        }
     }
     private func recoverAudio() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
