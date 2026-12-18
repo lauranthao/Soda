@@ -269,7 +269,7 @@ struct RoamView: View {
                             SongRow(song: item.song, list: songs)
                             Text(item.reason)
                                 .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
-                                .padding(.leading, 74).padding(.bottom, 4)
+                                .padding(.leading, SodaLayout.trackArtwork + 22).padding(.bottom, 4)
                         }
                         .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
                     }

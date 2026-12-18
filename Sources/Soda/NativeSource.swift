@@ -130,7 +130,7 @@ struct NativeSourceProvider {
         if !fresh, let cached = await NativeSourceCache.shared.value(for: cacheKey) { return cached }
         let url: URL
         do {
-            url = try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: nil, name: song.name, artist: song.artist, durationMS: song.durationMS)
+            url = try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: nil, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube)
         } catch {
             guard target.line != nil, !song.name.isEmpty else { throw error }
             url = try await Self.crossResolve(name: song.name, artist: song.artist, durationMS: song.durationMS, token: token)
@@ -142,7 +142,8 @@ struct NativeSourceProvider {
     /// Same-song search only, skipping the track's own line.
     func resolveCross(song: Song, token: String) async throws -> URL {
         try await Self.crossResolve(name: song.name, artist: song.artist,
-                                    durationMS: song.durationMS, token: token)
+                                    durationMS: song.durationMS, token: token,
+                                    imported: song.platform == .spotify || song.platform == .youtube)
     }
 
     /// Which line serves this track, and the handle it is asked with.
@@ -173,11 +174,12 @@ struct NativeSourceProvider {
     private static func resolveURL(
         line: NativeLine?, id: String?, token: String,
         mediaMid: String?, numericID: String?, contentID: String?,
-        name: String, artist: String, durationMS: Int
+        name: String, artist: String, durationMS: Int, imported: Bool = false
     ) async throws -> URL {
         guard let line, let id, !id.isEmpty else {
             return try await crossResolve(
-                name: name, artist: artist, durationMS: durationMS, token: token)
+                name: name, artist: artist, durationMS: durationMS, token: token,
+                imported: imported)
         }
         let started = Date()
         let native: Attempt = {
@@ -814,9 +816,14 @@ struct NativeSourceProvider {
     /// within five seconds. No match is an honest miss — a different
     /// song is never substituted.
     private static func crossResolve(
-        name: String, artist: String, durationMS: Int, token: String
+        name: String, artist: String, durationMS: Int, token: String,
+        imported: Bool = false
     ) async throws -> URL {
         guard !name.isEmpty else { throw miss("没有找到同一首歌") }
+        if imported {
+            return try await importedResolve(
+                name: name, artist: artist, durationMS: durationMS, token: token)
+        }
         let keyword = artist.isEmpty ? name : "\(name) \(artist)"
         let wantTitle = normalizedTitle(name)
         let wantArtist = normalizedTitle(artist)
@@ -958,6 +965,220 @@ struct NativeSourceProvider {
         }
 
         return try await raceFirst([neteaseSearch, kuwoSearch])
+    }
+
+
+    // MARK: - Imported playlist songs (Spotify / YouTube Music)
+
+    /// Imported tracks carry no playable handle of their own, and
+    /// their titles arrive decorated: featuring credits, remaster
+    /// suffixes, official-video tags, channel names in place of the
+    /// artist. The strict match above rejects most of them, so an
+    /// imported song is cleaned first, then searched on four lines
+    /// (NetEase, QQ, KuGou, KuWo) in parallel and scored: cleaned
+    /// title first, any credited artist agreeing, length close.
+    /// The best few candidates race to a playable address.
+    private static func importedResolve(
+        name: String, artist: String, durationMS: Int, token: String
+    ) async throws -> URL {
+        let cleanName = cleanedImportTitle(name, artist: artist)
+        let artists = importArtists(artist)
+        var keywords: [String] = []
+        if let first = artists.first, !first.isEmpty {
+            keywords.append("\(cleanName) \(first)")
+        }
+        keywords.append(cleanName)
+        if cleanName != name { keywords.append("\(name) \(artist)") }
+        var seen = Set<String>()
+        keywords = keywords.filter { !$0.isEmpty && seen.insert($0).inserted }
+
+        var lastError: Error = miss("没有找到同一首歌")
+        for keyword in keywords {
+            let found = await importedCandidates(keyword: keyword)
+            let scored = found
+                .compactMap { song -> (song: Song, score: Int)? in
+                    guard let score = importScore(
+                        candidate: song, cleanName: cleanName,
+                        artists: artists, durationMS: durationMS)
+                    else { return nil }
+                    return (song, score)
+                }
+                .sorted { $0.score > $1.score }
+            guard !scored.isEmpty else { continue }
+            // One candidate per line keeps the race honest: the
+            // same recording found on four lines, first playable
+            // address wins, a dead line never blocks the song.
+            var perLine: [Song] = []
+            var linesSeen = Set<String>()
+            for entry in scored where linesSeen.insert(entry.song.platform.rawValue).inserted {
+                perLine.append(entry.song)
+            }
+            let attempts: [Attempt] = perLine.prefix(4).map { song in
+                {
+                    let target = target(for: song)
+                    guard let line = target.line, let id = target.id, !id.isEmpty
+                    else { throw miss("没有找到同一首歌") }
+                    return try await nativeURL(
+                        line: line, id: id, token: token,
+                        mediaMid: target.mediaMid, numericID: target.numericID,
+                        contentID: nil, name: song.name, artist: song.artist,
+                        durationMS: song.durationMS)
+                }
+            }
+            do { return try await raceFirst(attempts) }
+            catch is CancellationError { throw CancellationError() }
+            catch { lastError = error }
+        }
+        throw lastError
+    }
+
+    /// Four catalogs searched in parallel for one keyword. A line
+    /// that fails simply contributes nothing.
+    private static func importedCandidates(keyword: String) async -> [Song] {
+        await withTaskGroup(of: [Song].self) { group in
+            group.addTask { (try? await SearchService.netease(keyword)) ?? [] }
+            group.addTask { (try? await SearchService.qq(keyword)) ?? [] }
+            group.addTask { (try? await SearchService.kugou(keyword)) ?? [] }
+            group.addTask { await kuwoSearch(keyword) }
+            var out: [Song] = []
+            for await songs in group { out.append(contentsOf: songs) }
+            return out
+        }
+    }
+
+    private static func kuwoSearch(_ keyword: String) async -> [Song] {
+        guard let url = try? makeURL(
+            "https://search.kuwo.cn/r.s",
+            [("all", keyword), ("ft", "music"), ("itemset", "web_2013"),
+             ("client", "kt"), ("pn", "0"), ("rn", "20"),
+             ("rformat", "json"), ("encoding", "utf8")]),
+              let body = try? await fetchText(
+                url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 4)
+        else { return [] }
+        let pattern = "'SONGNAME':'([^']*)'[\\s\\S]*?'ARTIST':'([^']*)'"
+            + "[\\s\\S]*?'DURATION':'([^']*)'[\\s\\S]*?'MUSICRID':'MUSIC_(\\d+)'"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        var songs: [Song] = []
+        let range = NSRange(body.startIndex..., in: body)
+        for match in regex.matches(in: body, range: range) {
+            func group(_ index: Int) -> String {
+                guard let groupRange = Range(match.range(at: index), in: body)
+                else { return "" }
+                return String(body[groupRange])
+                    .replacingOccurrences(of: "&nbsp;", with: " ")
+            }
+            let title = group(1)
+            guard !title.isEmpty else { continue }
+            songs.append(Song(
+                name: title,
+                artist: group(2).replacingOccurrences(of: "&", with: " / "),
+                durationMS: (Int(group(3)) ?? 0) * 1000,
+                platform: .kuwo, handle: group(4)))
+        }
+        return songs
+    }
+
+    /// Score one candidate against the imported track. Nil means
+    /// not the same recording: title must agree after cleaning,
+    /// a backing / cover take never substitutes, and a known
+    /// length far off rejects. Artist agreement raises the score
+    /// but a channel name in place of the artist (YouTube) does
+    /// not reject an exact title with a close length.
+    private static func importScore(
+        candidate: Song, cleanName: String,
+        artists: [String], durationMS: Int
+    ) -> Int? {
+        let wantTitle = normalizedTitle(cleanName)
+        let gotTitle = normalizedTitle(cleanedImportTitle(candidate.name, artist: candidate.artist))
+        guard !wantTitle.isEmpty, !gotTitle.isEmpty else { return nil }
+        var score: Int
+        if gotTitle == wantTitle {
+            score = 100
+        } else if gotTitle.contains(wantTitle) || wantTitle.contains(gotTitle) {
+            score = 70
+        } else {
+            return nil
+        }
+        func markers(_ title: String) -> Set<String> {
+            let lowered = title.lowercased()
+            var found: Set<String> = []
+            if lowered.contains("live") || lowered.contains("现场") { found.insert("live") }
+            if lowered.contains("翻唱") || lowered.contains("cover") { found.insert("cover") }
+            if lowered.contains("伴奏") || lowered.contains("instrumental") { found.insert("backing") }
+            if lowered.contains("remix") || lowered.contains("混音") { found.insert("remix") }
+            return found
+        }
+        let wantMarkers = markers(cleanName)
+        let gotMarkers = markers(candidate.name)
+        if wantMarkers.contains("backing") != gotMarkers.contains("backing")
+            || wantMarkers.contains("cover") != gotMarkers.contains("cover") {
+            return nil
+        }
+        if wantMarkers != gotMarkers { score -= 40 }
+        let wantArtists = artists.map(normalizedTitle).filter { !$0.isEmpty }
+        let gotArtists = importArtists(candidate.artist)
+            .map(normalizedTitle).filter { !$0.isEmpty }
+        let artistAgrees = wantArtists.contains { want in
+            gotArtists.contains { $0 == want || $0.contains(want) || want.contains($0) }
+        }
+        if artistAgrees {
+            score += 40
+        } else if !wantArtists.isEmpty, score < 100 {
+            return nil
+        }
+        if durationMS > 0, candidate.durationMS > 0 {
+            let diff = abs(candidate.durationMS - durationMS)
+            if diff <= 5_000 { score += 30 }
+            else if diff <= 10_000 { score += 20 }
+            else if diff <= 20_000 { score += 5 }
+            else if diff > 45_000 { return nil }
+            else { score -= 20 }
+        }
+        return score >= 80 ? score : nil
+    }
+
+    /// Strip the decorations imported titles carry: bracketed
+    /// segments, featuring tails, remaster / official-video /
+    /// lyric-video suffixes, and a leading "artist - " prefix.
+    private static func cleanedImportTitle(_ name: String, artist: String) -> String {
+        var title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        for one in importArtists(artist) where !one.isEmpty {
+            if title.lowercased().hasPrefix(one.lowercased()) {
+                let rest = String(title.dropFirst(one.count))
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " -–—:：|"))
+                if !rest.isEmpty { title = rest }
+                break
+            }
+        }
+        func strip(_ pattern: String) {
+            title = title.replacingOccurrences(
+                of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
+        }
+        strip("\\([^)]*\\)")
+        strip("\\[[^\\]]*\\]")
+        strip("【[^】]*】")
+        strip("\\s*[-–—]\\s*(remaster.*|official.*|music video.*|lyric.*|audio.*|mv|hd|4k|live at.*)$")
+        strip("\\s+(feat\\.?|ft\\.?|featuring)\\s+.*$")
+        strip("\\s+(official\\s+)?(music\\s+)?(video|audio|mv|lyrics?|visualizer)\\s*$")
+        strip("\\s+(歌词版|官方版|高清版|完整版)\\s*$")
+        let cleaned = title.trimmingCharacters(in: CharacterSet(charactersIn: " -–—:：|"))
+        return cleaned.isEmpty ? name : cleaned
+    }
+
+    /// Credited names split apart: "A, B & C", "A / B", a channel
+    /// suffix dropped. Any one agreeing counts.
+    private static func importArtists(_ artist: String) -> [String] {
+        var value = artist
+            .replacingOccurrences(of: " - Topic", with: "")
+            .replacingOccurrences(of: "VEVO", with: "")
+        for marker in [" feat. ", " feat ", " ft. ", " ft ", " featuring "] {
+            value = value.replacingOccurrences(
+                of: marker, with: ",", options: .caseInsensitive)
+        }
+        return value
+            .components(separatedBy: CharacterSet(charactersIn: ",、/&;；"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
     }
 
     /// Title normalising for the strict match: traditional characters

@@ -343,7 +343,10 @@ struct LyricPosterView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                poster.frame(width: 300, height: 400)
+                poster
+                    .scaleEffect(min(1, (SodaLayout.screenWidth - 48) / 300))
+                    .frame(width: min(300, SodaLayout.screenWidth - 48),
+                           height: min(400, (SodaLayout.screenWidth - 48) * 4 / 3))
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .shadow(radius: 16, y: 6)
                 if lines.isEmpty {

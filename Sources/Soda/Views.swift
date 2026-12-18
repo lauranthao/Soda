@@ -144,16 +144,38 @@ extension View {
 // layout values: content inset 24, track artwork 52, row 68,
 // hero cover min(width*0.72, 340) radius 18, section title 22 bold.
 enum SodaLayout {
-    static let inset: CGFloat = 24
-    static let trackArtwork: CGFloat = 52
-    static let rowHeight: CGFloat = 68
+    // Every page scales with the screen: insets and artwork grow
+    // on wide screens and shrink on narrow ones, content stops
+    // stretching past a readable column on large screens.
+    static var screenWidth: CGFloat { UIScreen.main.bounds.width }
+    static var inset: CGFloat { min(28, max(16, screenWidth * 0.06)) }
+    static var trackArtwork: CGFloat { min(56, max(44, screenWidth * 0.13)) }
+    static var rowHeight: CGFloat { trackArtwork + 16 }
+    static let contentMaxWidth: CGFloat = 680
+}
+
+private struct AdaptiveContentModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: SodaLayout.contentMaxWidth)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+extension View {
+    /// Centre the page in a column that fits the screen: full
+    /// width on phones, capped and centred on large screens so
+    /// rows and forms never stretch or overflow.
+    func adaptiveContent() -> some View {
+        modifier(AdaptiveContentModifier())
+    }
 }
 
 struct PageTitleHeader: View {
     let title: String
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Text(title).font(.largeTitle.bold()).tracking(-0.5).lineLimit(1)
+            Text(title).font(.largeTitle.bold()).tracking(-0.5).lineLimit(1).minimumScaleFactor(0.7)
             Spacer()
         }
     }
@@ -164,7 +186,7 @@ struct SodaSectionHeader: View {
     var subtitle: String? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.title2.bold()).tracking(-0.4).lineLimit(1)
+            Text(title).font(.title2.bold()).tracking(-0.4).lineLimit(1).minimumScaleFactor(0.7)
             if let subtitle {
                 Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -183,7 +205,7 @@ struct DetailHero<Actions: View>: View {
     var circular = false
     @ViewBuilder var actions: () -> Actions
     var body: some View {
-        let side = min(UIScreen.main.bounds.width * 0.72, 340)
+        let side = min(SodaLayout.screenWidth * 0.78, SodaLayout.screenWidth - SodaLayout.inset * 2, 340)
         VStack(spacing: 0) {
                 CoverImage(cover: cover, large: true)
                     .frame(width: side, height: side).clipped()
@@ -293,6 +315,7 @@ struct ContentView: View {
                     }
                 }
                 .font(.caption.weight(.medium)).lineLimit(1)
+                .frame(maxWidth: SodaLayout.screenWidth - 32)
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding(.top, 6)
@@ -326,18 +349,18 @@ struct ContentView: View {
     private var tabInterface: some View {
         if #available(iOS 26.0, *) {
             TabView(selection: $selectedTab) {
-                Tab("搜索", systemImage: "magnifyingglass", value: 0) { if offline { OfflineView() } else { SearchView() } }
-                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { if offline { OfflineView() } else { RoamView() } }
-                Tab("资料库", systemImage: "music.note.list", value: 2) { LibraryView() }
-                Tab("设置", systemImage: "gearshape", value: 3) { SettingsView() }
+                Tab("搜索", systemImage: "magnifyingglass", value: 0) { Group { if offline { OfflineView() } else { SearchView() } }.adaptiveContent() }
+                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { Group { if offline { OfflineView() } else { RoamView() } }.adaptiveContent() }
+                Tab("资料库", systemImage: "music.note.list", value: 2) { LibraryView().adaptiveContent() }
+                Tab("设置", systemImage: "gearshape", value: 3) { SettingsView().adaptiveContent() }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
             TabView(selection: $selectedTab) {
-                Group { if offline { OfflineView() } else { SearchView() } }.tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
-                Group { if offline { OfflineView() } else { RoamView() } }.tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
-                LibraryView().tabItem { Label("资料库", systemImage: "music.note.list") }.tag(2)
-                SettingsView().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
+                Group { if offline { OfflineView() } else { SearchView() } }.adaptiveContent().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
+                Group { if offline { OfflineView() } else { RoamView() } }.adaptiveContent().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
+                LibraryView().adaptiveContent().tabItem { Label("资料库", systemImage: "music.note.list") }.tag(2)
+                SettingsView().adaptiveContent().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
             }
         }
     }
@@ -573,6 +596,7 @@ struct SongRow: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
+                    .truncationMode(.tail)
                     .foregroundStyle(player.current?.id == song.id ? sodaColor : .primary)
                 Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 if let fraction = player.downloadProgress[song.id] {
@@ -589,7 +613,8 @@ struct SongRow: View {
                     }
                 }
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
             if player.current?.id == song.id, index == nil {
                 Image(systemName: "waveform").font(.caption.weight(.semibold)).foregroundStyle(sodaColor)
             } else {
