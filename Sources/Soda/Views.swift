@@ -3053,15 +3053,6 @@ struct SettingsView: View {
                     Toggle("音量均衡", isOn: $player.loudnessNormalize).controlSize(.small)
                     Toggle("歌词翻译", isOn: $showTranslation).controlSize(.small)
                     Toggle("歌词罗马音", isOn: $showRomaji).controlSize(.small)
-                    Toggle("淡入淡出切歌", isOn: $player.crossfade).controlSize(.small)
-                    if player.crossfade {
-                        Picker("淡化时长", selection: $player.crossfadeSeconds) {
-                            Text("1 秒").tag(1.0)
-                            Text("2 秒").tag(2.0)
-                            Text("3 秒").tag(3.0)
-                            Text("5 秒").tag(5.0)
-                        }
-                    }
                     Menu {
                         Button("15 分钟") { player.setSleep(minutes: 15) }
                         Button("30 分钟") { player.setSleep(minutes: 30) }

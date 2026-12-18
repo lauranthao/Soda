@@ -101,13 +101,6 @@ final class Player: ObservableObject {
         return min(volume * gain, 1)
     }
     func applyVolume() { av?.volume = effectiveVolume }
-    /// Crossfade on manual track change.
-    @Published var crossfade = UserDefaults.standard.object(forKey: "crossfade") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(crossfade, forKey: "crossfade") }
-    }
-    @Published var crossfadeSeconds: Double = UserDefaults.standard.object(forKey: "crossfadeSeconds") as? Double ?? 2 {
-        didSet { UserDefaults.standard.set(crossfadeSeconds, forKey: "crossfadeSeconds") }
-    }
     // Sleep timer: either a deadline or stop after this song.
     @Published var sleepEndsAt: Date?
     @Published var sleepAfterCurrent = false
@@ -875,41 +868,14 @@ final class Player: ObservableObject {
         if auto && repeatOne { Task { await start(current) }; return }
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
         let nextSong = shuffle ? (queue.randomElement() ?? current) : queue[(idx + 1) % queue.count]
-        if auto { Task { await start(nextSong) } } else { transition(to: nextSong) }
+        Task { await start(nextSong) }
     }
     func previous() {
         guard let current, !queue.isEmpty else { return }
         if position > 3 { seek(0); return }
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
-        transition(to: queue[(idx - 1 + queue.count) % queue.count])
-    }
-    /// Manual switch with optional crossfade: ramp the old song
-    /// down, start the new one, ramp back up to the leveled
-    /// volume. Any failure path restores the volume.
-    private func transition(to song: Song) {
-        guard crossfade, isPlaying, let av else {
-            Task { await start(song) }
-            return
-        }
-        let half = max(crossfadeSeconds, 0.4) / 2
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let from = av.volume
-            let steps = 20
-            for step in 1...steps {
-                av.volume = from * Float(1 - Double(step) / Double(steps))
-                try? await Task.sleep(nanoseconds: UInt64(half / Double(steps) * 1_000_000_000))
-            }
-            await start(song)
-            guard let player = self.av else { return }
-            let target = effectiveVolume
-            player.volume = 0
-            for step in 1...steps {
-                player.volume = target * Float(Double(step) / Double(steps))
-                try? await Task.sleep(nanoseconds: UInt64(half / Double(steps) * 1_000_000_000))
-            }
-            applyVolume()
-        }
+        let prevSong = queue[(idx - 1 + queue.count) % queue.count]
+        Task { await start(prevSong) }
     }
     private func recoverAudio() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
