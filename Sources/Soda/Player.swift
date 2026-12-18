@@ -258,6 +258,9 @@ final class Player: ObservableObject {
     /// Background assertion held across a silent stall or a
     /// buffering start, released once position advances again.
     private var stallAssertion: UIBackgroundTaskIdentifier = .invalid
+    private var stallAssertionAt = Date.distantPast
+    private var consecutiveStartFailures = 0
+    private var timeControlObservation: NSKeyValueObservation?
     private var recoveryAttempts = 0
     private var recovering = false
     /// Where the last recovery resumed. Attempts are forgiven
@@ -386,7 +389,9 @@ final class Player: ObservableObject {
         // Render both loop videos now, in the background, so the
         // system's video request hits a finished file instead of
         // waiting on (or timing out) a first-time render.
-        DynamicCover.shared.prepare(id: id, cover: cover)
+        if UIApplication.shared.applicationState == .active {
+            DynamicCover.shared.prepare(id: id, cover: cover)
+        }
         return entries
     }
     /// Matches the real motion cover in the background and swaps
@@ -395,6 +400,7 @@ final class Player: ObservableObject {
     private func startMotionLookup(for song: Song, cover: UIImage) {
         guard dynamicCover, #available(iOS 26.0, *),
               DynamicCover.isSupported,
+              UIApplication.shared.applicationState == .active,
               motionLookupSongID != song.id,
               !song.album.isEmpty, !song.artist.isEmpty else { return }
         motionLookupSongID = song.id
@@ -558,7 +564,35 @@ final class Player: ObservableObject {
         setupRemote()
         restorePlaybackState()
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.savePlaybackPosition(force: true) }
+            Task { @MainActor in
+                guard let self else { return }
+                self.savePlaybackPosition(force: true)
+                // Arm the assertion chain before any silent gap,
+                // and drop heavy background work (motion-cover
+                // matching/downloads, artwork caches) that gets
+                // the process killed for memory while locked.
+                if self.wantsPlay { self.holdStallAssertion() }
+                self.motionTask?.cancel(); self.motionTask = nil
+                self.motionLookupSongID = nil
+                if let id = self.current?.id {
+                    self.artworkCache = self.artworkCache.filter { $0.key == id }
+                } else { self.artworkCache.removeAll() }
+                CoverCache.shared.clearMemory()
+            }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                // Woke up paused although intent is to play
+                // (suspended during a stall): resume now.
+                if self.wantsPlay, self.interruptionBeganAt == nil,
+                   self.av != nil, self.av?.rate == 0, !self.starting {
+                    self.recoverAudio(); self.playAtRate(); self.holdStallAssertion()
+                    self.isPlaying = true
+                    self.lastAdvancePosition = self.position; self.lastAdvanceAt = Date(); self.lastStallTickAt = Date()
+                }
+                self.updateNowPlaying()
+            }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.savePlaybackPosition(force: true) }
@@ -588,18 +622,19 @@ final class Player: ObservableObject {
                     // often ends without shouldResume; treating
                     // that as a permanent pause killed background
                     // playback after the first alert.
-                    let shortInterruption = self.interruptionBeganAt.map {
-                        Date().timeIntervalSince($0) < 15
-                    } ?? false
                     self.interruptionBeganAt = nil
-                    if self.wasPlayingBeforeInterruption, shouldResume || shortInterruption, self.wantsPlay {
+                    // Resume whenever playback was on before the
+                    // interruption and the listener did not pause
+                    // during it. Gating on shouldResume (or on a
+                    // short duration) left long interruptions --
+                    // another app's audio, a call -- paused forever.
+                    if self.wasPlayingBeforeInterruption, self.wantsPlay {
                         self.recoverAudio()
                         self.lastAdvancePosition = self.position; self.lastAdvanceAt = Date(); self.lastStallTickAt = Date()
                         self.playAtRate(); self.holdStallAssertion()
                         self.isPlaying = true
                     } else {
                         self.isPlaying = false
-                        if !shouldResume && !shortInterruption { self.wantsPlay = false }
                     }
                     self.updateNowPlaying()
                     self.wasPlayingBeforeInterruption = false
@@ -696,7 +731,7 @@ final class Player: ObservableObject {
         // Lossless/master files are huge; a deep forward buffer is
         // what keeps a network dip from becoming an audible drop.
         if !url.isFileURL {
-            item.preferredForwardBufferDuration = 30
+            item.preferredForwardBufferDuration = 60
             item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         }
         return item
@@ -810,6 +845,7 @@ final class Player: ObservableObject {
                 position = resumeAt
             }
             if autoplay { playAtRate(); holdStallAssertion() }
+            consecutiveStartFailures = 0
             isPlaying = autoplay; isLoading = false; starting = false
             if countPlay { onPlay?(song) }
             watch(item)
@@ -850,7 +886,18 @@ final class Player: ObservableObject {
                 await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
                 return
             }
+            consecutiveStartFailures += 1
+            // A dead song must not strand background playback
+            // paused on an error nobody sees: skip it. Only a
+            // queue that keeps failing (or nowhere to go) stops.
+            if autoplay, queue.count > 1, !repeatOne,
+               consecutiveStartFailures < min(queue.count, 5) {
+                starting = false
+                next(auto: true)
+                return
+            }
             isLoading = false; isPlaying = false; wantsPlay = false; lyricsLoading = false; starting = false
+            endStallAssertion()
             self.error = "播放失败：\(error.localizedDescription)"
         }
     }
@@ -998,6 +1045,19 @@ final class Player: ObservableObject {
                 self.playAtRate()
             }
         }
+        timeControlObservation?.invalidate()
+        timeControlObservation = av?.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            let status = player.timeControlStatus
+            Task { @MainActor in
+                guard let self, self.wantsPlay else { return }
+                if status == .waitingToPlayAtSpecifiedRate {
+                    self.isLoading = true
+                    self.holdStallAssertion()
+                } else if status == .playing {
+                    self.isLoading = false
+                }
+            }
+        }
         statusObservation?.invalidate()
         // .initial matters after a mix handoff: an item that
         // already failed during the fade would otherwise never
@@ -1020,12 +1080,13 @@ final class Player: ObservableObject {
         stallWatchdogTimer = timer
     }
     private func stallWatchdogTick() {
+        if wantsPlay { holdStallAssertion() }
         guard wantsPlay, interruptionBeganAt == nil else {
             // Paused by the listener or held by a system
             // interruption: never nudge or re-resolve, and keep
             // the baseline fresh so resuming is not read as a
             // stall that already lasted the whole interruption.
-            endStallAssertion()
+            if !wantsPlay { endStallAssertion() }
             lastAdvancePosition = position; lastAdvanceAt = Date(); lastStallTickAt = Date()
             return
         }
@@ -1036,16 +1097,28 @@ final class Player: ObservableObject {
         if isPlaying != wantsPlay { isPlaying = wantsPlay }
         checkStall(at: now, item: item)
     }
+    /// Hold (and keep renewing) a background assertion for as
+    /// long as playback intent is on. One assertion only buys
+    /// about half a minute; the watchdog renews it well before
+    /// expiry, so a silent stall, a seam resolve or a recovery
+    /// in the background still has a live process to run in
+    /// instead of being suspended and never coming back.
     private func holdStallAssertion() {
-        guard stallAssertion == .invalid else { return }
+        if stallAssertion != .invalid,
+           Date().timeIntervalSince(stallAssertionAt) < 20 { return }
+        let old = stallAssertion
         var identifier: UIBackgroundTaskIdentifier = .invalid
         identifier = UIApplication.shared.beginBackgroundTask(withName: "soda-stall") { [weak self] in
             UIApplication.shared.endBackgroundTask(identifier)
             Task { @MainActor in
-                if self?.stallAssertion == identifier { self?.stallAssertion = .invalid }
+                guard let self, self.stallAssertion == identifier else { return }
+                self.stallAssertion = .invalid
+                if self.wantsPlay { self.holdStallAssertion() }
             }
         }
         stallAssertion = identifier
+        stallAssertionAt = Date()
+        if old != .invalid { UIApplication.shared.endBackgroundTask(old) }
     }
     private func endStallAssertion() {
         if stallAssertion != .invalid {
@@ -1065,7 +1138,13 @@ final class Player: ObservableObject {
         let tickGap = Date().timeIntervalSince(lastStallTickAt)
         lastStallTickAt = Date()
         if tickGap > 5 {
+            // The process was suspended and just woke: if intent
+            // is still to play, sound again right away instead
+            // of sitting paused until the listener notices.
             lastAdvancePosition = now; lastAdvanceAt = Date()
+            if wantsPlay, av?.rate == 0 {
+                recoverAudio(); playAtRate(); holdStallAssertion()
+            }
             return
         }
         guard wantsPlay, !recovering, !mixing, item.status != .failed else {
@@ -1075,7 +1154,6 @@ final class Player: ObservableObject {
         if abs(now - lastAdvancePosition) >= 0.25 {
             lastAdvancePosition = now; lastAdvanceAt = Date()
             if isLoading { isLoading = false }
-            endStallAssertion()
             return
         }
         let stalledFor = Date().timeIntervalSince(lastAdvanceAt)
@@ -1492,6 +1570,8 @@ final class Player: ObservableObject {
         let ceiling = duration > 1 ? duration - 0.5 : rawSeconds
         let seconds = min(max(rawSeconds, 0), max(ceiling, 0))
         av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+        if wantsPlay { playAtRate(); holdStallAssertion() }
+        lastAdvancePosition = seconds; lastAdvanceAt = Date()
         position = seconds; positionStamp = Date(); lastPositionPublish = seconds
         refreshActiveLyric(at: seconds)
         savePlaybackPosition(force: true)
@@ -1636,12 +1716,14 @@ final class Player: ObservableObject {
         infoCenter.nowPlayingInfo = info
         publishedDuration = duration; publishedPlaying = isPlaying
     }
-    /// Start sounding as soon as any data is there instead of
-    /// waiting for a deep buffer: with the wait-to-minimize-
-    /// stalling gate, a high-bitrate stream on a slow line sat
-    /// silent for a long stretch after every dip, reading as a
-    /// pause. The watchdog re-resolves if it truly cannot flow.
-    private func playAtRate() { av?.playImmediately(atRate: Float(playbackRate)) }
+    /// Set the rate, never playImmediately: bypassing the
+    /// wait-to-minimize-stalling gate meant an emptied buffer
+    /// stalled with no automatic resume (the song just sat
+    /// paused), and a silent player loses background-audio
+    /// protection. Setting rate puts the player in the waiting
+    /// state instead: the system keeps the session alive and
+    /// resumes on its own the moment data flows again.
+    private func playAtRate() { av?.rate = Float(playbackRate) }
 
     /// Headset / lock screen / Control Center remote commands.
     /// Wired and Bluetooth headsets map one press to
