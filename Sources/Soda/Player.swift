@@ -39,7 +39,9 @@ final class Player: ObservableObject {
     @Published var lyrics = SodaLyrics()
     @Published var lyricsLoading = false
     @Published var error: String?
-    @Published var shuffle = false
+    @Published var shuffle = false {
+        didSet { if shuffle != oldValue { clearPreparedNext() } }
+    }
     @Published var eqPreset: EQPreset = EQPreset(rawValue: UserDefaults.standard.string(forKey: "eqPreset") ?? "") ?? .off {
         didSet {
             UserDefaults.standard.set(eqPreset.rawValue, forKey: "eqPreset")
@@ -59,7 +61,22 @@ final class Player: ObservableObject {
     @Published var playbackRate: Double = 1
     private var seekTask: Task<Void, Never>?
     @Published var autoMix = UserDefaults.standard.bool(forKey: "autoMix") {
-        didSet { UserDefaults.standard.set(autoMix, forKey: "autoMix"); if !autoMix { cancelMix() } }
+        didSet {
+            UserDefaults.standard.set(autoMix, forKey: "autoMix")
+            if !autoMix {
+                cancelMix()
+                // A staging download only serves the mix; a deck
+                // already staged stays for the plain advance.
+                if preparedNextPlayer == nil {
+                    prepareTask?.cancel(); prepareTask = nil
+                    if !mixing { preparedNextID = nil; plannedNextID = nil }
+                }
+            } else if preparedNextPlayer != nil, preparedFileURL == nil, !mixing {
+                // Armed as a bare stream before AutoMix came on:
+                // re-arm so the next song gets staged to a file.
+                clearPreparedNext()
+            }
+        }
     }
     @Published var dynamicCover = UserDefaults.standard.object(forKey: "dynamicCover") as? Bool ?? true {
         didSet { UserDefaults.standard.set(dynamicCover, forKey: "dynamicCover"); updateNowPlaying() }
@@ -182,8 +199,8 @@ final class Player: ObservableObject {
     /// every time-observer tick.
     private var mixAttemptedFromID: String?
     private var mixGeneration = 0
-    /// Incoming deck prepared well ahead of the tail, the
-    /// HAoMusic way: resolve, load and preroll the next song
+    /// Incoming deck prepared well ahead of the tail:
+    /// resolve and stage the next song
     /// while this one still has time left, so the handover
     /// never waits on the network. A mix only starts from a
     /// prepared, playable deck; otherwise the plain
@@ -193,7 +210,15 @@ final class Player: ObservableObject {
     private var preparedNextPlayer: AVPlayer?
     private var prepareTask: Task<Void, Never>?
     private var plannedNextID: String?
+    /// Local file the prepared deck plays from, and the staged
+    /// file the current deck is playing from. A paused network
+    /// stream does not truly pre-buffer on iOS (readyToPlay is
+    /// only metadata), so the seam waited on the network and
+    /// paused; the next song is staged to a local file first.
+    private var preparedFileURL: URL?
+    private var activeStagedFileURL: URL?
     private var observer: Any?
+    private weak var observerPlayer: AVPlayer?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
     private var stallObserver: NSObjectProtocol?
@@ -322,7 +347,7 @@ final class Player: ObservableObject {
     }
 
     /// Current lyric line for Control Center / lock screen,
-    /// the HAo Music way: the system card's title is
+    /// the system card's title is
     /// the line being sung and its subtitle carries the song
     /// ("title – artist"); the album slot stays the real album.
     /// No active line (or the toggle off) falls back to the song
@@ -439,11 +464,13 @@ final class Player: ObservableObject {
         if let i = queue.firstIndex(where: { $0.id == current?.id }) {
             queue.insert(song, at: i + 1)
         } else { queue.insert(song, at: 0) }
+        clearPreparedNext()
         savePlaybackState()
     }
 
     func moveQueue(from offsets: IndexSet, to destination: Int) {
         queue.move(fromOffsets: offsets, toOffset: destination)
+        clearPreparedNext()
         savePlaybackState()
     }
 
@@ -451,6 +478,7 @@ final class Player: ObservableObject {
         for i in offsets.sorted(by: >) where queue[i].id != current?.id {
             queue.remove(at: i)
         }
+        clearPreparedNext()
         savePlaybackState()
     }
 
@@ -496,9 +524,16 @@ final class Player: ObservableObject {
     private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false) async {
         cancelMix()
         if preparedNextID != song.id {
-            prepareTask?.cancel(); prepareTask = nil
-            preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
-            plannedNextID = nil
+            clearPreparedNext()
+        } else if preparedNextPlayer == nil {
+            // Still staging when the seam arrived: the plain
+            // stream path owns this start, the staging download
+            // must not install a deck for the song now playing.
+            clearPreparedNext()
+        }
+        if song.id != current?.id {
+            activeStagedFileURL = nil
+            cleanupStagedFiles()
         }
         mixAttemptedFromID = nil
         startGeneration += 1
@@ -520,6 +555,8 @@ final class Player: ObservableObject {
                let preparedPlayer = preparedNextPlayer, preparedItem.status != .failed {
                 preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
                 plannedNextID = nil
+                activeStagedFileURL = preparedFileURL; preparedFileURL = nil
+                cleanupStagedFiles()
                 av?.pause()
                 av = preparedPlayer
                 configure(preparedPlayer)
@@ -625,7 +662,8 @@ final class Player: ObservableObject {
         await AudioEQ.attach(to: item, state: eqState)
     }
     private func watch(_ item: AVPlayerItem) {
-        if let observer { av?.removeTimeObserver(observer) }
+        if let observer { observerPlayer?.removeTimeObserver(observer) }
+        observerPlayer = av
         observer = av?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self, weak item] time in
             Task { @MainActor in
                 guard let self, !self.starting, let item, self.av?.currentItem === item else { return }
@@ -787,18 +825,116 @@ final class Player: ObservableObject {
         plannedNextID = next.id
         return next
     }
-    /// Prepare the incoming deck early: resolve and preroll
-    /// the next song while the current one still has the
-    /// preresolve lead left. This is what keeps the tail
-    /// handover from pausing on a slow resolve.
+    /// Drop the planned / prepared next deck and its staged
+    /// file. The deck currently playing is never touched.
+    private func clearPreparedNext() {
+        prepareTask?.cancel(); prepareTask = nil
+        preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
+        plannedNextID = nil
+        if let preparedFileURL, preparedFileURL != activeStagedFileURL {
+            try? FileManager.default.removeItem(at: preparedFileURL)
+        }
+        preparedFileURL = nil
+    }
+    private func stagedDirectory() -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("automix-stage", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    /// Remove staged files that are neither prepared nor playing.
+    private func cleanupStagedFiles() {
+        let keep = Set([preparedFileURL, activeStagedFileURL].compactMap { $0?.lastPathComponent })
+        let dir = stagedDirectory()
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        where !keep.contains(name) {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
+    }
+    /// Download the resolved address to a local staged file.
+    /// Returns nil on any failure; the seam then advances the
+    /// plain way instead of mixing into a stream that stalls.
+    private func stageNextFile(song: Song, from url: URL) async -> URL? {
+        if url.isFileURL { return url }
+        var request = URLRequest(url: url, timeoutInterval: 180)
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+            forHTTPHeaderField: "User-Agent")
+        let host = url.host ?? ""
+        if host.contains("126.net") || host.contains("music.163") {
+            request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+        } else if host.contains("gtimg.cn") || host.contains("qq.com") {
+            request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        } else if host.contains("kugou") {
+            request.setValue("https://www.kugou.com/", forHTTPHeaderField: "Referer")
+        } else if host.contains("kuwo") {
+            request.setValue("https://www.kuwo.cn/", forHTTPHeaderField: "Referer")
+        } else if host.contains("bilivideo") || host.contains("akamaized") {
+            request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        }
+        guard let (tmp, response) = try? await URLSession.shared.download(for: request) else {
+            return nil
+        }
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            try? FileManager.default.removeItem(at: tmp)
+            return nil
+        }
+        let bytes = (try? FileManager.default.attributesOfItem(
+            atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let minimum: Int64 = song.durationMS > 0
+            ? max(300_000, Int64(song.durationMS / 1000) * 8_000)
+            : 300_000
+        guard bytes >= minimum else {
+            try? FileManager.default.removeItem(at: tmp)
+            return nil
+        }
+        let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
+        var ext = url.pathExtension.lowercased()
+        if !allowed.contains(ext) {
+            switch (response.mimeType ?? "").lowercased() {
+            case "audio/flac", "audio/x-flac": ext = "flac"
+            case "audio/mp4", "audio/x-m4a": ext = "m4a"
+            case "audio/aac": ext = "aac"
+            case "audio/ogg": ext = "ogg"
+            case "audio/wav", "audio/x-wav": ext = "wav"
+            default: ext = "mp3"
+            }
+        }
+        let safeID = song.id.components(
+            separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }.joined(separator: "-")
+        let dest = stagedDirectory().appendingPathComponent(
+            "\(song.platform.rawValue)-\(safeID.isEmpty ? UUID().uuidString : safeID).\(ext)")
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.moveItem(at: tmp, to: dest)
+            return dest
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            return nil
+        }
+    }
+    /// Prepare the incoming deck early: resolve the next song
+    /// and stage it to a local file while this one still has
+    /// time left, so the handover never waits on the network.
+    /// A paused stream deck does not pre-buffer (readyToPlay is
+    /// metadata only), which is exactly where the seam paused.
     private func maybePrepareNext() {
+        let lead = autoMix
+            ? Double(max(NativeSourceConfig.current.preresolveLeadSeconds, 120))
+            : Double(max(NativeSourceConfig.current.preresolveLeadSeconds, 45))
         guard wantsPlay, isPlaying, !repeatOne, !sleepAfterCurrent, duration > 20,
-              duration - position <= Double(max(NativeSourceConfig.current.preresolveLeadSeconds, 45)),
+              duration - position <= lead,
               duration - position > 9,
+              // Staging must not starve the song playing now:
+              // start early only once it is safely buffered, or
+              // inside the last stretch either way.
+              bufferedAhead() >= 15 || duration - position <= 45,
               let nextSong = upcomingSong(), nextSong.id != current?.id,
               preparedNextID != nextSong.id, prepareTask == nil else { return }
         preparedNextID = nextSong.id
         let quality = quality
+        let stageFile = autoMix
         prepareTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.prepareTask = nil }
@@ -806,16 +942,33 @@ final class Player: ObservableObject {
                 if preparedNextID == nextSong.id { preparedNextID = nil }
                 return
             }
-            guard !Task.isCancelled, preparedNextID == nextSong.id else { return }
-            let item = makeItem(url: url)
+            guard !Task.isCancelled, preparedNextID == nextSong.id,
+                  current?.id != nextSong.id else { return }
+            var playURL = url
+            var staged: URL?
+            if stageFile, !url.isFileURL {
+                staged = await stageNextFile(song: nextSong, from: url)
+                guard !Task.isCancelled, preparedNextID == nextSong.id,
+                      current?.id != nextSong.id else {
+                    if let staged { try? FileManager.default.removeItem(at: staged) }
+                    return
+                }
+                if let staged { playURL = staged }
+            }
+            let item = makeItem(url: playURL)
             await applyEQ(to: item)
-            guard !Task.isCancelled, preparedNextID == nextSong.id else { return }
+            guard !Task.isCancelled, preparedNextID == nextSong.id,
+                  current?.id != nextSong.id else {
+                if let staged { try? FileManager.default.removeItem(at: staged) }
+                return
+            }
             let deck = AVPlayer(playerItem: item)
-            deck.automaticallyWaitsToMinimizeStalling = false
+            deck.automaticallyWaitsToMinimizeStalling = true
             deck.volume = 0
             preparedNextItem = item
             preparedNextPlayer = deck
-            deck.preroll(atRate: 1) { _ in }
+            preparedFileURL = staged
+            cleanupStagedFiles()
         }
     }
     /// Abort a mix without ever stranding playback: restore the
@@ -844,7 +997,7 @@ final class Player: ObservableObject {
         // then), so playback never sits paused waiting.
         guard preparedNextID == nextSong.id, let item = preparedNextItem,
               let incoming = preparedNextPlayer, item.status == .readyToPlay,
-              item.isPlaybackLikelyToKeepUp else { return }
+              preparedFileURL != nil || item.isPlaybackLikelyToKeepUp else { return }
         mixing = true
         mixOldEnded = false
         mixAttemptedFromID = fromID
@@ -854,6 +1007,8 @@ final class Player: ObservableObject {
         preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
         plannedNextID = nil
         fadePlayer = incoming
+        let stagedFile = preparedFileURL
+        preparedFileURL = nil
         mixTask = Task { @MainActor [weak self] in
             guard let self else { return }
             incoming.volume = 0
@@ -871,6 +1026,8 @@ final class Player: ObservableObject {
             old.pause()
             av = incoming
             fadePlayer = nil
+            activeStagedFileURL = stagedFile
+            cleanupStagedFiles()
             mixing = false
             mixOldEnded = false
             current = nextSong
@@ -993,8 +1150,11 @@ final class Player: ObservableObject {
             return
         }
         if auto && repeatOne { Task { await start(current) }; return }
+        // Advance to the planned song: in shuffle the prepared
+        // deck was armed for that pick, and re-rolling here
+        // threw it away and resolved fresh at the seam.
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
-        let nextSong = shuffle ? (queue.randomElement() ?? current) : queue[(idx + 1) % queue.count]
+        let nextSong = upcomingSong() ?? queue[(idx + 1) % queue.count]
         Task { await start(nextSong) }
     }
     func previous() {
