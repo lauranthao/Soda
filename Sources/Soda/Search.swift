@@ -330,7 +330,12 @@ enum SearchService {
         // Share text carries a short link (163cn.tv / c6.y.qq.com) with
         // no playlist id in it; follow the redirect first, the final
         // URL carries the id.
-        if let link = firstMatch(trimmed, pattern: #"(https?://[^\s]+)"#) {
+        if let link = firstMatch(trimmed, pattern: #"(https?://[^\s]+)"#),
+           link.contains("163cn.tv") || link.contains("c6.y.qq.com")
+            || link.contains("t.cn") || link.contains("url.cn") {
+            // Only short links need redirect following. Following a
+            // full platform link can land on a login/region page and
+            // lose the playlist id that was already in the link.
             let resolved = await resolveRedirect(link)
             if resolved != link { trimmed = resolved }
         }
