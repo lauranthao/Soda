@@ -728,12 +728,9 @@ final class Player: ObservableObject {
         } else {
             item = AVPlayerItem(url: url)
         }
-        // Lossless/master files are huge; a deep forward buffer is
-        // what keeps a network dip from becoming an audible drop.
-        if !url.isFileURL {
-            item.preferredForwardBufferDuration = 60
-            item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
-        }
+        // Playback runs from a local file (see start), so the
+        // system default buffer is right: a deep forward buffer
+        // only inflates memory and invites a background kill.
         return item
     }
     private func configure(_ player: AVPlayer) {
@@ -822,19 +819,35 @@ final class Player: ObservableObject {
             }
             let url = crossOnly ? try await resolver.resolveCross(song: song, token: quality.rawValue) : try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
             guard generation == startGeneration, current?.id == song.id else { return }
-            var item = makeItem(url: url)
+            // Land the whole song on disk before sounding it.
+            // A remote stream that stalls goes silent, and a
+            // silent app loses background-audio protection and
+            // gets suspended; a local file has no network stall,
+            // so that chain never starts. Staging failure falls
+            // back to the stream rather than a dead song.
+            var playURL = url
+            if !url.isFileURL, let staged = await stageFile(song: song, from: url) {
+                guard generation == startGeneration, current?.id == song.id else {
+                    try? FileManager.default.removeItem(at: staged)
+                    return
+                }
+                playURL = staged
+                activeStagedFileURL = staged
+                cleanupStagedFiles()
+            }
+            var item = makeItem(url: playURL)
             await applyEQ(to: item)
             guard generation == startGeneration else { return }
             // A local file that fails to load with the EQ tap
             // attached (hi-res / odd channel layouts) retries
             // plain instead of reporting a dead song.
-            if url.isFileURL, eqPreset != .off {
+            if playURL.isFileURL, eqPreset != .off {
                 for _ in 0..<20 {
                     if item.status != .unknown { break }
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
                 if item.status == .failed {
-                    item = makeItem(url: url)
+                    item = makeItem(url: playURL)
                     item.audioMix = nil
                 }
             }
@@ -1272,7 +1285,7 @@ final class Player: ObservableObject {
     /// Download the resolved address to a local staged file.
     /// Returns nil on any failure; the seam then advances the
     /// plain way instead of mixing into a stream that stalls.
-    private func stageNextFile(song: Song, from url: URL) async -> URL? {
+    private func stageFile(song: Song, from url: URL) async -> URL? {
         if url.isFileURL { return url }
         var request = URLRequest(url: url, timeoutInterval: 180)
         request.setValue(
@@ -1322,7 +1335,7 @@ final class Player: ObservableObject {
             separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }.joined(separator: "-")
         let dest = stagedDirectory().appendingPathComponent(
-            "\(song.platform.rawValue)-\(safeID.isEmpty ? UUID().uuidString : safeID).\(ext)")
+            "\(song.platform.rawValue)-\(safeID.isEmpty ? "song" : safeID)-\(UUID().uuidString.prefix(8)).\(ext)")
         try? FileManager.default.removeItem(at: dest)
         do {
             try FileManager.default.moveItem(at: tmp, to: dest)
@@ -1338,9 +1351,7 @@ final class Player: ObservableObject {
     /// A paused stream deck does not pre-buffer (readyToPlay is
     /// metadata only), which is exactly where the seam paused.
     private func maybePrepareNext() {
-        let lead = autoMix
-            ? Double(max(NativeSourceConfig.current.preresolveLeadSeconds, 120))
-            : Double(max(NativeSourceConfig.current.preresolveLeadSeconds, 45))
+        let lead = Double(max(NativeSourceConfig.current.preresolveLeadSeconds, 120))
         guard wantsPlay, isPlaying, !repeatOne, !sleepAfterCurrent, duration > 20,
               duration - position <= lead,
               duration - position > 9,
@@ -1352,7 +1363,6 @@ final class Player: ObservableObject {
               preparedNextID != nextSong.id, prepareTask == nil else { return }
         preparedNextID = nextSong.id
         let quality = quality
-        let stageFile = autoMix
         prepareTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.prepareTask = nil }
@@ -1364,8 +1374,8 @@ final class Player: ObservableObject {
                   current?.id != nextSong.id else { return }
             var playURL = url
             var staged: URL?
-            if stageFile, !url.isFileURL {
-                staged = await stageNextFile(song: nextSong, from: url)
+            if !url.isFileURL {
+                staged = await stageFile(song: nextSong, from: url)
                 guard !Task.isCancelled, preparedNextID == nextSong.id,
                       current?.id != nextSong.id else {
                     if let staged { try? FileManager.default.removeItem(at: staged) }
