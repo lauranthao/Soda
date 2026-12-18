@@ -2287,26 +2287,44 @@ struct SettingsView: View {
     @State private var lineResults: [NativeLine: NativeLineProbeResult] = [:]
     @State private var lastSourceUpdate: Date? = NativeSourceProvider.lastConfigurationUpdate
     @State private var sourceConfig: NativeSourceConfig = .current
+    @State private var expandedSections: Set<String> = ["音质", "播放"]
+    private func sectionBinding(_ name: String) -> Binding<Bool> {
+        Binding(get: { expandedSections.contains(name) },
+                set: { if $0 { expandedSections.insert(name) } else { expandedSections.remove(name) } })
+    }
     var body: some View {
         NavigationStack {
             Form {
-                Section("音质") {
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("音质")) {
                     Picker("播放音质", selection: $quality) {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
                     .onChange(of: quality) { new in player.setQuality(new) }
+                    } label: {
+                        Text("音质").font(.headline)
+                    }
                 }
-                Section("播放") {
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("播放")) {
                     Toggle("AutoMix 交叉淡化", isOn: $player.autoMix)
                     Toggle("动态封面（播放页 + 锁屏）", isOn: $player.dynamicCover)
                     Toggle("锁屏显示歌词", isOn: $player.lockLyrics)
+                    } label: {
+                        Text("播放").font(.headline)
+                    }
                 }
-                Section("音效") {
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("音效")) {
                     Picker("均衡器", selection: $player.eqPreset) {
                         ForEach(EQPreset.allCases) { preset in Text(preset.name).tag(preset) }
                     }
+                    } label: {
+                        Text("音效").font(.headline)
+                    }
                 }
-                Section("音源") {
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("音源")) {
                     Button {
                         updateSource()
                     } label: {
@@ -2372,20 +2390,32 @@ struct SettingsView: View {
                             }
                         }
                     }
+                    } label: {
+                        Text("音源").font(.headline)
+                    }
                 }
-                Section("通用") {
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("通用")) {
                     NavigationLink {
                         StorageSpaceView()
                     } label: {
                         Label("存储空间", systemImage: "internaldrive")
                     }
+                    } label: {
+                        Text("通用").font(.headline)
+                    }
                 }
-                Section("关于") {
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("关于")) {
                     HStack { Text("Soda"); Spacer(); Text("0.1.0").foregroundStyle(.secondary) }
                     Text("无登录，歌单和喜欢都存在本机。")
                         .font(.caption).foregroundStyle(.secondary)
+                    } label: {
+                        Text("关于").font(.headline)
+                    }
                 }
             }
+            .animation(.easeInOut(duration: 0.25), value: expandedSections)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
             .onAppear { quality = player.quality }
