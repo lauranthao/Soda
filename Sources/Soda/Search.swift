@@ -256,7 +256,7 @@ enum SearchService {
         // An empty QQ page on page 0 is a failure, not "no songs":
         // throwing names QQ in failedPlatforms so it can be retried
         // instead of silently showing only the other platforms.
-        if mapped.isEmpty && page == 0 { throw SodaError.message("QQ音乐搜索无结果") }
+        if mapped.isEmpty && page == 0 { throw SodaError.message("搜索无结果") }
         return PlatformPage(songs: mapped, rawCount: list.count,
                             total: Net.int(songNode["totalnum"]))
     }
@@ -283,7 +283,7 @@ enum SearchService {
                                       timeout: 6)
         let block = Net.dict(json["req_0"])
         guard Net.int(json["code"]) == 0, Net.int(block["code"]) == 0 else {
-            throw SodaError.message("QQ音乐搜索失败")
+            throw SodaError.message("搜索失败")
         }
         let data = Net.dict(block["data"])
         let list = Net.list(Net.dict(data["body"])["item_song"])
@@ -381,7 +381,7 @@ enum SearchService {
             // "request not supported" without a login session, and
             // the share page is an empty app shell. Say so plainly
             // instead of matching the link text as song lines.
-            throw SodaError.message("咪咕歌单暂时读不到：公开接口要登录才能读，换个平台链接或粘贴歌曲文本")
+            throw SodaError.message("该歌单暂时读不到：公开接口要登录才能读，换个链接或粘贴歌曲文本")
         }
         if trimmed.contains("spotify.com") || trimmed.contains("spotify:") {
             guard let id = firstMatch(trimmed, pattern: #"playlist[/:]([A-Za-z0-9]+)"#)

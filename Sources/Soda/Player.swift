@@ -1001,7 +1001,7 @@ final class Player: ObservableObject {
         }
         guard recoveryAttempts < 3 else {
             isPlaying = false; wantsPlay = false; isLoading = false
-            error = "播放中断：\(reason ?? "网络或音源异常")"
+            error = "播放中断：\(reason ?? "网络或解析服务异常")"
             updateNowPlaying()
             return
         }

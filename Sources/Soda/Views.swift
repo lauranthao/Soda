@@ -389,7 +389,7 @@ struct ContentView: View {
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
         .alert("播放失败", isPresented: Binding(get: { player.error != nil && !offline }, set: { if !$0 { player.error = nil } })) {
-            Button("一键换源") { player.switchSource() }
+            Button("一键换线") { player.switchSource() }
             Button("好", role: .cancel) { player.error = nil }
         } message: { Text(player.error ?? "") }
         .alert("该备份歌单了", isPresented: $showBackupReminder) {
@@ -4482,7 +4482,7 @@ struct PlayerView: View {
                       systemImage: "moon.zzz")
             }
             Button { player.switchSource() } label: {
-                Label("一键换源", systemImage: "arrow.triangle.2.circlepath")
+                Label("一键换线", systemImage: "arrow.triangle.2.circlepath")
             }
             Button { showPoster = true } label: {
                 Label("歌词海报", systemImage: "photo.on.rectangle")
@@ -5123,12 +5123,12 @@ struct SettingsView: View {
                 }
                 .ambientCardRow()
                 Section {
-                    DisclosureGroup(isExpanded: sectionBinding("音源")) {
+                    DisclosureGroup(isExpanded: sectionBinding("解析服务")) {
                     Button {
                         updateSource()
                     } label: {
                         HStack {
-                            Text(updatingSource ? "更新中…" : "更新音源")
+                            Text(updatingSource ? "更新中…" : "更新线路配置")
                             Spacer()
                             if updatingSource { ProgressView() }
                         }
@@ -5190,7 +5190,7 @@ struct SettingsView: View {
                         }
                     }
                     } label: {
-                        sectionLabel("音源", "antenna.radiowaves.left.and.right")
+                        sectionLabel("解析服务", "antenna.radiowaves.left.and.right")
                     }
                 }
                 .ambientCardRow()

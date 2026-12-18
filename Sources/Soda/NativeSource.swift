@@ -10,13 +10,13 @@ enum NativeLine: String, CaseIterable, Identifiable, Sendable {
 
     var displayName: String {
         switch self {
-        case .wy: return "网易云音乐"
-        case .tx: return "QQ 音乐"
-        case .kg: return "酷狗音乐"
-        case .kw: return "酷我音乐"
-        case .qs: return "汽水音乐"
-        case .bd: return "波点音乐"
-        case .mg: return "咪咕音乐"
+        case .wy: return "线路一"
+        case .tx: return "线路二"
+        case .kg: return "线路三"
+        case .kw: return "线路四"
+        case .qs: return "线路五"
+        case .bd: return "线路六"
+        case .mg: return "线路七"
         }
     }
 }
@@ -374,7 +374,7 @@ struct NativeSourceProvider {
         guard let address = text(data["url"]),
               let br = number(data["br"]), br > 0,
               let resolved = httpsURL(address)
-        else { throw miss("网易云镜像没有给出播放地址") }
+        else { throw miss("解析线路没有给出播放地址") }
         return resolved
     }
 
@@ -488,7 +488,7 @@ struct NativeSourceProvider {
             }
             guard let detail = try await qqSongDetail(songmid: songmid),
                   !detail.id.isEmpty
-            else { throw miss("QQ 歌曲信息查询失败") }
+            else { throw miss("歌曲信息查询失败") }
             return try await qqPublicResolve(songID: detail.id)
         }
         let vkeyLine: Attempt = {
@@ -509,7 +509,7 @@ struct NativeSourceProvider {
                 {
                     guard let url = try await qqVkey(
                         songmid: songmid, mediaMid: media, br: br, guid: guid)
-                    else { throw miss("QQ 官方线路没有给出播放地址") }
+                    else { throw miss("解析线路没有给出播放地址") }
                     return url
                 }
             }
@@ -534,7 +534,7 @@ struct NativeSourceProvider {
               let payload = dict(data["data"]),
               let address = text(payload["url"]),
               let resolved = httpsURL(address)
-        else { throw miss("QQ 解析线路没有给出播放地址") }
+        else { throw miss("解析线路没有给出播放地址") }
         return resolved
     }
 
@@ -552,7 +552,7 @@ struct NativeSourceProvider {
                 url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 3)
             guard let first = array(data["data"]).compactMap({ dict($0) }).first,
                   let songID = text(first["id"]), !songID.isEmpty
-            else { throw miss("QQ 歌曲信息查询失败") }
+            else { throw miss("歌曲信息查询失败") }
             let media = text(dict(first["file"])?["media_mid"]) ?? ""
             // Pack id and media mid into the URL slot the race returns.
             return URL(string: "https://qq-detail.local/\(songID)/\(media)")!
@@ -560,7 +560,7 @@ struct NativeSourceProvider {
         let heavy: Attempt = {
             guard let detail = try await qqSongDetailMusicu(songmid: songmid),
                   !detail.id.isEmpty
-            else { throw miss("QQ 歌曲信息查询失败") }
+            else { throw miss("歌曲信息查询失败") }
             return URL(string: "https://qq-detail.local/\(detail.id)/\(detail.mediaMid)")!
         }
         let packed = try await raceFirst([light, heavy])
@@ -638,7 +638,7 @@ struct NativeSourceProvider {
         ]
         let payloadData = try JSONSerialization.data(withJSONObject: payload)
         guard let payloadText = String(data: payloadData, encoding: .utf8) else {
-            throw miss("QQ 官方线路请求组装失败")
+            throw miss("解析线路请求组装失败")
         }
         let url = try makeURL(musicu, [("format", "json"), ("data", payloadText)])
         let data = try await fetchJSON(
@@ -689,7 +689,7 @@ struct NativeSourceProvider {
                       let payload = dict(data["data"]),
                       let address = text(payload["url"]),
                       let resolved = httpsURL(address)
-                else { throw miss("酷我解析线路没有给出播放地址") }
+                else { throw miss("解析线路没有给出播放地址") }
                 return resolved
             }
         }
@@ -752,7 +752,7 @@ struct NativeSourceProvider {
                 return resolved
             }
         }
-        throw miss("汽水解析线路没有给出播放地址")
+        throw miss("解析线路没有给出播放地址")
     }
 
     // MARK: - Migu line
@@ -797,7 +797,7 @@ struct NativeSourceProvider {
                     return resolved
                 }
                 let reason = text(dict(payload["dialogInfo"])?["text"])
-                    ?? text(data["info"]) ?? "咪咕解析线路没有给出播放地址"
+                    ?? text(data["info"]) ?? "解析线路没有给出播放地址"
                 throw miss(reason)
             }
         }
