@@ -2373,6 +2373,13 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Section("通用") {
+                    NavigationLink {
+                        StorageSpaceView()
+                    } label: {
+                        Label("存储空间", systemImage: "internaldrive")
+                    }
+                }
                 Section("关于") {
                     HStack { Text("Soda"); Spacer(); Text("0.1.0").foregroundStyle(.secondary) }
                     Text("无登录，歌单和喜欢都存在本机。")
@@ -2984,5 +2991,179 @@ struct ReportPosterView: View {
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
             .strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
+    }
+}
+
+// MARK: - 存储空间
+
+/// Same shape as the HAoMusic storage page: device capacity bar,
+/// app total, then one row per category with its size and a
+/// trailing clear button. Downloads clear separately and never
+/// ride along with the one-tap cache clear; liked songs and
+/// playlists (soda-library.json) are never touched.
+struct StorageSpaceView: View {
+    @State private var sizes: [String: Int64] = [:]
+    @State private var deviceUsed: Int64 = 0
+    @State private var deviceTotal: Int64 = 0
+    @State private var pendingClear: String?
+    @State private var clearing = false
+
+    private var cachesDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+    }
+    private var documentsDir: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    }
+    private var categories: [(key: String, title: String, icon: String, dir: URL?)] {
+        [
+            ("covers", "封面缓存", "photo.on.rectangle", cachesDir.appendingPathComponent("covers", isDirectory: true)),
+            ("dynamic", "动态封面缓存", "play.rectangle", cachesDir.appendingPathComponent("dynamic-cover", isDirectory: true)),
+            ("other", "其他缓存", "tray", nil),
+            ("downloads", "已下载", "arrow.down.circle", documentsDir.appendingPathComponent("Downloads", isDirectory: true)),
+            ("appdata", "应用数据", "internaldrive", nil),
+        ]
+    }
+    private var appBytes: Int64 { sizes.values.reduce(0, +) }
+
+    var body: some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")
+                            .font(.headline)
+                        Spacer()
+                        Text("已用 \(format(deviceUsed))，共 \(format(deviceTotal))")
+                            .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.secondary.opacity(0.2))
+                            if deviceTotal > 0 {
+                                Capsule().fill(Color.accentColor)
+                                    .frame(width: geo.size.width * CGFloat(min(1, Double(deviceUsed) / Double(deviceTotal))))
+                            }
+                        }
+                    }
+                    .frame(height: 8)
+                }
+                .padding(.vertical, 4)
+                HStack {
+                    Text("Soda 占用")
+                    Spacer()
+                    Text(format(appBytes)).fontWeight(.semibold).monospacedDigit()
+                }
+                ForEach(categories, id: \.key) { category in
+                    HStack(spacing: 12) {
+                        Label(category.title, systemImage: category.icon)
+                        Spacer()
+                        Text(format(sizes[category.key] ?? 0))
+                            .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                        if category.key != "appdata" {
+                            Button("清除") { pendingClear = category.key }
+                                .buttonStyle(.plain)
+                                .font(.subheadline)
+                                .foregroundStyle(.red)
+                                .disabled(clearing || (sizes[category.key] ?? 0) == 0)
+                        }
+                    }
+                }
+                Button(role: .destructive) { pendingClear = "allcache" } label: {
+                    Text("清理全部缓存")
+                }
+                .disabled(clearing || cacheBytes == 0)
+            } header: {
+                Text("存储空间")
+            } footer: {
+                Text("清理全部缓存只删封面、动态封面和其他缓存，已下载的歌曲、我喜欢的音乐和歌单不受影响。已下载单独清除。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("存储空间")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await reload() }
+        .alert("清除？", isPresented: Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } })) {
+            Button("清除", role: .destructive) {
+                if let key = pendingClear { clear(key) }
+                pendingClear = nil
+            }
+            Button("取消", role: .cancel) { pendingClear = nil }
+        } message: {
+            Text(pendingClear == "downloads"
+                 ? "清除已下载的歌曲文件，我喜欢的音乐和歌单记录保留。"
+                 : "清除缓存，已下载的歌曲不受影响。")
+        }
+    }
+
+    private var cacheBytes: Int64 {
+        (sizes["covers"] ?? 0) + (sizes["dynamic"] ?? 0) + (sizes["other"] ?? 0)
+    }
+    private func format(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+    private func reload() async {
+        let caches = cachesDir, documents = documentsDir
+        let result = await Task.detached(priority: .utility) { () -> ([String: Int64], Int64, Int64) in
+            func size(of url: URL) -> Int64 {
+                var total: Int64 = 0
+                let keys: [URLResourceKey] = [.fileSizeKey, .isDirectoryKey]
+                if let enumerator = FileManager.default.enumerator(
+                    at: url, includingPropertiesForKeys: keys) {
+                    for case let file as URL in enumerator {
+                        let values = try? file.resourceValues(forKeys: Set(keys))
+                        if values?.isDirectory != true { total += Int64(values?.fileSize ?? 0) }
+                    }
+                }
+                return total
+            }
+            let covers = size(of: caches.appendingPathComponent("covers", isDirectory: true))
+            let dynamic = size(of: caches.appendingPathComponent("dynamic-cover", isDirectory: true))
+            let other = max(0, size(of: caches) - covers - dynamic)
+            let downloads = size(of: documents.appendingPathComponent("Downloads", isDirectory: true))
+            let library = size(of: documents.appendingPathComponent("soda-library.json"))
+            let values = try? documents.resourceValues(forKeys: [
+                .volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+            let total = Int64(values?.volumeTotalCapacity ?? 0)
+            let available = values?.volumeAvailableCapacityForImportantUsage ?? 0
+            return (["covers": covers, "dynamic": dynamic, "other": other,
+                     "downloads": downloads, "appdata": library],
+                    max(0, total - available), total)
+        }.value
+        sizes = result.0
+        deviceUsed = result.1
+        deviceTotal = result.2
+    }
+    private func clear(_ key: String) {
+        clearing = true
+        let targets: [URL]
+        switch key {
+        case "allcache":
+            targets = categories.filter { ["covers", "dynamic"].contains($0.key) }.compactMap(\.dir)
+        case "other":
+            targets = []
+        default:
+            targets = categories.first { $0.key == key }?.dir.map { [$0] } ?? []
+        }
+        let caches = cachesDir
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            if key == "other" || key == "allcache" {
+                let keep = ["covers", "dynamic-cover"]
+                for item in (try? fm.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil)) ?? []
+                where !keep.contains(item.lastPathComponent) {
+                    try? fm.removeItem(at: item)
+                }
+                URLCache.shared.removeAllCachedResponses()
+            }
+            for dir in targets {
+                for item in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
+                    try? fm.removeItem(at: item)
+                }
+            }
+            await MainActor.run {
+                clearing = false
+                Task { await reload() }
+            }
+        }
     }
 }
