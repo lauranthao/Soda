@@ -1296,26 +1296,12 @@ final class Player: ObservableObject {
         c.nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
         c.previousTrackCommand.isEnabled = true
         c.previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
-        c.skipForwardCommand.isEnabled = true
-        c.skipForwardCommand.preferredIntervals = [15]
-        c.skipForwardCommand.addTarget { [weak self] event in
-            let step = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
-            Task { @MainActor in
-                guard let self else { return }
-                self.seek(min(self.position + step, self.duration > 0 ? self.duration : self.position + step))
-            }
-            return .success
-        }
-        c.skipBackwardCommand.isEnabled = true
-        c.skipBackwardCommand.preferredIntervals = [15]
-        c.skipBackwardCommand.addTarget { [weak self] event in
-            let step = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
-            Task { @MainActor in
-                guard let self else { return }
-                self.seek(max(self.position - step, 0))
-            }
-            return .success
-        }
+        // No skipForward/skipBackward (±15s): enabling them makes
+        // iOS show "back 15s / forward 15s" on the lock screen and
+        // Control Center instead of previous/next track, so the
+        // track buttons vanish. Keep them off so 上一首/下一首 stay.
+        c.skipForwardCommand.isEnabled = false
+        c.skipBackwardCommand.isEnabled = false
         c.seekForwardCommand.isEnabled = true
         c.seekForwardCommand.addTarget { [weak self] event in
             guard let e = event as? MPSeekCommandEvent else { return .commandFailed }
