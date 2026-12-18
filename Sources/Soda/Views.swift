@@ -139,6 +139,9 @@ struct PlayShuffleActions: View {
 struct ContentView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
+    @ObservedObject private var network = NetworkMonitor.shared
+    @AppStorage("offlineMode") private var offlineMode = false
+    private var offline: Bool { offlineMode || network.isOffline }
     @State private var showPlayer = false
     @State private var selectedTab = 0
     var body: some View {
@@ -147,7 +150,7 @@ struct ContentView: View {
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
-        .alert("提示", isPresented: Binding(get: { player.error != nil }, set: { if !$0 { player.error = nil } })) {
+        .alert("提示", isPresented: Binding(get: { player.error != nil && !offline }, set: { if !$0 { player.error = nil } })) {
             Button("好") { player.error = nil }
         } message: { Text(player.error ?? "") }
     }
@@ -160,16 +163,16 @@ struct ContentView: View {
     private var tabInterface: some View {
         if #available(iOS 26.0, *) {
             TabView(selection: $selectedTab) {
-                Tab("搜索", systemImage: "magnifyingglass", value: 0) { SearchView() }
-                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { RoamView() }
+                Tab("搜索", systemImage: "magnifyingglass", value: 0) { if offline { OfflineView() } else { SearchView() } }
+                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { if offline { OfflineView() } else { RoamView() } }
                 Tab("资料库", systemImage: "music.note.list", value: 2) { LibraryView() }
                 Tab("设置", systemImage: "gearshape", value: 3) { SettingsView() }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
             TabView(selection: $selectedTab) {
-                SearchView().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
-                RoamView().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
+                Group { if offline { OfflineView() } else { SearchView() } }.tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
+                Group { if offline { OfflineView() } else { RoamView() } }.tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
                 LibraryView().tabItem { Label("资料库", systemImage: "music.note.list") }.tag(2)
                 SettingsView().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
             }
@@ -2315,6 +2318,9 @@ struct SettingsView: View {
     @State private var sourceConfig: NativeSourceConfig = .current
     @State private var expandedSections: Set<String> = ["音质", "播放"]
     @State private var showCarMode = false
+    @AppStorage("showTranslation") private var showTranslation = true
+    @AppStorage("showRomaji") private var showRomaji = true
+    @AppStorage("offlineMode") private var offlineMode = false
     private func sectionBinding(_ name: String) -> Binding<Bool> {
         Binding(get: { expandedSections.contains(name) },
                 set: { if $0 { expandedSections.insert(name) } else { expandedSections.remove(name) } })
@@ -2338,6 +2344,8 @@ struct SettingsView: View {
                     Toggle("动态封面（播放页 + 锁屏）", isOn: $player.dynamicCover)
                     Toggle("锁屏显示歌词", isOn: $player.lockLyrics)
                     Toggle("音量均衡", isOn: $player.loudnessNormalize)
+                    Toggle("歌词翻译", isOn: $showTranslation)
+                    Toggle("歌词罗马音", isOn: $showRomaji)
                     Toggle("淡入淡出切歌", isOn: $player.crossfade)
                     if player.crossfade {
                         Picker("淡化时长", selection: $player.crossfadeSeconds) {
@@ -2456,6 +2464,7 @@ struct SettingsView: View {
                     Button { showCarMode = true } label: {
                         Label("车载模式", systemImage: "car.fill")
                     }
+                    Toggle("离线模式", isOn: $offlineMode)
                     } label: {
                         Text("通用").font(.headline)
                     }

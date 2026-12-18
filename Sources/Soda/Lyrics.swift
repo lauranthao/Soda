@@ -22,6 +22,7 @@ struct SodaLyricLine: Identifiable, Equatable {
     var end: TimeInterval
     var text: String
     var translation: String?
+    var romaji: String?
     /// Per-word timings for the karaoke wipe. Their text joined is
     /// exactly `text`, so the wipe maps one opacity to one
     /// character. Nil when the line has nothing to sing.
@@ -92,7 +93,7 @@ enum SodaLyricsParser {
     /// runs there too. Credit rows (词 / 曲 / 编曲 …) never enter
     /// the sheet: they are metadata, not sung lines, and the
     /// word-timed body carries them as JSON the parser skips.
-    static func parse(lrc: String, yrc: String, translation: String) -> SodaLyrics {
+    static func parse(lrc: String, yrc: String, translation: String, romaji: String = "") -> SodaLyrics {
         var out = SodaLyrics()
         var main = parseLRC(lrc)
 
@@ -166,6 +167,17 @@ enum SodaLyricsParser {
             }
         }
 
+        // Romaji pairs the same way, only when the service
+        // actually carries it; nothing is generated locally.
+        let roma = parseLRC(romaji).filter { !$0.text.isEmpty && !isCreditLine($0.text) }
+        if !roma.isEmpty {
+            for index in lines.indices {
+                if let hit = roma.min(by: { abs($0.time - lines[index].time) < abs($1.time - lines[index].time) }),
+                   abs(hit.time - lines[index].time) < 1.5, hit.text != lines[index].text {
+                    lines[index].romaji = hit.text
+                }
+            }
+        }
         out.lines = lines.enumerated().map { index, line in
             var line = line
             line.id = index
@@ -401,6 +413,8 @@ struct LyricsView: View {
     @ObservedObject var clock = Player.shared.clock
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.colorSchemeContrast) var contrast
+    @AppStorage("showTranslation") private var showTranslation = true
+    @AppStorage("showRomaji") private var showRomaji = true
     var bottomOverlayHeight: CGFloat = 0
     var onTapBlank: () -> Void = {}
     var onSeek: () -> Void = {}
@@ -615,7 +629,13 @@ struct LyricsView: View {
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 LyricMainText(line: line, isActive: isActive, fontSize: fontSize)
-                if let translation = line.translation, !translation.isEmpty {
+                if showRomaji, let romaji = line.romaji, !romaji.isEmpty {
+                    Text(romaji)
+                        .font(.system(size: annotationSize * 0.85, weight: .medium))
+                        .padding(.top, 5)
+                        .foregroundStyle(.white.opacity(isActive ? 0.62 : 0.22))
+                }
+                if showTranslation, let translation = line.translation, !translation.isEmpty {
                     Text(translation)
                         .font(.system(size: annotationSize, weight: .bold))
                         .padding(.top, 7)

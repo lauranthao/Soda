@@ -421,6 +421,9 @@ enum SearchService {
                 yrc: Net.str(Net.dict(json["yrc"])["lyric"]),
                 translation: [Net.str(Net.dict(json["ytlrc"])["lyric"]),
                               Net.str(Net.dict(json["tlyric"])["lyric"])]
+                    .first { !$0.isEmpty } ?? "",
+                romaji: [Net.str(Net.dict(json["yromalrc"])["lyric"]),
+                         Net.str(Net.dict(json["romalrc"])["lyric"])]
                     .first { !$0.isEmpty } ?? "")
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
         }
@@ -432,7 +435,8 @@ enum SearchService {
         return SodaLyricsParser.parse(
             lrc: Net.str(Net.dict(json["lrc"])["lyric"]),
             yrc: Net.str(Net.dict(json["yrc"])["lyric"]),
-            translation: Net.str(Net.dict(json["tlyric"])["lyric"]))
+            translation: Net.str(Net.dict(json["tlyric"])["lyric"]),
+            romaji: Net.str(Net.dict(json["romalrc"])["lyric"]))
     }
 
     private static func qqLyrics(mid: String) async -> SodaLyrics {

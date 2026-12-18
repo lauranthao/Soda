@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 
 /// Car mode: huge type and touch targets, nothing else.
 struct CarModeView: View {
@@ -179,5 +180,54 @@ struct LyricPosterView: View {
         let renderer = ImageRenderer(content: poster)
         renderer.scale = 3
         rendered = renderer.uiImage
+    }
+}
+
+/// Connectivity watch for offline mode: no network means the app
+/// shows downloads only and stays quiet instead of erroring.
+@MainActor
+final class NetworkMonitor: ObservableObject {
+    static let shared = NetworkMonitor()
+    @Published var isOffline = false
+    private let monitor = NWPathMonitor()
+    init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in self?.isOffline = path.status != .satisfied }
+        }
+        monitor.start(queue: DispatchQueue(label: "soda.network"))
+    }
+}
+
+struct OfflineView: View {
+    @EnvironmentObject var library: Library
+    var body: some View {
+        NavigationStack {
+            Group {
+                if library.downloads.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "wifi.slash").font(.system(size: 40))
+                            .foregroundStyle(.secondary)
+                        Text("离线模式").font(.headline)
+                        Text("还没有已下载的歌曲，联网后下载就能离线听。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(32)
+                } else {
+                    List {
+                        Section {
+                            Label("离线模式，只显示已下载", systemImage: "wifi.slash")
+                                .foregroundStyle(.secondary)
+                        }
+                        Section("已下载") {
+                            ForEach(library.downloads) { song in
+                                SongRow(song: song, list: library.downloads)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("离线")
+        }
     }
 }
