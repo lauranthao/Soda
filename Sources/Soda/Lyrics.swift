@@ -418,6 +418,8 @@ struct LyricsView: View {
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
     var bottomOverlayHeight: CGFloat = 0
+    var tint: Color = .white
+    var serif: Bool = false
     var onTapBlank: () -> Void = {}
     var onSeek: () -> Void = {}
     var onControlsVisibility: (Bool) -> Void = { _ in }
@@ -450,7 +452,7 @@ struct LyricsView: View {
                         Color.clear.frame(height: viewport.size.height * anchor.y)
                         ForEach(Array(player.lyrics.lines.enumerated()), id: \.element.id) { index, line in
                             if let interlude = player.lyrics.interludeBefore(lineAt: index) {
-                                LyricInterludeRow(interlude: interlude)
+                                LyricInterludeRow(interlude: interlude, tint: tint)
                             }
                             lyricRow(index: index, line: line, fontSize: fontSize)
                                 .id(line.id)
@@ -633,28 +635,29 @@ struct LyricsView: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 0) {
-                LyricMainText(line: line, isActive: isActive, fontSize: fontSize)
+                LyricMainText(line: line, isActive: isActive, fontSize: fontSize,
+                              tint: tint, serif: serif)
                 if showRomaji, let romaji = line.romaji, !romaji.isEmpty {
                     Text(romaji)
                         .font(.system(size: annotationSize * 0.85, weight: .medium))
                         .padding(.top, 5)
-                        .foregroundStyle(.white.opacity(isActive ? 0.62 : 0.22))
+                        .foregroundStyle(tint.opacity(isActive ? 0.62 : 0.22))
                 }
                 if showTranslation, let translation = line.translation, !translation.isEmpty {
                     Text(translation)
                         .font(.system(size: annotationSize, weight: .bold))
                         .padding(.top, 7)
                         .padding(.bottom, 4)
-                        .foregroundStyle(.white.opacity(isActive ? 0.76 : 0.25))
+                        .foregroundStyle(tint.opacity(isActive ? 0.76 : 0.25))
                 }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(tint)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .opacity(opacity)
             .scaleEffect(isActive || browsing || isSeekTarget ? 1 : 0.98, anchor: .leading)
-            .shadow(color: .white.opacity(isActive ? 0.14 : 0), radius: 12)
+            .shadow(color: tint.opacity(isActive ? 0.14 : 0), radius: 12)
             .animation(reduceMotion ? nil
                 : .interpolatingSpring(mass: 1, stiffness: 100, damping: 18),
                 value: opacity)
@@ -691,13 +694,16 @@ private struct LyricMainText: View {
     let line: SodaLyricLine
     let isActive: Bool
     let fontSize: CGFloat
+    var tint: Color = .white
+    var serif: Bool = false
 
     private var size: CGFloat { line.isBackground ? fontSize * 0.72 : fontSize }
 
     var body: some View {
         Text(line.text.isEmpty ? "♪" : line.text)
-            .font(.system(size: size, weight: .bold))
-            .foregroundStyle(.white)
+            .font(.system(size: size, weight: .bold,
+                          design: serif ? .serif : .default))
+            .foregroundStyle(tint)
     }
 }
 
@@ -729,6 +735,7 @@ private struct LyricPressButtonStyle: ButtonStyle {
 private struct LyricInterludeRow: View {
     @EnvironmentObject var player: Player
     let interlude: SodaLyricInterlude
+    var tint: Color = .white
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1.0)) { _ in
@@ -742,7 +749,7 @@ private struct LyricInterludeRow: View {
                     ForEach(0..<3, id: \.self) { dot in
                         Circle()
                             .frame(width: 5, height: 5)
-                            .foregroundStyle(.white.opacity(
+                            .foregroundStyle(tint.opacity(
                                 progress > Double(dot) / 3 ? (isCurrent ? 0.9 : 0.5) : 0.3))
                     }
                 }
@@ -751,7 +758,7 @@ private struct LyricInterludeRow: View {
                     .monospacedDigit()
             }
             .font(.caption.weight(.medium))
-            .foregroundStyle(.white.opacity(isCurrent ? 0.65 : 0.35))
+            .foregroundStyle(tint.opacity(isCurrent ? 0.65 : 0.35))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

@@ -2052,7 +2052,7 @@ struct PlayerView: View {
                 backdrop(size: CGSize(
                     width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
                     height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom),
-                    styled: panel == .lyrics && !showLyrics && playerStyle != .classic)
+                    styled: playerStyle != .classic)
                     .offset(x: (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2,
                             y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
                 if let song = player.current {
@@ -2257,8 +2257,12 @@ struct PlayerView: View {
             availableHeight - metrics.controlsHeight - titleBlockHeight))
         let showsArtwork = panel == .lyrics && !showLyrics
         let showsFullControls = panel == .lyrics
-        if showsArtwork && playerStyle != .classic {
-            styledPage(song, size: size, metrics: metrics)
+        if playerStyle != .classic {
+            if showsArtwork {
+                styledPage(song, size: size, metrics: metrics)
+            } else {
+                styledPanelPage(song, size: size, metrics: metrics)
+            }
         } else {
         ZStack(alignment: .bottom) {
             // Header + panel layer (lyrics / queue / comments). The
@@ -2417,13 +2421,13 @@ struct PlayerView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .queue:
-            queuePanel
+            queuePanel(accent: sodaColor)
         case .comments:
             commentsPanel(song)
         }
     }
 
-    private var queuePanel: some View {
+    private func queuePanel(accent: Color) -> some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 8) {
@@ -2444,7 +2448,7 @@ struct PlayerView: View {
                 HStack(spacing: 8) {
                     Toggle("AutoMix", isOn: $player.autoMix)
                         .toggleStyle(.switch)
-                        .tint(sodaColor)
+                        .tint(accent)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.8))
                     Spacer()
@@ -2459,7 +2463,7 @@ struct PlayerView: View {
                 }
                 if editingQueue {
                     List {
-                        ForEach(player.queue) { song in queueRow(song) }
+                        ForEach(player.queue) { song in queueRow(song, accent: accent) }
                             .onMove { player.moveQueue(from: $0, to: $1) }
                             .onDelete { player.removeFromQueue(at: $0) }
                             .listRowBackground(Color.clear)
@@ -2471,7 +2475,7 @@ struct PlayerView: View {
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(player.queue) { song in
-                            queueRow(song)
+                            queueRow(song, accent: accent)
                         }
                     }
                 }
@@ -2499,7 +2503,7 @@ struct PlayerView: View {
         .accessibilityValue(active ? "已开启" : "")
     }
 
-    private func queueRow(_ song: Song) -> some View {
+    private func queueRow(_ song: Song, accent: Color) -> some View {
         let isCurrent = player.current?.id == song.id
         return Button {
             registerControlsActivity()
@@ -2512,7 +2516,7 @@ struct PlayerView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.name)
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(isCurrent ? sodaColor : .white)
+                        .foregroundStyle(isCurrent ? accent : .white)
                         .lineLimit(1)
                     Text(song.artist)
                         .font(.footnote)
@@ -2523,7 +2527,7 @@ struct PlayerView: View {
                 if isCurrent {
                     Image(systemName: "waveform")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(sodaColor)
+                        .foregroundStyle(accent)
                 }
                 Text(song.durationText)
                     .font(.caption.monospacedDigit())
@@ -2535,7 +2539,7 @@ struct PlayerView: View {
                 if isCurrent {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(LinearGradient(
-                            colors: [sodaColor.opacity(0.11), sodaColor.opacity(0.035)],
+                            colors: [accent.opacity(0.16), accent.opacity(0.05)],
                             startPoint: .leading, endPoint: .trailing))
                 }
             }
@@ -2918,6 +2922,306 @@ struct PlayerView: View {
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                 discAngle += 2.25
+            }
+        }
+    }
+
+    // MARK: - Styled lyrics / queue / comments pages
+    //
+    // The five styles keep their own page in every state: opening
+    // lyrics or the queue no longer falls back to the classic
+    // layout. Same backdrop, ink, accent and transport as the
+    // artwork page of the chosen style.
+
+    private var styledInk: Color {
+        switch playerStyle {
+        case .vinyl, .poster, .turntable: return cream
+        default: return .white
+        }
+    }
+
+    private var styledAccent: Color {
+        switch playerStyle {
+        case .vinyl: return amber
+        case .turntable: return gold
+        case .poster: return cream
+        default: return .white
+        }
+    }
+
+    private var styledPlayGlyph: Color {
+        switch playerStyle {
+        case .vinyl: return Color(red: 0.10, green: 0.08, blue: 0.06)
+        case .turntable: return Color(red: 0.16, green: 0.10, blue: 0.05)
+        default: return .black
+        }
+    }
+
+    private var styledSerif: Bool {
+        switch playerStyle {
+        case .glass, .classic: return false
+        default: return true
+        }
+    }
+
+    private var styledPanelTitle: String {
+        switch panel {
+        case .lyrics: return "歌词"
+        case .queue: return "播放列表"
+        case .comments: return "评论"
+        }
+    }
+
+    private var styledTopLabel: String {
+        switch playerStyle {
+        case .poster, .glass: return "NOW PLAYING"
+        case .turntable: return "WALNUT TURNTABLE"
+        case .vinyl: return "黑胶唱片"
+        default: return "正在播放"
+        }
+    }
+
+    private func styledPanelPage(_ song: Song, size: CGSize,
+                                 metrics: AppleControlMetrics) -> some View {
+        let s = metrics.scale
+        return VStack(spacing: 0) {
+            styledTopBar(song, glassCircles: playerStyle == .glass) {
+                VStack(spacing: 3) {
+                    Text(styledTopLabel)
+                        .font(.system(size: playerStyle == .poster || playerStyle == .glass
+                                      ? 12 : 13, weight: .medium))
+                        .tracking(playerStyle == .poster || playerStyle == .glass ? 4 : 1)
+                        .foregroundStyle(styledInk.opacity(0.85))
+                    Text(styledPanelTitle)
+                        .font(.system(size: 15, weight: .semibold,
+                                      design: styledSerif ? .serif : .default))
+                        .foregroundStyle(styledInk)
+                }
+                .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
+            }
+            .padding(.horizontal, 18)
+            styledPanelHeader(song, s: s)
+                .padding(.horizontal, 24)
+                .padding(.top, 8 * s)
+                .padding(.bottom, 12 * s)
+            styledPanelContent(song, metrics: metrics)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 16)
+            styledPanelBottom(song, metrics: metrics, s: s)
+                .padding(.top, 12 * s)
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .foregroundStyle(.white)
+        .padding(.bottom, 10)
+        .onAppear { SystemVolume.shared.refresh() }
+    }
+
+    private func styledPanelHeader(_ song: Song, s: CGFloat) -> some View {
+        let thumbWidth: CGFloat = playerStyle == .poster ? 42 : 56
+        let thumbRadius: CGFloat = playerStyle == .vinyl || playerStyle == .turntable
+            ? 28 : playerStyle == .poster ? 6 : playerStyle == .glass ? 14 : 12
+        return HStack(spacing: 14) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                    panel = .lyrics
+                    showLyrics = false
+                }
+            } label: {
+                CoverImage(cover: song.cover)
+                    .frame(width: thumbWidth, height: 56)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: thumbRadius,
+                                                style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: thumbRadius,
+                                              style: .continuous)
+                        .strokeBorder(styledAccent.opacity(0.45), lineWidth: 0.7)
+                        .allowsHitTesting(false))
+                    .shadow(color: .black.opacity(0.4), radius: 10, y: 5)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("回到封面")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(song.name)
+                    .font(.system(size: 21 * s, weight: .semibold,
+                                  design: styledSerif ? .serif : .default))
+                    .foregroundStyle(styledInk)
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                artistButton(song,
+                             font: styledSerif
+                                 ? .system(size: 14 * s, design: .serif).italic()
+                                 : .system(size: 14 * s),
+                             color: styledInk.opacity(0.78))
+                if playerStyle == .turntable {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(player.isPlaying
+                                  ? Color(red: 1.0, green: 0.82, blue: 0.45)
+                                  : cream.opacity(0.35))
+                            .frame(width: 6, height: 6)
+                        Text("Model T-01 · 33⅓ RPM")
+                            .font(.system(size: 10)).tracking(1.2)
+                            .foregroundStyle(cream.opacity(0.65))
+                    }
+                }
+            }
+            .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+            Spacer(minLength: 8)
+            likeButton(song, color: styledInk,
+                       filled: playerStyle == .vinyl || playerStyle == .turntable
+                           ? styledAccent : sodaColor,
+                       size: 21, glassCircle: playerStyle == .glass)
+        }
+    }
+
+    @ViewBuilder
+    private func styledPanelContent(_ song: Song,
+                                    metrics: AppleControlMetrics) -> some View {
+        Group {
+            switch panel {
+            case .lyrics:
+                if player.lyrics.isInstrumental {
+                    VStack(spacing: 12) {
+                        Image(systemName: "music.quarternote.3")
+                            .font(.system(size: 24, weight: .light))
+                            .foregroundStyle(styledInk.opacity(0.85))
+                        Text("纯音乐，请欣赏")
+                            .font(.system(size: 15,
+                                          design: styledSerif ? .serif : .default))
+                            .foregroundStyle(styledInk.opacity(0.6))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if !player.lyrics.isEmpty {
+                    LyricsView(tint: styledInk, serif: styledSerif)
+                        .id(song.id)
+                        .padding(.horizontal, 14)
+                } else if player.lyricsLoading {
+                    ProgressView().controlSize(.small).tint(styledInk)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    Text("暂无歌词")
+                        .font(.system(size: 15,
+                                      design: styledSerif ? .serif : .default))
+                        .foregroundStyle(styledInk.opacity(0.5))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            case .queue:
+                queuePanel(accent: styledAccent)
+                    .padding(.horizontal, 8)
+            case .comments:
+                commentsPanel(song)
+                    .padding(.horizontal, 8)
+            }
+        }
+        .background { styledPanelContainer }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+            .strokeBorder(styledAccent.opacity(0.28), lineWidth: 0.6)
+            .allowsHitTesting(false))
+    }
+
+    @ViewBuilder
+    private var styledPanelContainer: some View {
+        switch playerStyle {
+        case .fullscreen, .glass:
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(LinearGradient(
+                    colors: [.black.opacity(0.22), .black.opacity(0.10)],
+                    startPoint: .top, endPoint: .bottom)
+                    .clipShape(RoundedRectangle(cornerRadius: 24,
+                                                style: .continuous)))
+                .allowsHitTesting(false)
+        case .turntable:
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color(red: 0.14, green: 0.08, blue: 0.05).opacity(0.62))
+                .allowsHitTesting(false)
+        case .vinyl:
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color.white.opacity(0.045))
+                .allowsHitTesting(false)
+        default:
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color.white.opacity(0.04))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func styledPanelBottom(_ song: Song,
+                                   metrics: AppleControlMetrics,
+                                   s: CGFloat) -> some View {
+        let controls = VStack(spacing: 0) {
+            styledScrubber(metrics: metrics, fill: styledAccent,
+                           thin: playerStyle != .glass)
+                .padding(.horizontal, 10)
+            styledTransport(s: s, icon: styledInk, playFill: styledInk,
+                            playGlyph: styledPlayGlyph, accent: styledAccent)
+            HStack(spacing: 0) {
+                styledUtilityButton(
+                    icon: "photo", label: "封面",
+                    color: styledInk.opacity(0.55), s: s,
+                    glassCircle: playerStyle == .glass) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .lyrics
+                        showLyrics = false
+                    }
+                }
+                styledUtilityButton(
+                    icon: "quote.bubble", label: "歌词",
+                    color: panel == .lyrics ? styledAccent : styledInk.opacity(0.55),
+                    s: s, glassCircle: playerStyle == .glass) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .lyrics
+                        showLyrics = true
+                    }
+                }
+                styledUtilityButton(
+                    icon: "list.bullet", label: "播放列表",
+                    color: panel == .queue ? styledAccent : styledInk.opacity(0.55),
+                    s: s, glassCircle: playerStyle == .glass) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .queue
+                    }
+                }
+                styledUtilityButton(
+                    icon: "text.bubble", label: "评论",
+                    color: panel == .comments ? styledAccent : styledInk.opacity(0.55),
+                    s: s, glassCircle: playerStyle == .glass) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .comments
+                    }
+                }
+                airplayUtility(label: "AirPlay", color: styledInk.opacity(0.8),
+                               s: s, glassCircle: playerStyle == .glass)
+            }
+            .padding(.horizontal, 6)
+        }
+        return Group {
+            if playerStyle == .fullscreen || playerStyle == .glass {
+                controls
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8 * s)
+                    .padding(.bottom, 10 * s)
+                    .background(.ultraThinMaterial,
+                                in: RoundedRectangle(cornerRadius: 28,
+                                                     style: .continuous))
+                    .overlay {
+                        LinearGradient(colors: [.white.opacity(0.14), .clear],
+                                       startPoint: .topLeading, endPoint: .center)
+                            .clipShape(RoundedRectangle(cornerRadius: 28,
+                                                        style: .continuous))
+                            .allowsHitTesting(false)
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 28,
+                                              style: .continuous)
+                        .strokeBorder(.white.opacity(0.38), lineWidth: 0.6)
+                        .allowsHitTesting(false))
+                    .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+                    .padding(.horizontal, 16)
+            } else {
+                controls
+                    .padding(.horizontal, 14)
             }
         }
     }
@@ -3553,13 +3857,18 @@ struct PlayerView: View {
                 .padding(.bottom, 16 * s)
                 .background(.ultraThinMaterial,
                             in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                // Sheen and rim are decoration only: as plain
+                // overlays they cover the whole card and swallow
+                // every tap meant for the buttons underneath.
                 .overlay {
                     LinearGradient(colors: [.white.opacity(0.14), .clear],
                                    startPoint: .topLeading, endPoint: .center)
                         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                        .allowsHitTesting(false)
                 }
                 .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .strokeBorder(.white.opacity(0.38), lineWidth: 0.6))
+                    .strokeBorder(.white.opacity(0.38), lineWidth: 0.6)
+                    .allowsHitTesting(false))
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
                 styledScrubber(metrics: metrics, fill: .white)
                     .padding(.horizontal, 20)
@@ -3687,11 +3996,16 @@ struct PlayerView: View {
                     Text(song.name)
                         .font(.system(size: 23 * s, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.65)
-                    Text(song.album.isEmpty ? song.artist
-                         : "\(song.artist) — \(song.album)")
-                        .font(.system(size: 15 * s))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        artistButton(song, font: .system(size: 15 * s),
+                                     color: .white.opacity(0.75))
+                        if !song.album.isEmpty {
+                            Text("— \(song.album)")
+                                .font(.system(size: 15 * s))
+                                .foregroundStyle(.white.opacity(0.75))
+                                .lineLimit(1)
+                        }
+                    }
                     if !song.album.isEmpty {
                         Text("\(song.album) · \(player.quality.name)")
                             .font(.system(size: 13 * s))
@@ -3789,10 +4103,8 @@ struct PlayerView: View {
                         .font(.system(size: 30 * s, weight: .medium, design: .serif))
                         .foregroundStyle(cream)
                         .lineLimit(1).minimumScaleFactor(0.6)
-                    Text(song.artist)
-                        .font(.system(size: 16 * s))
-                        .foregroundStyle(cream.opacity(0.85))
-                        .lineLimit(1)
+                    artistButton(song, font: .system(size: 16 * s),
+                                 color: cream.opacity(0.85))
                     Text(song.album.isEmpty ? player.quality.name
                          : "《\(song.album)》 · \(player.quality.name)")
                         .font(.system(size: 13 * s))
@@ -3960,10 +4272,8 @@ struct PlayerView: View {
                     Text(song.name)
                         .font(.system(size: 32 * s, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.6)
-                    Text(song.artist)
-                        .font(.system(size: 17 * s))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .lineLimit(1)
+                    artistButton(song, font: .system(size: 17 * s),
+                                 color: .white.opacity(0.88))
                     qualityPill(border: .white.opacity(0.45), text: .white)
                         .padding(.top, 3)
                 }
@@ -3987,8 +4297,10 @@ struct PlayerView: View {
                     LinearGradient(colors: [.white.opacity(0.16), .clear],
                                    startPoint: .topLeading, endPoint: .center)
                         .clipShape(Capsule())
+                        .allowsHitTesting(false)
                 }
-                .overlay(Capsule().strokeBorder(.white.opacity(0.42), lineWidth: 0.7))
+                .overlay(Capsule().strokeBorder(.white.opacity(0.42), lineWidth: 0.7)
+                    .allowsHitTesting(false))
                 .shadow(color: .black.opacity(0.28), radius: 22, y: 12)
                 .padding(.horizontal, 20)
                 .padding(.top, 6 * s)
@@ -4026,7 +4338,8 @@ struct PlayerView: View {
             .padding(.horizontal, 22)
             .frame(width: size.width * 0.76, height: 54 * s)
             .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.40), lineWidth: 0.6))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.40), lineWidth: 0.6)
+                .allowsHitTesting(false))
             .padding(.top, 16 * s)
             HStack(spacing: 10) {
                 StyledLyricLine(clock: player.clock, lyrics: player.lyrics,
@@ -4066,6 +4379,8 @@ struct PlayerView: View {
                 ProgressView().tint(.white).scaleEffect(0.65)
             }
         }
+        .padding(.vertical, 5)
+        .contentShape(Rectangle())
         Group {
             if names.count > 1 {
                 Menu {
