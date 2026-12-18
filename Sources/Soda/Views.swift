@@ -3016,7 +3016,7 @@ struct PlayerView: View {
                         .frame(width: 4, height: 4)
                 }
                 .foregroundStyle(icon.opacity(player.shuffle ? 1 : 0.85))
-                .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
+                .frame(maxWidth: .infinity).frame(height: 76 * s).contentShape(Rectangle())
             }
             .buttonStyle(TransportButtonStyle(diameter: 52 * s))
             .accessibilityLabel("随机播放")
@@ -3027,7 +3027,7 @@ struct PlayerView: View {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 30 * s, weight: .medium))
                     .foregroundStyle(icon)
-                    .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
+                    .frame(maxWidth: .infinity).frame(height: 76 * s).contentShape(Rectangle())
             }
             .buttonStyle(TransportButtonStyle(diameter: 56 * s))
             .accessibilityLabel("上一首")
@@ -3047,7 +3047,7 @@ struct PlayerView: View {
                             .offset(x: player.isPlaying ? 0 : 2)
                     }
                 }
-                .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
+                .frame(maxWidth: .infinity).frame(height: 76 * s).contentShape(Rectangle())
             }
             .buttonStyle(TransportButtonStyle(diameter: 68 * s))
             .accessibilityLabel(player.isLoading ? "正在加载" : (player.isPlaying ? "暂停" : "播放"))
@@ -3057,7 +3057,7 @@ struct PlayerView: View {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 30 * s, weight: .medium))
                     .foregroundStyle(icon)
-                    .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
+                    .frame(maxWidth: .infinity).frame(height: 76 * s).contentShape(Rectangle())
             }
             .buttonStyle(TransportButtonStyle(diameter: 56 * s))
             .accessibilityLabel("下一首")
@@ -3081,7 +3081,7 @@ struct PlayerView: View {
                         .frame(width: 4, height: 4)
                 }
                 .foregroundStyle(icon.opacity(player.repeatOne ? 1 : 0.85))
-                .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
+                .frame(maxWidth: .infinity).frame(height: 76 * s).contentShape(Rectangle())
             }
             .buttonStyle(TransportButtonStyle(diameter: 52 * s))
             .accessibilityLabel("单曲循环")
