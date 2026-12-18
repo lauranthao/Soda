@@ -134,7 +134,10 @@ struct CarModeView: View {
                     }
                     .frame(minHeight: 72).contentShape(Rectangle())
                 }
+                .listRowBackground(Color.clear)
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .navigationTitle("播放队列")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -382,12 +385,16 @@ struct OfflineView: View {
                             Label("离线模式，只显示已下载", systemImage: "wifi.slash")
                                 .foregroundStyle(.secondary)
                         }
+                        .listRowBackground(Color.clear)
                         Section("已下载") {
                             ForEach(library.downloads) { song in
                                 SongRow(song: song, list: library.downloads)
                             }
                         }
+                        .listRowBackground(Color.clear)
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
             .ambientBackground()

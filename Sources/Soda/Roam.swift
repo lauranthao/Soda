@@ -262,6 +262,7 @@ struct RoamView: View {
                     .listRowInsets(EdgeInsets(top: 8, leading: SodaLayout.inset,
                                               bottom: 8, trailing: SodaLayout.inset))
                 }
+                .listRowBackground(Color.clear)
                 Section {
                     ForEach(items) { item in
                         VStack(alignment: .leading, spacing: 0) {
@@ -278,8 +279,10 @@ struct RoamView: View {
                         .padding(.horizontal, SodaLayout.inset)
                         .textCase(nil)
                 }
+                .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .refreshable {
                 batch += 1
                 await loadAndWait()

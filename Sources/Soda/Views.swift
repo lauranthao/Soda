@@ -14,10 +14,11 @@ var sodaGradient: LinearGradient {
                    startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
-// Ambient theme: every page background takes its colour from the
+// Ambient theme: every page background takes a pale wash from the
 // playing song's cover. The cover is averaged in two halves (top
-// and bottom) and saturation-boosted so pale covers still read;
-// intensity is user-adjustable in Settings, 0 turns it off.
+// and bottom) and softened (desaturated) so the whole page is one
+// light gradient with no colour blocks; list rows are clear so
+// they blend into it. Intensity is user-adjustable, 0 turns it off.
 @MainActor
 final class AmbientTheme: ObservableObject {
     static let shared = AmbientTheme()
@@ -45,7 +46,7 @@ final class AmbientTheme: ObservableObject {
             AmbientTheme.averageColors(cg)
         }.value
         guard currentKey == cover, let colors else { return }
-        let boosted = (Self.boost(colors.0), Self.boost(colors.1))
+        let boosted = (Self.soften(colors.0), Self.soften(colors.1))
         cache[cover] = boosted
         apply(boosted.0, boosted.1)
     }
@@ -56,17 +57,18 @@ final class AmbientTheme: ObservableObject {
         revision += 1
     }
 
-    // Average colour tends toward grey; lift saturation so the
-    // page visibly follows the cover, keep brightness readable.
-    private nonisolated static func boost(_ color: Color) -> Color {
+    // Cover averages can be muddy brown-grey; pull saturation well
+    // down and keep brightness in a light band so the wash stays
+    // pale and text contrast holds on every page.
+    private nonisolated static func soften(_ color: Color) -> Color {
         var hue: CGFloat = 0, saturation: CGFloat = 0
         var brightness: CGFloat = 0, alpha: CGFloat = 0
         guard UIColor(color).getHue(&hue, saturation: &saturation,
                                     brightness: &brightness, alpha: &alpha)
         else { return color }
         return Color(hue: Double(hue),
-                     saturation: Double(min(1, saturation * 1.45 + 0.08)),
-                     brightness: Double(min(0.92, max(0.35, brightness))))
+                     saturation: Double(min(0.42, saturation * 0.7)),
+                     brightness: Double(min(0.95, max(0.55, brightness))))
     }
 
     nonisolated static func averageColors(_ cg: CGImage) -> (Color, Color)? {
@@ -96,36 +98,26 @@ final class AmbientTheme: ObservableObject {
 
 struct AmbientBackground: View {
     @ObservedObject private var theme = AmbientTheme.shared
-    @AppStorage("soda.ambientIntensity") private var intensity = 0.5
+    @AppStorage("soda.ambientIntensity") private var intensity = 0.35
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         ZStack {
             Color(.systemBackground)
             if intensity > 0.01 {
+                // One smooth pale gradient over the whole page, no
+                // blobs and no hard edge. Even at 100% the wash
+                // stays light enough for primary/secondary text.
                 let strength = min(max(intensity, 0), 1)
                 LinearGradient(
                     stops: [
                         .init(color: theme.primary.opacity(
-                            (scheme == .dark ? 0.50 : 0.42) * strength), location: 0),
+                            (scheme == .dark ? 0.26 : 0.18) * strength), location: 0),
                         .init(color: theme.secondary.opacity(
-                            (scheme == .dark ? 0.34 : 0.26) * strength), location: 0.55),
-                        .init(color: theme.secondary.opacity(0.04 * strength), location: 1),
+                            (scheme == .dark ? 0.18 : 0.12) * strength), location: 0.55),
+                        .init(color: theme.secondary.opacity(
+                            (scheme == .dark ? 0.10 : 0.06) * strength), location: 1),
                     ],
-                    startPoint: .topLeading, endPoint: .bottomTrailing)
-                Ellipse()
-                    .fill(RadialGradient(
-                        colors: [theme.primary.opacity(0.30 * strength),
-                                 theme.primary.opacity(0)],
-                        center: .center, startRadius: 0, endRadius: 320))
-                    .frame(width: 560, height: 420)
-                    .offset(x: -150, y: -320)
-                Ellipse()
-                    .fill(RadialGradient(
-                        colors: [theme.secondary.opacity(0.24 * strength),
-                                 theme.secondary.opacity(0)],
-                        center: .center, startRadius: 0, endRadius: 300))
-                    .frame(width: 520, height: 400)
-                    .offset(x: 170, y: 340)
+                    startPoint: .top, endPoint: .bottom)
             }
         }
         .ignoresSafeArea()
@@ -756,6 +748,7 @@ struct SearchView: View {
                             }.font(.caption)
                         }
                     }
+                    .listRowBackground(Color.clear)
                 }
                 if !hotWords.isEmpty {
                     Section {
@@ -780,6 +773,7 @@ struct SearchView: View {
                     } header: {
                         Text("热门搜索")
                     }
+                    .listRowBackground(Color.clear)
                 } else if !hotLoaded {
                     Section {
                         HStack(spacing: 10) {
@@ -789,14 +783,18 @@ struct SearchView: View {
                     } header: {
                         Text("热门搜索")
                     }
+                    .listRowBackground(Color.clear)
                 }
                 Color.clear.frame(height: 90).listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .onAppear { loadHotWords() }
             .refreshable { await refreshHotWords() }
         } else {
             List {
+              Section {
                 switch tab {
                 case 1:
                     if artists.isEmpty { Text("没搜到歌手").foregroundStyle(.secondary) }
@@ -874,7 +872,10 @@ struct SearchView: View {
                     }
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 }
+              }
+              .listRowBackground(Color.clear)
             }.listStyle(.plain)
+            .scrollContentBackground(.hidden)
         }
     }
     func loadHotWords(force: Bool = false) {
@@ -990,6 +991,7 @@ struct LibraryView: View {
                         libraryRow("听歌报告", icon: "chart.bar.fill", color: .orange, count: nil)
                     }
                 }
+                .listRowBackground(Color.clear)
                 Section("我的歌单") {
                     ForEach(library.playlists) { playlist in
                         NavigationLink { SongListView(title: playlist.name, songs: playlist.songs) } label: {
@@ -1029,13 +1031,16 @@ struct LibraryView: View {
                         for i in offsets { library.deletePlaylist(library.playlists[i].id) }
                     }
                 }
+                .listRowBackground(Color.clear)
                 Section {
                     Button { showImport = true } label: { Label("导入歌单", systemImage: "link") }
                     Button { showCreate = true } label: { Label("新建歌单", systemImage: "plus") }
                     Button { showFileImporter = true } label: { Label("导入本地音频", systemImage: "folder") }
                 }
+                .listRowBackground(Color.clear)
             }
-            .listStyle(.insetGrouped)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .ambientBackground()
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.large)
@@ -1173,6 +1178,7 @@ struct SongListView: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets())
                     }
+                    .listRowBackground(Color.clear)
                     if downloading {
                         Section {
                             let current = songs.compactMap { player.downloadProgress[$0.id] }.first ?? 0
@@ -1190,6 +1196,7 @@ struct SongListView: View {
                                 ProgressView(value: overall)
                             }
                         }
+                        .listRowBackground(Color.clear)
                     }
                     Section {
                         if albumStyle {
@@ -1200,8 +1207,11 @@ struct SongListView: View {
                             ForEach(songs) { song in SongRow(song: song, list: songs) }
                         }
                     }
+                    .listRowBackground(Color.clear)
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 }.listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
         }
         .ambientBackground()
@@ -1260,12 +1270,15 @@ struct DownloadsView: View {
                             SongRow(song: song, list: Array(player.downloadSongs.values))
                         }
                     }
+                    .listRowBackground(Color.clear)
                     if !library.downloads.isEmpty {
                         Section("已下载 / 本地") {
                             ForEach(library.downloads) { song in SongRow(song: song, list: library.downloads) }
                         }
+                        .listRowBackground(Color.clear)
                     }
                 }.listStyle(.plain)
+                .scrollContentBackground(.hidden)
             } else if library.downloads.isEmpty {
                 EmptyState(title: "还没有本地歌曲", icon: "arrow.down.circle", detail: "下载的歌和导入的音频都在这里")
             } else {
@@ -1274,7 +1287,9 @@ struct DownloadsView: View {
                         .onDelete { offsets in
                             for i in offsets { library.deleteDownload(library.downloads[i]) }
                         }
+                        .listRowBackground(Color.clear)
                 }.listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
         }
         .ambientBackground()
@@ -1293,9 +1308,11 @@ struct ImportView: View {
             Form {
                 Section("粘贴歌单链接或歌曲文本") {
                     TextEditor(text: $text).frame(minHeight: 140)
+                        .scrollContentBackground(.hidden)
                     Text("支持网易、QQ、酷狗、酷我、波点、汽水、Spotify、YouTube Music 公开歌单链接；文本每行一首「歌名 - 歌手」。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                .listRowBackground(Color.clear)
                 Button(busy ? "导入中…" : "一键导入") {
                     busy = true
                     Task {
@@ -1307,7 +1324,9 @@ struct ImportView: View {
                         busy = false
                     }
                 }.disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .listRowBackground(Color.clear)
             }
+            .scrollContentBackground(.hidden)
             .ambientBackground()
             .navigationTitle("导入歌单")
             .toolbar { Button("取消") { dismiss() } }
@@ -2051,6 +2070,7 @@ struct PlayerView: View {
                         ForEach(player.queue) { song in queueRow(song) }
                             .onMove { player.moveQueue(from: $0, to: $1) }
                             .onDelete { player.removeFromQueue(at: $0) }
+                            .listRowBackground(Color.clear)
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
@@ -2785,7 +2805,7 @@ struct SettingsView: View {
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("offlineMode") private var offlineMode = false
     @AppStorage("soda.weeklyReport") private var weeklyReport = false
-    @AppStorage("soda.ambientIntensity") private var ambientIntensity = 0.5
+    @AppStorage("soda.ambientIntensity") private var ambientIntensity = 0.35
     @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
     private func sectionBinding(_ name: String) -> Binding<Bool> {
         Binding(get: { expandedSections.contains(name) },
@@ -2868,7 +2888,7 @@ struct SettingsView: View {
                         } maximumValueLabel: {
                             Text("强").font(.caption).foregroundStyle(.secondary)
                         }
-                        Text("所有页面背景跟着正在播放歌曲的封面变色，拉到最左关闭。")
+                        Text("整页淡色渐变跟着正在播放歌曲的封面变色，拉到最左关闭。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 8) {
@@ -3210,7 +3230,9 @@ struct CommentsView: View {
                                 Text(comment.timeText).font(.caption).foregroundStyle(.secondary)
                             }
                         }.padding(.vertical, 2)
+                        .listRowBackground(Color.clear)
                     }.listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                 }
             }
             .ambientBackground()
