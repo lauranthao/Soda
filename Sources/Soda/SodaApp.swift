@@ -11,6 +11,7 @@ struct SodaApp: App {
                 .environmentObject(player)
                 .onAppear {
                     player.onPlay = { [weak library] song in library?.addRecent(song) }
+                    Task { _ = try? await NativeSourceProvider.refreshConfiguration() }
                 }
         }
     }

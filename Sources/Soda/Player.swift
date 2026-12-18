@@ -640,7 +640,7 @@ final class Player: ObservableObject {
         // Only warm the next song once this one is safely buffered:
         // prefetch traffic competing with a thin buffer is itself
         // a cause of mid-song drops.
-        guard isPlaying, duration > 0, duration - position <= 45, bufferedAhead() >= 15,
+        guard isPlaying, duration > 0, duration - position <= Double(NativeSourceConfig.current.preresolveLeadSeconds), bufferedAhead() >= 15,
               let nextSong = upcomingSong(), prefetchedID != nextSong.id else { return }
         prefetchedID = nextSong.id
         let quality = quality

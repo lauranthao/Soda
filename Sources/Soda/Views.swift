@@ -2266,6 +2266,7 @@ struct SettingsView: View {
     @State private var checkingLines = false
     @State private var lineResults: [NativeLine: NativeLineProbeResult] = [:]
     @State private var lastSourceUpdate: Date? = NativeSourceProvider.lastConfigurationUpdate
+    @State private var sourceConfig: NativeSourceConfig = .current
     var body: some View {
         NavigationStack {
             Form {
@@ -2295,6 +2296,32 @@ struct SettingsView: View {
                             if updatingSource { ProgressView() }
                         }
                     }.disabled(updatingSource)
+                    HStack {
+                        Text("配置版本").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("v\(sourceConfig.version)").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("同歌匹配容差").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(sourceConfig.matchTier1Seconds) 秒 / \(sourceConfig.matchTier2Seconds) 秒")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("歌手匹配").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(sourceConfig.artistMode == "exact" ? "精确" : "任一名").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("竞速对冲").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(sourceConfig.hedgeFastMS)/\(sourceConfig.hedgeNormalMS)ms").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("下一首预解析").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("提前 \(sourceConfig.preresolveLeadSeconds) 秒").foregroundStyle(.secondary)
+                    }
                     if let lastSourceUpdate {
                         HStack {
                             Text("上次更新").foregroundStyle(.secondary)
@@ -2346,7 +2373,11 @@ struct SettingsView: View {
             do {
                 let update = try await NativeSourceProvider.refreshConfiguration()
                 lastSourceUpdate = update.updatedAt
-                message = "音源已更新，共 \(update.lines.count) 条线路"
+                sourceConfig = update.config
+                message = "已更新到配置 v\(update.config.version)，线路 \(update.lines.count) 条，匹配容差 \(update.config.matchTier1Seconds)/\(update.config.matchTier2Seconds) 秒"
+                updatingSource = false
+                checkLines()
+                return
             } catch {
                 message = "更新失败：\(error.localizedDescription)"
             }

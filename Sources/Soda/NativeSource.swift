@@ -35,6 +35,59 @@ struct NativeLineProbeResult: Sendable {
 struct NativeSourceUpdate: Sendable {
     let lines: [String]
     let updatedAt: Date
+    let config: NativeSourceConfig
+}
+
+/// Tuning the update service publishes, so matching and racing can
+/// be adjusted from the server without a new package. Every field
+/// is clamped on arrival; a missing or malformed field keeps the
+/// built-in default, which already carries the relaxed matching.
+struct NativeSourceConfig: Codable, Sendable {
+    var version: Int = 1
+    var matchTier1Seconds: Int = 5
+    var matchTier2Seconds: Int = 8
+    var artistMode: String = "any"
+    var hedgeFastMS: Int = 600
+    var hedgeNormalMS: Int = 1200
+    var wyLosslessHedgeMS: Int = 2500
+    var wyMirrorHedgeMS: Int = 800
+    var crossHedgeMS: Int = 700
+    var tierHoldMS: Int = 1500
+    var preresolveLeadSeconds: Int = 45
+    var cacheMinutes: Int = 15
+
+    static let defaults = NativeSourceConfig()
+    private static let key = "nativeSource.config.v1"
+
+    static var current: NativeSourceConfig {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let decoded = try? JSONDecoder().decode(NativeSourceConfig.self, from: data)
+        else { return .defaults }
+        return decoded.clamped
+    }
+
+    var clamped: NativeSourceConfig {
+        var copy = self
+        copy.version = max(0, version)
+        copy.matchTier1Seconds = min(30, max(0, matchTier1Seconds))
+        copy.matchTier2Seconds = min(60, max(copy.matchTier1Seconds, matchTier2Seconds))
+        if artistMode != "any", artistMode != "exact" { copy.artistMode = "any" }
+        copy.hedgeFastMS = min(5000, max(0, hedgeFastMS))
+        copy.hedgeNormalMS = min(5000, max(0, hedgeNormalMS))
+        copy.wyLosslessHedgeMS = min(8000, max(0, wyLosslessHedgeMS))
+        copy.wyMirrorHedgeMS = min(5000, max(0, wyMirrorHedgeMS))
+        copy.crossHedgeMS = min(5000, max(0, crossHedgeMS))
+        copy.tierHoldMS = min(5000, max(0, tierHoldMS))
+        copy.preresolveLeadSeconds = min(120, max(5, preresolveLeadSeconds))
+        copy.cacheMinutes = min(60, max(1, cacheMinutes))
+        return copy
+    }
+
+    func save() {
+        if let data = try? JSONEncoder().encode(clamped) {
+            UserDefaults.standard.set(data, forKey: Self.key)
+        }
+    }
 }
 
 /// The built-in source: stream addresses are resolved inside the app,
@@ -164,18 +217,18 @@ struct NativeSourceProvider {
                 return try await hedged(
                     first: { try await parserResolve(platform: "wy", id: id, level: "jymaster") },
                     second: { try await parserResolve(platform: "wy", id: id) },
-                    delayMS: 2500)
+                    delayMS: NativeSourceConfig.current.wyLosslessHedgeMS)
             }
             if lossless {
                 return try await hedged(
                     first: { try await parserResolve(platform: "wy", id: id) },
                     second: { try await mirrorWy(id: id) },
-                    delayMS: 2500)
+                    delayMS: NativeSourceConfig.current.wyLosslessHedgeMS)
             }
             return try await hedged(
                 first: { try await mirrorWy(id: id) },
                 second: { try await parserResolve(platform: "wy", id: id) },
-                delayMS: 800)
+                delayMS: NativeSourceConfig.current.wyMirrorHedgeMS)
         case .tx:
             return try await qqResolve(
                 songmid: id, mediaMid: mediaMid, numericID: numericID, token: token)
@@ -184,7 +237,7 @@ struct NativeSourceProvider {
                 return try await hedged(
                     first: { try await parserResolve(platform: "kg", id: id.uppercased(), level: "jymaster") },
                     second: { try await parserResolve(platform: "kg", id: id.uppercased()) },
-                    delayMS: 2500)
+                    delayMS: NativeSourceConfig.current.wyLosslessHedgeMS)
             }
             return try await parserResolve(platform: "kg", id: id.uppercased())
         case .kw, .bd:
@@ -250,7 +303,7 @@ struct NativeSourceProvider {
             var held: (Int, URL)?
             var pending = Set(attempts.indices)
             var lastError: Error = miss("解析失败")
-            let deadline = Date().addingTimeInterval(1.5)
+            let deadline = Date().addingTimeInterval(Double(NativeSourceConfig.current.tierHoldMS) / 1000)
             while !pending.isEmpty {
                 if let held, pending.allSatisfy({ $0 > held.0 }) {
                     group.cancelAll()
@@ -459,7 +512,7 @@ struct NativeSourceProvider {
                 return try await publicLine()
             }
         }
-        return try await hedged(first: vkeyLine, second: publicRetry, delayMS: 700)
+        return try await hedged(first: vkeyLine, second: publicRetry, delayMS: NativeSourceConfig.current.crossHedgeMS)
     }
 
     private static func qqPublicResolve(songID: String) async throws -> URL {
@@ -741,7 +794,7 @@ struct NativeSourceProvider {
         return try await hedged(
             first: attempts[0],
             second: { try await raceFirst(Array(attempts.dropFirst())) },
-            delayMS: 700)
+            delayMS: NativeSourceConfig.current.crossHedgeMS)
     }
 
     // MARK: - Same-song search
@@ -758,6 +811,33 @@ struct NativeSourceProvider {
         let keyword = artist.isEmpty ? name : "\(name) \(artist)"
         let wantTitle = normalizedTitle(name)
         let wantArtist = normalizedTitle(artist)
+        let config = NativeSourceConfig.current
+        let tier1MS = config.matchTier1Seconds * 1000
+        let tier2MS = config.matchTier2Seconds * 1000
+        // Any one credited name agreeing counts; exact mode asks
+        // for a full-name equality instead.
+        func artistAgrees(_ names: [String]) -> Bool {
+            if wantArtist.isEmpty { return true }
+            let clean = names.map(normalizedTitle).filter { !$0.isEmpty }
+            if config.artistMode == "exact" { return clean.contains(wantArtist) }
+            return clean.contains { $0.contains(wantArtist) || wantArtist.contains($0) }
+        }
+        func artistExact(_ names: [String]) -> Bool {
+            !wantArtist.isEmpty && names.map(normalizedTitle).contains(wantArtist)
+        }
+        // Version words must agree: a live / cover / backing /
+        // remix take is a different recording, never a substitute
+        // for the studio version (or the other way round).
+        func versionMarkers(_ title: String) -> Set<String> {
+            let lowered = title.lowercased()
+            var markers: Set<String> = []
+            if lowered.contains("live") || lowered.contains("现场") { markers.insert("live") }
+            if lowered.contains("翻唱") || lowered.contains("cover") { markers.insert("cover") }
+            if lowered.contains("伴奏") || lowered.contains("instrumental") { markers.insert("backing") }
+            if lowered.contains("remix") || lowered.contains("混音") { markers.insert("remix") }
+            return markers
+        }
+        let wantMarkers = versionMarkers(name)
 
         let neteaseSearch: Attempt = {
             let url = try makeURL(
@@ -772,27 +852,30 @@ struct NativeSourceProvider {
                 timeout: 4)
             let songs = array(dict(data["result"])?["songs"]).compactMap { dict($0) }
             var candidates: [(id: Int, score: Int)] = []
+            var tier2: [(id: Int, score: Int)] = []
             for song in songs {
-                guard normalizedTitle(text(song["name"]) ?? "") == wantTitle else { continue }
+                guard normalizedTitle(text(song["name"]) ?? "") == wantTitle,
+                      versionMarkers(text(song["name"]) ?? "") == wantMarkers else { continue }
                 let artistList = array(song["ar"]).isEmpty
                     ? array(song["artists"]) : array(song["ar"])
-                let artists = artistList
+                let names = artistList
                     .compactMap { dict($0) }
-                    .map { normalizedTitle(text($0["name"]) ?? "") }
-                    .joined(separator: "/")
-                if !wantArtist.isEmpty,
-                   !artists.contains(wantArtist),
-                   !wantArtist.contains(artists.split(separator: "/").first.map(String.init) ?? "") {
-                    continue
-                }
+                    .map { text($0["name"]) ?? "" }
+                guard artistAgrees(names) else { continue }
                 let length = Int(min(max(number(song["dt"]) ?? number(song["duration"]) ?? 0, 0), 3_600_000))
-                if durationMS > 0, length > 0, abs(length - durationMS) > 5000 { continue }
                 guard let songID = number(song["id"]) else { continue }
                 let score = durationMS > 0 && length > 0
                     ? abs(length - durationMS) : 999_999
                 guard songID > 0, songID < 9_000_000_000_000_000 else { continue }
+                if durationMS > 0, length > 0, score > tier1MS {
+                    if score <= tier2MS, artistExact(names) {
+                        tier2.append((Int(songID), score))
+                    }
+                    continue
+                }
                 candidates.append((Int(songID), score))
             }
+            if candidates.isEmpty, tier2.count == 1 { candidates = tier2 }
             guard !candidates.isEmpty else { throw miss("没有找到同一首歌") }
             candidates.sort { $0.score < $1.score }
             let lossless = token == "flac" || token == "flac24bit" || token == "master"
@@ -803,18 +886,18 @@ struct NativeSourceProvider {
                         return try await hedged(
                             first: { try await parserResolve(platform: "wy", id: id, level: "jymaster") },
                             second: { try await parserResolve(platform: "wy", id: id) },
-                            delayMS: 700)
+                            delayMS: NativeSourceConfig.current.crossHedgeMS)
                     }
                     if lossless {
                         return try await hedged(
                             first: { try await parserResolve(platform: "wy", id: id) },
                             second: { try await mirrorWy(id: id) },
-                            delayMS: 700)
+                            delayMS: NativeSourceConfig.current.crossHedgeMS)
                     }
                     return try await hedged(
                         first: { try await mirrorWy(id: id) },
                         second: { try await parserResolve(platform: "wy", id: id) },
-                        delayMS: 700)
+                        delayMS: NativeSourceConfig.current.crossHedgeMS)
                 }
             }
             return try await raceFirst(attempts)
@@ -834,6 +917,7 @@ struct NativeSourceProvider {
                 throw miss("没有找到同一首歌")
             }
             var best: (rid: String, score: Int)?
+            var tier2: [(rid: String, score: Int)] = []
             let range = NSRange(body.startIndex..., in: body)
             for match in regex.matches(in: body, range: range) {
                 func group(_ index: Int) -> String {
@@ -842,17 +926,24 @@ struct NativeSourceProvider {
                     return String(body[groupRange])
                 }
                 let title = group(1).replacingOccurrences(of: "&nbsp;", with: " ")
-                guard normalizedTitle(title) == wantTitle else { continue }
-                if !wantArtist.isEmpty,
-                   !normalizedTitle(group(2)).contains(wantArtist) { continue }
+                guard normalizedTitle(title) == wantTitle,
+                      versionMarkers(title) == wantMarkers else { continue }
+                let names = group(2).split(separator: "&").map(String.init)
+                guard artistAgrees(names) else { continue }
                 let length = (Int(group(3)) ?? 0) * 1000
-                if durationMS > 0, length > 0, abs(length - durationMS) > 5000 { continue }
                 let score = durationMS > 0 && length > 0
                     ? abs(length - durationMS) : 999_999
+                if durationMS > 0, length > 0, score > tier1MS {
+                    if score <= tier2MS, artistExact(names) {
+                        tier2.append((group(4), score))
+                    }
+                    continue
+                }
                 if best == nil || score < (best?.score ?? .max) {
                     best = (group(4), score)
                 }
             }
+            if best == nil, tier2.count == 1 { best = tier2[0] }
             guard let best else { throw miss("没有找到同一首歌") }
             return try await kuwoResolve(rid: best.rid, token: token)
         }
@@ -986,10 +1077,30 @@ struct NativeSourceProvider {
         else { throw miss("更新服务没有返回可用配置") }
         let lines = array(data["sources"]).compactMap { text($0) }
         guard !lines.isEmpty else { throw miss("更新服务没有返回线路配置") }
+        var config = NativeSourceConfig.current
+        if let raw = dict(data["config"]) {
+            func intField(_ key: String, _ assign: (Int) -> Void) {
+                if let value = number(raw[key]) { assign(Int(value)) }
+            }
+            intField("version") { config.version = $0 }
+            intField("matchTier1Seconds") { config.matchTier1Seconds = $0 }
+            intField("matchTier2Seconds") { config.matchTier2Seconds = $0 }
+            if let mode = text(raw["artistMode"]) { config.artistMode = mode }
+            intField("hedgeFastMS") { config.hedgeFastMS = $0 }
+            intField("hedgeNormalMS") { config.hedgeNormalMS = $0 }
+            intField("wyLosslessHedgeMS") { config.wyLosslessHedgeMS = $0 }
+            intField("wyMirrorHedgeMS") { config.wyMirrorHedgeMS = $0 }
+            intField("crossHedgeMS") { config.crossHedgeMS = $0 }
+            intField("tierHoldMS") { config.tierHoldMS = $0 }
+            intField("preresolveLeadSeconds") { config.preresolveLeadSeconds = $0 }
+            intField("cacheMinutes") { config.cacheMinutes = $0 }
+            config = config.clamped
+            config.save()
+        }
         let now = Date()
         UserDefaults.standard.set(now.timeIntervalSince1970, forKey: lastUpdateKey)
         UserDefaults.standard.set(lines, forKey: lastLinesKey)
-        return NativeSourceUpdate(lines: lines, updatedAt: now)
+        return NativeSourceUpdate(lines: lines, updatedAt: now, config: config)
     }
 
     // MARK: - HTTP and JSON helpers
@@ -1092,7 +1203,7 @@ struct NativeSourceProvider {
 /// address never outlives the window it was issued for.
 private actor NativeSourceCache {
     static let shared = NativeSourceCache()
-    private static let lifetime: TimeInterval = 15 * 60
+    private static var lifetime: TimeInterval { Double(NativeSourceConfig.current.cacheMinutes) * 60 }
     private static let defaultsKey = "nativeSourceCache.v1"
 
     private struct Stored: Codable {
