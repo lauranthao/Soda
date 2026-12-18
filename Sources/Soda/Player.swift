@@ -169,7 +169,7 @@ final class Player: ObservableObject {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         guard current?.id == songID else { applyVolume(); return }
-        cancelMix(); av.pause(); isPlaying = false; wantsPlay = false; isLoading = false
+        cancelMix(advanceIfEnded: false); av.pause(); isPlaying = false; wantsPlay = false; isLoading = false
         applyVolume(); updateNowPlaying(); savePlaybackPosition(force: true)
     }
     @Published var quality: Quality = Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .master {
@@ -240,6 +240,7 @@ final class Player: ObservableObject {
     /// paused, so recovery and the UI must key off intent.
     private var wantsPlay = false
     private var wasPlayingBeforeInterruption = false
+    private var interruptionBeganAt: Date?
     /// Bumped on every start so a slow resolve from an earlier tap
     /// (or a recovery) cannot install its item over a newer one.
     private var startGeneration = 0
@@ -247,6 +248,7 @@ final class Player: ObservableObject {
     private var lastAdvancePosition: Double = -1
     private var lastAdvanceAt = Date()
     private var lastNudgeAt = Date.distantPast
+    private var lastStallTickAt = Date()
     private var recoveryAttempts = 0
     private var recovering = false
     /// True only while start() resolves/installs; the time observer
@@ -402,7 +404,7 @@ final class Player: ObservableObject {
 
     init() {
         eqState.set(eqPreset)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
         setupRemote()
         restorePlaybackState()
@@ -427,18 +429,27 @@ final class Player: ObservableObject {
                 switch type {
                 case .began:
                     self.wasPlayingBeforeInterruption = self.wantsPlay
-                    self.cancelMix()
+                    self.interruptionBeganAt = Date()
+                    self.cancelMix(advanceIfEnded: false)
                     self.av?.pause()
                     self.isPlaying = false
                     self.updateNowPlaying()
                 case .ended:
-                    if self.wasPlayingBeforeInterruption, shouldResume, self.wantsPlay {
+                    // A short interruption (notification sound)
+                    // often ends without shouldResume; treating
+                    // that as a permanent pause killed background
+                    // playback after the first alert.
+                    let shortInterruption = self.interruptionBeganAt.map {
+                        Date().timeIntervalSince($0) < 15
+                    } ?? false
+                    self.interruptionBeganAt = nil
+                    if self.wasPlayingBeforeInterruption, shouldResume || shortInterruption, self.wantsPlay {
                         self.recoverAudio()
                         self.playAtRate()
                         self.isPlaying = true
                     } else {
                         self.isPlaying = false
-                        if !shouldResume { self.wantsPlay = false }
+                        if !shouldResume && !shortInterruption { self.wantsPlay = false }
                     }
                     self.updateNowPlaying()
                     self.wasPlayingBeforeInterruption = false
@@ -464,7 +475,7 @@ final class Player: ObservableObject {
             Task { @MainActor in
                 guard let self, self.wantsPlay else { return }
                 self.wantsPlay = false
-                self.cancelMix()
+                self.cancelMix(advanceIfEnded: false)
                 self.av?.pause()
                 self.isPlaying = false
                 self.isLoading = false
@@ -544,8 +555,28 @@ final class Player: ObservableObject {
         player.volume = effectiveVolume
     }
 
+    /// Keep the process alive across a silent gap (resolving the
+    /// next song at the seam, recovering a dropped stream).
+    /// Background audio only protects an app that is actually
+    /// sounding; with nothing playing while the next address
+    /// resolves, iOS suspends the app and playback never resumes.
+    private func beginBackgroundAssertion() -> UIBackgroundTaskIdentifier {
+        var identifier: UIBackgroundTaskIdentifier = .invalid
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "soda-playback") {
+            UIApplication.shared.endBackgroundTask(identifier)
+        }
+        return identifier
+    }
+    private func endBackgroundAssertion(_ identifier: UIBackgroundTaskIdentifier) {
+        if identifier != .invalid {
+            UIApplication.shared.endBackgroundTask(identifier)
+        }
+    }
+
     private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false) async {
-        cancelMix()
+        let backgroundAssertion = beginBackgroundAssertion()
+        defer { endBackgroundAssertion(backgroundAssertion) }
+        cancelMix(advanceIfEnded: false)
         if preparedNextID != song.id {
             clearPreparedNext()
         } else if preparedNextPlayer == nil {
@@ -729,13 +760,32 @@ final class Player: ObservableObject {
             }
         }
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, let item, self.av?.currentItem === item, !self.starting else { return }
                 // During a mix the handoff owns the advance, but
                 // record the end: an aborted mix must still move
                 // to the next song instead of sitting in silence.
-                if self.mixing { self.mixOldEnded = true } else { self.next(auto: true) }
+                if self.mixing { self.mixOldEnded = true; return }
+                // A truncated or preview stream reaches its own
+                // end halfway through the catalog song. That is a
+                // dropped stream, not a finished song: re-resolve
+                // and resume here instead of cutting to the next
+                // track. Only after recovery is exhausted does
+                // the queue move on, so background playback does
+                // not sit dead on a song that will not complete.
+                let endedAt = item.currentTime().seconds
+                let catalog = Double(self.current?.durationMS ?? 0) / 1000
+                if catalog > 0, endedAt.isFinite,
+                   catalog - endedAt > 20, endedAt < catalog * 0.75 {
+                    if self.recoveryAttempts < 3 {
+                        self.recoverPlayback(reason: nil)
+                    } else {
+                        self.next(auto: true)
+                    }
+                    return
+                }
+                self.next(auto: true)
             }
         }
         if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
@@ -775,6 +825,16 @@ final class Player: ObservableObject {
     /// advancing. A short stall just gets a play nudge (the deep
     /// buffer usually refills); a long one re-resolves fresh.
     private func checkStall(at now: Double, item: AVPlayerItem) {
+        // A long gap between ticks means the process was
+        // suspended, not that the stream stalled: reset the
+        // baseline instead of firing an instant re-resolve
+        // (which could fail or land on a different stream).
+        let tickGap = Date().timeIntervalSince(lastStallTickAt)
+        lastStallTickAt = Date()
+        if tickGap > 5 {
+            lastAdvancePosition = now; lastAdvanceAt = Date()
+            return
+        }
         guard wantsPlay, !recovering, !mixing, item.status == .readyToPlay else {
             lastAdvancePosition = now; lastAdvanceAt = Date()
             return
@@ -818,10 +878,13 @@ final class Player: ObservableObject {
         recoveryAttempts += 1
         recovering = true
         isLoading = true
-        let resume = position
+        let live = av?.currentTime().seconds ?? 0
+        let resume = live.isFinite && live > position ? live : position
         let attempt = recoveryAttempts
         Task { @MainActor [weak self] in
             guard let self else { return }
+            let backgroundAssertion = self.beginBackgroundAssertion()
+            defer { self.endBackgroundAssertion(backgroundAssertion) }
             // Small backoff so a flapping network is not hammered.
             try? await Task.sleep(nanoseconds: UInt64(attempt) * 800_000_000)
             guard self.current?.id == song.id, self.wantsPlay else {
@@ -1124,7 +1187,7 @@ final class Player: ObservableObject {
             } catch { return }
         }
     }
-    private func cancelMix() {
+    private func cancelMix(advanceIfEnded: Bool = true) {
         mixGeneration += 1
         let oldEnded = mixOldEnded
         mixOldEnded = false
@@ -1138,7 +1201,10 @@ final class Player: ObservableObject {
         // The outgoing song already finished under the fade and
         // its end signal was consumed by the mix: advance now or
         // playback sits silent with no event left to move it.
-        if oldEnded, wantsPlay { next(auto: true) }
+        // Callers that own the next action themselves (start,
+        // pause, seek, interruption) pass false: advancing there
+        // raced their own start and skipped a song mid-play.
+        if advanceIfEnded, oldEnded, wantsPlay { next(auto: true) }
     }
     func toggle() {
         seekTask?.cancel(); seekTask = nil
@@ -1150,7 +1216,7 @@ final class Player: ObservableObject {
             return
         }
         if wantsPlay {
-            cancelMix(); av.pause(); isPlaying = false; wantsPlay = false; isLoading = false
+            cancelMix(advanceIfEnded: false); av.pause(); isPlaying = false; wantsPlay = false; isLoading = false
             let now = av.currentTime().seconds
             if now.isFinite { position = now }
         } else { recoverAudio(); av.rate = Float(playbackRate); isPlaying = true; wantsPlay = true; lastAdvanceAt = Date() }
@@ -1160,7 +1226,7 @@ final class Player: ObservableObject {
         updateNowPlaying()
     }
     func seek(_ rawSeconds: Double) {
-        cancelMix()
+        cancelMix(advanceIfEnded: false)
         mixAttemptedFromID = nil
         let ceiling = duration > 1 ? duration - 0.5 : rawSeconds
         let seconds = min(max(rawSeconds, 0), max(ceiling, 0))
@@ -1175,7 +1241,7 @@ final class Player: ObservableObject {
         guard let current, !queue.isEmpty else { return }
         if auto && sleepAfterCurrent {
             sleepAfterCurrent = false
-            cancelMix(); av?.pause(); isPlaying = false; wantsPlay = false; isLoading = false
+            cancelMix(advanceIfEnded: false); av?.pause(); isPlaying = false; wantsPlay = false; isLoading = false
             updateNowPlaying(); savePlaybackPosition(force: true)
             return
         }
@@ -1195,7 +1261,7 @@ final class Player: ObservableObject {
         Task { await start(prevSong, autoplay: wantsPlay) }
     }
     private func recoverAudio() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
         if isPlaying { playAtRate() }
     }

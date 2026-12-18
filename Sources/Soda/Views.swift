@@ -1767,7 +1767,7 @@ final class SystemVolume: ObservableObject {
     }
 
     func refresh() {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
         value = AVAudioSession.sharedInstance().outputVolume
     }
@@ -1789,7 +1789,7 @@ private struct VolumeWriteBridge: UIViewRepresentable {
     }
     let writer: Writer
     func makeUIView(context: Context) -> MPVolumeView {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
         let view = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 120, height: 32))
         view.showsRouteButton = false
