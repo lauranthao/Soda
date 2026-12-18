@@ -956,11 +956,41 @@ struct SearchView: View {
     }
 }
 
+/// Document picker that copies picked files into the app sandbox.
+final class LocalAudioPicker: NSObject, UIDocumentPickerDelegate {
+    private static var retained: LocalAudioPicker?
+    private let onPick: ([URL]) -> Void
+    private init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
+    static func present(types: [UTType], onPick: @escaping ([URL]) -> Void) {
+        let picker = LocalAudioPicker(onPick: onPick)
+        retained = picker
+        let controller = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        controller.allowsMultipleSelection = true
+        controller.delegate = picker
+        guard let top = topViewController() else { retained = nil; return }
+        top.present(controller, animated: true)
+    }
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        return top
+    }
+    func documentPicker(_ controller: UIDocumentPickerViewController,
+                        didPickDocumentsAt urls: [URL]) {
+        onPick(urls)
+        Self.retained = nil
+    }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        Self.retained = nil
+    }
+}
+
 struct LibraryView: View {
     // .audio alone greys out flac/aac files in the picker; list extensions too.
     static let audioTypes: [UTType] = {
         var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
-        for ext in ["flac", "aac", "m4a", "alac", "caf", "mp4", "mov"] {
+        for ext in ["flac", "aac", "m4a", "alac", "caf", "mp4", "mov", "m4r", "ogg", "opus", "amr", "aif"] {
             if let t = UTType(filenameExtension: ext) { types.append(t) }
         }
         return types
@@ -969,7 +999,6 @@ struct LibraryView: View {
     @State private var showImport = false
     @State private var showCreate = false
     @State private var newName = ""
-    @State private var showFileImporter = false
     @State private var message: String?
     @State private var coverTargetID: String?
     @State private var showCoverPicker = false
@@ -1035,7 +1064,7 @@ struct LibraryView: View {
                 Section {
                     Button { showImport = true } label: { Label("导入歌单", systemImage: "link") }
                     Button { showCreate = true } label: { Label("新建歌单", systemImage: "plus") }
-                    Button { showFileImporter = true } label: { Label("导入本地音频", systemImage: "folder") }
+                    Button { presentLocalAudioPicker() } label: { Label("导入本地音频", systemImage: "folder") }
                 }
                 .listRowBackground(Color.clear)
             }
@@ -1068,28 +1097,33 @@ struct LibraryView: View {
                     newName = ""
                 }
             }
-            .fileImporter(isPresented: $showFileImporter,
-                          allowedContentTypes: Self.audioTypes,
-                          allowsMultipleSelection: true) { result in
-                switch result {
-                case .success(let urls):
-                    Task { @MainActor in
-                        var ok = 0; var failed: [String] = []
-                        for url in urls {
-                            if await importLocal(url) { ok += 1 }
-                            else { failed.append(url.lastPathComponent) }
-                        }
-                        message = failed.isEmpty
-                            ? "已导入 \(ok) 个文件，在「已下载 / 本地」里"
-                            : "导入成功 \(ok) 个，失败 \(failed.count) 个：\(failed.joined(separator: "、"))"
-                    }
-                case .failure(let error):
-                    message = "导入失败：\(error.localizedDescription)"
-                }
+            .background {
+                Color.clear
+                    .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                        Button("好") { message = nil }
+                    } message: { Text(message ?? "") }
             }
-            .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("好") { message = nil }
-            } message: { Text(message ?? "") }
+        }
+    }
+    // UIKit document picker with asCopy: the system hands over a
+    // copy inside the app sandbox (iCloud files are downloaded by
+    // the system first), so no security-scope dance can silently
+    // fail after tapping Open. The SwiftUI fileImporter stacked
+    // with the sheet/alerts on this page swallowed the callback.
+    private func presentLocalAudioPicker() {
+        LocalAudioPicker.present(types: Self.audioTypes) { urls in
+            Task { @MainActor in
+                // Let the picker finish dismissing before any alert.
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                var ok = 0; var failed: [String] = []
+                for url in urls {
+                    if await importLocal(url) { ok += 1 }
+                    else { failed.append(url.lastPathComponent) }
+                }
+                message = failed.isEmpty
+                    ? "已导入 \(ok) 个文件，在「已下载 / 本地」里"
+                    : "导入成功 \(ok) 个，失败 \(failed.count) 个：\(failed.joined(separator: "、"))"
+            }
         }
     }
     private func libraryRow(_ title: String, icon: String, color: Color, count: Int?) -> some View {
@@ -1106,26 +1140,27 @@ struct LibraryView: View {
     func importLocal(_ url: URL) async -> Bool {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let ext = url.pathExtension.lowercased()
-        guard ["mp3", "flac", "m4a", "wav", "aac", "aiff", "aif", "alac", "caf", "mp4", "mov", "ogg", "opus"].contains(ext) else { return false }
+        var ext = url.pathExtension.lowercased()
+        if ext.isEmpty { ext = "m4a" }
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         var dest = dir.appendingPathComponent(url.lastPathComponent)
+        if dest.pathExtension.isEmpty { dest = dest.appendingPathExtension(ext) }
         if FileManager.default.fileExists(atPath: dest.path) {
             let stem = url.deletingPathExtension().lastPathComponent
             dest = dir.appendingPathComponent("\(stem)-\(Int(Date().timeIntervalSince1970)).\(ext)")
         }
-        // Read the bytes while the security scope is held, then write them
-        // out. Coordinated reads of scoped picker URLs lose the scope and
-        // fail after selection, which looked like nothing happened.
+        // The picker already copied the file into our sandbox;
+        // move it into Downloads (copy as fallback).
         let copied: Bool = await Task.detached(priority: .userInitiated) {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if (try? FileManager.default.copyItem(at: url, to: dest)) != nil { return true }
             if let data = try? Data(contentsOf: url), !data.isEmpty {
                 return (try? data.write(to: dest, options: .atomic)) != nil
             }
-            return (try? FileManager.default.copyItem(at: url, to: dest)) != nil
+            return false
         }.value
         guard copied else { return false }
         var name = url.deletingPathExtension().lastPathComponent
