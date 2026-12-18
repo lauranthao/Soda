@@ -25,29 +25,59 @@ final class AmbientTheme: ObservableObject {
     @Published private(set) var primary: Color = sodaColor
     @Published private(set) var secondary: Color = sodaDeep
     @Published private(set) var revision = 0
+    // Intensity lives on the theme itself, not in per-view
+    // AppStorage: the settings slider and every page background
+    // observe the same published value, so dragging the slider
+    // recolours the main interface in the same frame.
+    @Published var intensity: Double {
+        didSet { UserDefaults.standard.set(intensity, forKey: "soda.ambientIntensity") }
+    }
     private var cache: [String: (Color, Color)] = [:]
     private var currentKey: String?
+    private var generation = 0
+
+    init() {
+        let defaults = UserDefaults.standard
+        intensity = defaults.object(forKey: "soda.ambientIntensity") == nil
+            ? 0.35 : defaults.double(forKey: "soda.ambientIntensity")
+    }
 
     func update(song: Song?) async {
+        generation += 1
+        let ticket = generation
         guard let song, let cover = song.cover, !cover.isEmpty else {
             currentKey = nil
             apply(sodaColor, sodaDeep)
             return
         }
-        if cover == currentKey { return }
-        currentKey = cover
+        if cover == currentKey, cache[cover] != nil { return }
         if let hit = cache[cover] {
+            currentKey = cover
             apply(hit.0, hit.1)
             return
         }
-        guard let image = await CoverCache.shared.image(for: cover),
-              let cg = image.cgImage else { return }
-        let colors = await Task.detached(priority: .utility) {
+        // A cover already on screen (mini player / rows) recolours
+        // instantly from memory; only a cold cover waits on fetch.
+        // The key is claimed only after colours land, so a failed
+        // or slow fetch never locks the theme on the old song.
+        let image: UIImage?
+        if let warm = CoverCache.shared.peek(cover) {
+            image = warm
+        } else {
+            image = await CoverCache.shared.image(for: cover)
+        }
+        guard ticket == generation else { return }
+        guard let image, let cg = image.cgImage else {
+            if currentKey == cover { currentKey = nil }
+            return
+        }
+        let colors = await Task.detached(priority: .userInitiated) {
             AmbientTheme.averageColors(cg)
         }.value
-        guard currentKey == cover, let colors else { return }
+        guard ticket == generation, let colors else { return }
         let boosted = (Self.soften(colors.0), Self.soften(colors.1))
         cache[cover] = boosted
+        currentKey = cover
         apply(boosted.0, boosted.1)
     }
 
@@ -98,8 +128,8 @@ final class AmbientTheme: ObservableObject {
 
 struct AmbientBackground: View {
     @ObservedObject private var theme = AmbientTheme.shared
-    @AppStorage("soda.ambientIntensity") private var intensity = 0.35
     @Environment(\.colorScheme) private var scheme
+    private var intensity: Double { theme.intensity }
     var body: some View {
         ZStack {
             Color(.systemBackground)
@@ -121,8 +151,7 @@ struct AmbientBackground: View {
             }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.8), value: theme.revision)
-        .animation(.easeInOut(duration: 0.25), value: intensity)
+        .animation(.easeInOut(duration: 0.35), value: theme.revision)
         .accessibilityHidden(true)
     }
 }
@@ -299,7 +328,10 @@ struct ContentView: View {
     var body: some View {
         tabInterface
         .background { AmbientBackground() }
-        .task(id: player.current?.id) {
+        // Keyed on cover too: the same song can gain a cover after
+        // matching or local enrichment, and the wash must follow
+        // that change immediately, not on the next song.
+        .task(id: "\(player.current?.id ?? "-")|\(player.current?.cover ?? "-")") {
             await AmbientTheme.shared.update(song: player.current)
         }
         .overlay(alignment: .top) {
@@ -2896,7 +2928,7 @@ struct SettingsView: View {
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("offlineMode") private var offlineMode = false
     @AppStorage("soda.weeklyReport") private var weeklyReport = false
-    @AppStorage("soda.ambientIntensity") private var ambientIntensity = 0.35
+    @ObservedObject private var ambientTheme = AmbientTheme.shared
     @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
     private func sectionBinding(_ name: String) -> Binding<Bool> {
         Binding(get: { expandedSections.contains(name) },
@@ -2969,10 +3001,10 @@ struct SettingsView: View {
                         HStack {
                             Text("环境色强度")
                             Spacer()
-                            Text(ambientIntensity < 0.01 ? "关" : "\(Int(ambientIntensity * 100))%")
+                            Text(ambientTheme.intensity < 0.01 ? "关" : "\(Int(ambientTheme.intensity * 100))%")
                                 .foregroundStyle(.secondary).monospacedDigit()
                         }
-                        Slider(value: $ambientIntensity, in: 0...1, step: 0.05) {
+                        Slider(value: $ambientTheme.intensity, in: 0...1, step: 0.05) {
                             Text("环境色强度")
                         } minimumValueLabel: {
                             Text("关").font(.caption).foregroundStyle(.secondary)
