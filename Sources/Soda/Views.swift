@@ -393,7 +393,7 @@ struct ContentView: View {
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
-        .alert("播放失败", isPresented: Binding(get: { player.error != nil && !offline }, set: { if !$0 { player.error = nil } })) {
+        .alert("播放失败", isPresented: Binding(get: { player.error != nil && !showPlayer }, set: { if !$0 { player.error = nil } })) {
             Button("一键换线") { player.switchSource() }
             Button("好", role: .cancel) { player.error = nil }
         } message: { Text(player.error ?? "") }
@@ -409,6 +409,19 @@ struct ContentView: View {
         }
     }
 
+    // Offline covers the page instead of replacing it, so search
+    // text, results and scroll state survive a connectivity flip.
+    @ViewBuilder
+    private func offlineAware<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ZStack {
+            content()
+                .opacity(offline ? 0 : 1)
+                .allowsHitTesting(!offline)
+                .accessibilityHidden(offline)
+            if offline { OfflineView() }
+        }
+    }
+
     // iOS 26: system tab bar capsule that minimizes on scroll down,
     // with the mini player riding as the bottom accessory — inline
     // beside the minimized bar, expanded above it otherwise. Search
@@ -417,16 +430,16 @@ struct ContentView: View {
     private var tabInterface: some View {
         if #available(iOS 26.0, *) {
             TabView(selection: $selectedTab) {
-                Tab("搜索", systemImage: "magnifyingglass", value: 0) { Group { if offline { OfflineView() } else { SearchView() } }.adaptiveContent() }
-                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { Group { if offline { OfflineView() } else { RoamView() } }.adaptiveContent() }
+                Tab("搜索", systemImage: "magnifyingglass", value: 0) { offlineAware { SearchView() }.adaptiveContent() }
+                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { offlineAware { RoamView() }.adaptiveContent() }
                 Tab("资料库", systemImage: "music.note.list", value: 2) { LibraryView().adaptiveContent() }
                 Tab("设置", systemImage: "gearshape", value: 3) { SettingsView().adaptiveContent() }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
             TabView(selection: $selectedTab) {
-                Group { if offline { OfflineView() } else { SearchView() } }.adaptiveContent().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
-                Group { if offline { OfflineView() } else { RoamView() } }.adaptiveContent().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
+                offlineAware { SearchView() }.adaptiveContent().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
+                offlineAware { RoamView() }.adaptiveContent().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
                 LibraryView().adaptiveContent().tabItem { Label("资料库", systemImage: "music.note.list") }.tag(2)
                 SettingsView().adaptiveContent().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
             }
@@ -682,9 +695,20 @@ struct SongRow: View {
     let song: Song; let list: [Song]
     var index: Int? = nil // album style: track number instead of artwork
     @State private var message: String?
-    @State private var showComments = false
-    @State private var artistHit: ArtistHit?
-    @State private var albumHit: AlbumHit?
+    // One sheet slot for the whole row: three separate sheet
+    // modifiers on every row made long lists carry hundreds of
+    // presentation registrations.
+    private enum RowSheet: Identifiable {
+        case comments, artist(ArtistHit), album(AlbumHit)
+        var id: String {
+            switch self {
+            case .comments: return "comments"
+            case .artist(let hit): return "artist-\(hit.id)"
+            case .album(let hit): return "album-\(hit.id)"
+            }
+        }
+    }
+    @State private var rowSheet: RowSheet?
     var body: some View {
         HStack(spacing: 12) {
             if let index {
@@ -758,22 +782,24 @@ struct SongRow: View {
             Button {
                 Task {
                     let name = song.artist.components(separatedBy: CharacterSet(charactersIn: "/、&")).first ?? song.artist
-                    artistHit = await SearchService.searchArtists(name.trimmingCharacters(in: .whitespaces)).first
-                    if artistHit == nil { message = "没找到歌手页" }
+                    if let hit = await SearchService.searchArtists(name.trimmingCharacters(in: .whitespaces)).first {
+                        rowSheet = .artist(hit)
+                    } else { message = "没找到歌手页" }
                 }
             } label: { Label("看歌手", systemImage: "person") }
             if !song.album.isEmpty {
                 Button {
                     Task {
-                        albumHit = await SearchService.searchAlbums(song.album).first
-                        if albumHit == nil { message = "没找到专辑页" }
+                        if let hit = await SearchService.searchAlbums(song.album).first {
+                            rowSheet = .album(hit)
+                        } else { message = "没找到专辑页" }
                     }
                 } label: { Label("看专辑", systemImage: "square.stack") }
             }
             Button { player.switchSource(song, in: list) } label: {
                 Label("换条线路播", systemImage: "arrow.triangle.2.circlepath")
             }
-            Button { showComments = true } label: { Label("评论", systemImage: "text.bubble") }
+            Button { rowSheet = .comments } label: { Label("评论", systemImage: "text.bubble") }
             if song.localFile == nil {
                 Button {
                     Task {
@@ -786,9 +812,13 @@ struct SongRow: View {
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
         } message: { Text(message ?? "") }
-        .sheet(isPresented: $showComments) { CommentsView(song: song) }
-        .sheet(item: $artistHit) { hit in NavigationStack { ArtistView(artist: hit) } }
-        .sheet(item: $albumHit) { hit in NavigationStack { AlbumView(album: hit) } }
+        .sheet(item: $rowSheet) { sheet in
+            switch sheet {
+            case .comments: CommentsView(song: song)
+            case .artist(let hit): NavigationStack { ArtistView(artist: hit) }
+            case .album(let hit): NavigationStack { AlbumView(album: hit) }
+            }
+        }
     }
 }
 
@@ -1134,6 +1164,8 @@ struct LibraryView: View {
     @State private var newName = ""
     @State private var message: String?
     @State private var coverTargetID: String?
+    @State private var importDone = 0
+    @State private var importTotal = 0
     @State private var showCoverPicker = false
     @State private var coverItem: PhotosPickerItem?
     var body: some View {
@@ -1205,13 +1237,26 @@ struct LibraryView: View {
                 Section {
                     Button { showImport = true } label: { Label("导入歌单", systemImage: "link") }
                     Button { showCreate = true } label: { Label("新建歌单", systemImage: "plus") }
-                    Button { presentLocalAudioPicker() } label: { Label("导入本地音频", systemImage: "folder") }
+                    Button { presentLocalAudioPicker() } label: { Label(importTotal > 0 ? "正在导入 \(importDone)/\(importTotal)" : "导入本地音频", systemImage: "folder") }.disabled(importTotal > 0)
                 }
                 .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .ambientBackground()
+            .overlay(alignment: .top) {
+                if importTotal > 0 {
+                    HStack(spacing: 8) {
+                        ProgressView(value: Double(importDone), total: Double(max(importTotal, 1)))
+                            .frame(width: 90)
+                        Text("正在导入本地音频 \(importDone)/\(importTotal)")
+                            .font(.caption.weight(.medium)).monospacedDigit()
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 6)
+                }
+            }
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.large)
             .sheet(isPresented: $showImport) { ImportView() }
@@ -1253,15 +1298,19 @@ struct LibraryView: View {
     // fail after tapping Open. The SwiftUI fileImporter stacked
     // with the sheet/alerts on this page swallowed the callback.
     private func presentLocalAudioPicker() {
+        guard importTotal == 0 else { return }
         LocalAudioPicker.present(types: Self.audioTypes) { urls in
             Task { @MainActor in
                 // Let the picker finish dismissing before any alert.
                 try? await Task.sleep(nanoseconds: 400_000_000)
+                importDone = 0; importTotal = urls.count
                 var ok = 0; var failed: [String] = []
                 for url in urls {
                     if await importLocal(url) { ok += 1 }
                     else { failed.append(url.lastPathComponent) }
+                    importDone += 1
                 }
+                importTotal = 0; importDone = 0
                 message = failed.isEmpty
                     ? "已导入 \(ok) 个文件，在「已下载 / 本地」里"
                     : "导入成功 \(ok) 个，失败 \(failed.count) 个：\(failed.joined(separator: "、"))"
@@ -1842,6 +1891,7 @@ struct ImportView: View {
     @State private var text = ""
     @State private var busy = false
     @State private var message: String?
+    @State private var imported: String?
     var body: some View {
         NavigationStack {
             Form {
@@ -1858,7 +1908,10 @@ struct ImportView: View {
                         do {
                             let playlist = try await SearchService.importPlaylist(text)
                             library.addPlaylist(name: playlist.name, songs: playlist.songs)
-                            dismiss()
+                            let dropped = playlist.importDropped ?? 0
+                            imported = dropped > 0
+                                ? "已导入「\(playlist.name)」\(playlist.songs.count) 首，有 \(dropped) 首没读进来。"
+                                : "已导入「\(playlist.name)」\(playlist.songs.count) 首。"
                         } catch { message = error.localizedDescription }
                         busy = false
                     }
@@ -1872,6 +1925,9 @@ struct ImportView: View {
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好") { message = nil }
             } message: { Text(message ?? "") }
+            .alert("导入完成", isPresented: Binding(get: { imported != nil }, set: { if !$0 { imported = nil } })) {
+                Button("好") { imported = nil; dismiss() }
+            } message: { Text(imported ?? "") }
         }
     }
 }
@@ -2421,6 +2477,13 @@ struct PlayerView: View {
             .environmentObject(library)
             .tint(sodaColor)
         }
+        // Playback failures surface on the player page itself;
+        // the root alert sits under this full-screen cover.
+        .alert("播放失败", isPresented: Binding(get: { player.error != nil },
+                                              set: { if !$0 { player.error = nil } })) {
+            Button("一键换线") { player.switchSource() }
+            Button("好", role: .cancel) { player.error = nil }
+        } message: { Text(player.error ?? "") }
         .alert("提示", isPresented: Binding(get: { artistMessage != nil },
                                            set: { if !$0 { artistMessage = nil } })) {
             Button("好") { artistMessage = nil }
@@ -2751,59 +2814,63 @@ struct PlayerView: View {
     }
 
     private func queuePanel(accent: Color) -> some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 8) {
-                    queueModeButton(icon: "arrow.right", label: "顺序播放",
-                                    active: !player.shuffle && !player.repeatOne) {
-                        player.shuffle = false; player.repeatOne = false
-                    }
-                    queueModeButton(icon: "shuffle", label: "随机播放",
-                                    active: player.shuffle) {
-                        player.shuffle.toggle()
-                    }
-                    queueModeButton(icon: "repeat.1", label: "单曲循环",
-                                    active: player.repeatOne) {
-                        player.repeatOne.toggle()
-                    }
-                    Spacer()
+        // Header stays fixed; only the rows scroll. The editing
+        // List must not nest inside a ScrollView: nested scrolling
+        // broke row dragging and deletion gestures.
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                queueModeButton(icon: "arrow.right", label: "顺序播放",
+                                active: !player.shuffle && !player.repeatOne) {
+                    player.shuffle = false; player.repeatOne = false
                 }
-                HStack(spacing: 8) {
-                    Toggle("AutoMix", isOn: $player.autoMix)
-                        .toggleStyle(.switch)
-                        .tint(accent)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.8))
-                    Spacer()
+                queueModeButton(icon: "shuffle", label: "随机播放",
+                                active: player.shuffle) {
+                    player.shuffle.toggle()
                 }
-                HStack {
-                    Text("继续播放")
-                        .font(.title3.bold()).tracking(-0.4)
-                        .foregroundStyle(.white)
-                    Spacer()
-                    Button(editingQueue ? "完成" : "编辑队列") { editingQueue.toggle() }
-                        .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
+                queueModeButton(icon: "repeat.1", label: "单曲循环",
+                                active: player.repeatOne) {
+                    player.repeatOne.toggle()
                 }
-                if editingQueue {
-                    List {
-                        ForEach(player.queue) { song in queueRow(song, accent: accent) }
-                            .onMove { player.moveQueue(from: $0, to: $1) }
-                            .onDelete { player.removeFromQueue(at: $0) }
-                            .listRowBackground(Color.clear)
-                    }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
-                    .environment(\.editMode, .constant(.active))
-                    .frame(minHeight: CGFloat(player.queue.count) * 64)
-                } else {
+                Spacer()
+            }
+            HStack(spacing: 8) {
+                Toggle("AutoMix", isOn: $player.autoMix)
+                    .toggleStyle(.switch)
+                    .tint(accent)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.8))
+                Spacer()
+            }
+            HStack {
+                Text("继续播放")
+                    .font(.title3.bold()).tracking(-0.4)
+                    .foregroundStyle(.white)
+                Spacer()
+                Button(editingQueue ? "完成" : "编辑队列") { editingQueue.toggle() }
+                    .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
+            }
+            if editingQueue {
+                List {
+                    ForEach(player.queue) { song in queueRow(song, accent: accent) }
+                        .onMove { player.moveQueue(from: $0, to: $1) }
+                        .onDelete { player.removeFromQueue(at: $0) }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .environment(\.editMode, .constant(.active))
+                .frame(maxHeight: .infinity)
+            } else {
+                ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 0) {
                         ForEach(player.queue) { song in
                             queueRow(song, accent: accent)
                         }
                     }
+                    .padding(.bottom, 16)
                 }
             }
-            .padding(.bottom, 16)
         }
     }
 
@@ -3599,7 +3666,7 @@ struct PlayerView: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(.system(size: 11, weight: .medium))
-                Text("\(player.quality.name) · \(player.quality.detail)")
+                Text("期望\(player.quality.name) · \(player.quality.detail)")
                     .font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(text)
@@ -3607,7 +3674,7 @@ struct PlayerView: View {
             .background(.black.opacity(0.22), in: Capsule())
             .overlay(Capsule().strokeBorder(border, lineWidth: 0.6))
         }
-        .accessibilityLabel("选择音质，当前\(player.quality.name)")
+        .accessibilityLabel("选择期望音质，当前期望\(player.quality.name)，拿不到时自动降档")
     }
 
     private func styledScrubber(metrics: AppleControlMetrics, fill: Color,
@@ -4008,7 +4075,7 @@ struct PlayerView: View {
                     Text("正在播放")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(cream)
-                    Text("黑胶唱片 · \(player.quality.name)")
+                    Text("黑胶唱片 · 期望\(player.quality.name)")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.55))
                 }
@@ -4334,7 +4401,7 @@ struct PlayerView: View {
                         }
                     }
                     if !song.album.isEmpty {
-                        Text("\(song.album) · \(player.quality.name)")
+                        Text("\(song.album) · 期望\(player.quality.name)")
                             .font(.system(size: 14 * s))
                             .foregroundStyle(.white.opacity(0.5))
                             .lineLimit(1)
@@ -4433,8 +4500,8 @@ struct PlayerView: View {
                         .lineLimit(1).minimumScaleFactor(0.6)
                     artistButton(song, font: .system(size: 17 * s),
                                  color: cream.opacity(0.85))
-                    Text(song.album.isEmpty ? player.quality.name
-                         : "《\(song.album)》 · \(player.quality.name)")
+                    Text(song.album.isEmpty ? "期望\(player.quality.name)"
+                         : "《\(song.album)》 · 期望\(player.quality.name)")
                         .font(.system(size: 14 * s))
                         .foregroundStyle(cream.opacity(0.65))
                         .lineLimit(1)
@@ -4990,7 +5057,7 @@ private struct PlayerScrubber: View {
                 }
             }
         } label: {
-            Label(player.quality.name, systemImage: "waveform")
+            Label("期望\(player.quality.name)", systemImage: "waveform")
                 .font(.system(size: 10, weight: .medium).weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10).padding(.vertical, 4)
@@ -4999,7 +5066,7 @@ private struct PlayerScrubber: View {
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(glassRim, lineWidth: 0.5))
         }
-        .accessibilityLabel("选择音质，当前\(player.quality.name)")
+        .accessibilityLabel("选择期望音质，当前期望\(player.quality.name)，拿不到时自动降档")
     }
 
     private static func timeText(_ s: Double) -> String {
@@ -5342,14 +5409,16 @@ struct SettingsView: View {
             Form {
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("音质")) {
-                    Picker("播放音质", selection: Binding(
+                    Picker("期望播放音质", selection: Binding(
                         get: { player.quality },
                         set: { player.setQuality($0) })) {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
-                    Picker("下载音质", selection: $player.downloadQuality) {
+                    Picker("期望下载音质", selection: $player.downloadQuality) {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
+                    Text("标的是期望档：这首歌拿不到期望档时自动降到能播的档，不会把低档冒充高档。")
+                        .font(.caption).foregroundStyle(.secondary)
                     } label: {
                         sectionLabel("音质", "waveform")
                     }
@@ -5494,16 +5563,25 @@ struct SettingsView: View {
                             if checkingLines { ProgressView() }
                         }
                     }.disabled(checkingLines)
+                    Text("检测的是固定测试歌能不能拿到播放地址和耗时，不代表每首歌都能播；不通时下面写明原因。")
+                        .font(.caption).foregroundStyle(.secondary)
                     ForEach(NativeLine.allCases) { line in
-                        HStack {
-                            Text(line.displayName)
-                            Spacer()
-                            if let result = lineResults[line] {
-                                Text(result.isReachable ? "通 \(result.milliseconds)ms" : "不通")
-                                    .foregroundStyle(result.isReachable ? .green : .red)
-                            } else {
-                                Text(checkingLines ? "检测中" : "未检测")
-                                    .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(line.displayName)
+                                Spacer()
+                                if let result = lineResults[line] {
+                                    Text(result.isReachable ? "测试歌通 \(result.milliseconds)ms" : "测试歌不通 \(result.milliseconds)ms")
+                                        .foregroundStyle(result.isReachable ? .green : .red)
+                                } else {
+                                    Text(checkingLines ? "检测中" : "未检测")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if let result = lineResults[line], !result.isReachable {
+                                Text(result.displayReason)
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(2)
                             }
                         }
                     }

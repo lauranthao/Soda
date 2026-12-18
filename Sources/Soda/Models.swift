@@ -88,6 +88,9 @@ struct Playlist: Identifiable, Codable, Equatable {
     var songs: [Song] = []
     /// Custom cover image file name under Documents/playlist-covers.
     var coverFile: String? = nil
+    /// Songs the source listed but import could not read; only set
+    /// on a freshly imported playlist, nil for stored ones.
+    var importDropped: Int? = nil
 }
 
 enum Quality: String, CaseIterable, Identifiable {

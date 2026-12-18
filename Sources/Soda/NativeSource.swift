@@ -28,6 +28,15 @@ struct NativeLineProbeResult: Sendable {
     let isReachable: Bool
     let milliseconds: Int
     var errorMessage: String? = nil
+    /// Short reason safe to show: raw errors can carry request
+    /// addresses, so anything long or address-like is summarised.
+    var displayReason: String {
+        guard let errorMessage, !errorMessage.isEmpty else { return "没有给出播放地址" }
+        if errorMessage.count > 40 || errorMessage.contains("://") {
+            return "请求失败，稍后再检测"
+        }
+        return errorMessage
+    }
 }
 
 /// What an update check learned: the lines the service reports and

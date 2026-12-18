@@ -405,7 +405,7 @@ enum SearchService {
             if let first = results.first { songs.append(first) }
         }
         guard !songs.isEmpty else { throw SodaError.message("没有匹配到歌曲") }
-        return Playlist(name: "导入歌单", songs: songs)
+        return Playlist(name: "导入歌单", songs: songs, importDropped: max(lines.count - songs.count, 0))
     }
 
     static func neteasePlaylist(_ id: String) async throws -> Playlist {
@@ -431,13 +431,15 @@ enum SearchService {
         }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
         let name = Net.str(playlist["name"])
-        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs,
+                        importDropped: ids.isEmpty ? nil : max(ids.count - songs.count, 0))
     }
 
     static func qqPlaylist(_ id: String) async throws -> Playlist {
         // The legacy cdinfo endpoint answers 404 now; the musicu
         // DissInfo call is what the web player uses.
         var songs: [Song] = []
+        var rawCount = 0
         var name = ""
         var begin = 0
         while begin < 2000 {
@@ -462,6 +464,7 @@ enum SearchService {
             if name.isEmpty { name = Net.str(Net.dict(cd["dirinfo"])["title"]) }
             let list = Net.list(cd["songlist"])
             if list.isEmpty { break }
+            rawCount += list.count
             songs += list.map { item in
                 let artists = Net.list(item["singer"]).map { Net.str($0["name"]) }.joined(separator: " / ")
                 let album = Net.dict(item["album"] ?? item["al"])
@@ -479,7 +482,8 @@ enum SearchService {
             if Net.int(cd["hasmore"]) == 0 { break }
         }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
-        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs,
+                        importDropped: max(rawCount - songs.count, 0))
     }
 
     /// KuGou playlist page embeds its songs as a JSON array.
@@ -514,7 +518,8 @@ enum SearchService {
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
         var name = firstMatch(html, pattern: #"<title>(.*?)_精选集"#) ?? ""
         if name.isEmpty { name = firstMatch(html, pattern: #"<title>(.*?)</title>"#) ?? "" }
-        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs,
+                        importDropped: max(list.count - songs.count, 0))
     }
 
     /// KuWo playlist detail; Bodian shares the same catalog ids.
@@ -543,7 +548,8 @@ enum SearchService {
             page += 1
         }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
-        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs,
+                        importDropped: total == Int.max ? nil : max(total - songs.count, 0))
     }
 
     /// Qishui playlist page is server-rendered with a track table.
@@ -557,7 +563,8 @@ enum SearchService {
             throw SodaError.message("歌单为空或无法读取")
         }
         var songs: [Song] = []
-        for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+        let matches = re.matches(in: html, range: NSRange(html.startIndex..., in: html))
+        for m in matches {
             func group(_ i: Int) -> String {
                 guard let r = Range(m.range(at: i), in: html) else { return "" }
                 return String(html[r]).trimmingCharacters(in: .whitespaces)
@@ -572,7 +579,8 @@ enum SearchService {
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
         var name = firstMatch(html, pattern: #"<title[^>]*>(.*?)\s*-\s*汽水音乐</title>"#) ?? ""
         if name.isEmpty { name = "导入歌单" }
-        return Playlist(name: name, songs: songs)
+        return Playlist(name: name, songs: songs,
+                        importDropped: max(matches.count - songs.count, 0))
     }
 
     static func relayPlaylist(platform: String, id: String) async throws -> Playlist {
@@ -580,7 +588,8 @@ enum SearchService {
                           [("platform", platform), ("id", id)])
         let json = try await Net.json(url, timeout: 15)
         let plat: Platform = platform == "spotify" ? .spotify : .youtube
-        let songs = Net.list(json["songs"]).map { item in
+        let rawSongs = Net.list(json["songs"])
+        let songs = rawSongs.map { item in
             Song(name: Net.str(item["name"]), artist: Net.str(item["artist"]),
                  album: Net.str(item["album"]),
                  durationMS: Net.int(item["durationMS"]), platform: plat,
@@ -588,7 +597,8 @@ enum SearchService {
         }.filter { !$0.name.isEmpty }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
         let name = Net.str(json["name"])
-        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs,
+                        importDropped: max(rawSongs.count - songs.count, 0))
     }
 
     /// Spotify public playlist embed page carries its track list
@@ -608,7 +618,8 @@ enum SearchService {
         else { throw SodaError.message("歌单为空或无法读取，确认歌单是公开的") }
         let entity = Net.dict(Net.dict(Net.dict(Net.dict(
             Net.dict(root["props"])["pageProps"])["state"])["data"])["entity"])
-        let songs = Net.list(entity["trackList"]).map { item in
+        let rawTracks = Net.list(entity["trackList"])
+        let songs = rawTracks.map { item in
             let uri = Net.str(item["uri"])
             return Song(name: Net.str(item["title"]), artist: Net.str(item["subtitle"]),
                         durationMS: Net.int(item["duration"]), platform: .spotify,
@@ -616,7 +627,8 @@ enum SearchService {
         }.filter { !$0.name.isEmpty }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取，确认歌单是公开的") }
         let name = Net.str(entity["name"])
-        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs,
+                        importDropped: max(rawTracks.count - songs.count, 0))
     }
 
     /// YouTube / YouTube Music share the same playlist ids; the
