@@ -717,11 +717,6 @@ struct SearchView: View {
                         Text("歌单").tag(3)
                     }
                     .pickerStyle(.segmented).controlSize(.large).labelsHidden()
-                    .padding(4)
-                    .background(Color.primary.opacity(0.06),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
                     .padding(.horizontal, SodaLayout.inset)
                     .padding(.vertical, 8)
                 }
