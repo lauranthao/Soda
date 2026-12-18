@@ -12,6 +12,142 @@ var sodaGradient: LinearGradient {
     LinearGradient(colors: [sodaLight, sodaColor, sodaDeep],
                    startPoint: .topLeading, endPoint: .bottomTrailing)
 }
+
+// Ambient theme: every page background takes its colour from the
+// playing song's cover. The cover is averaged in two halves (top
+// and bottom) and saturation-boosted so pale covers still read;
+// intensity is user-adjustable in Settings, 0 turns it off.
+@MainActor
+final class AmbientTheme: ObservableObject {
+    static let shared = AmbientTheme()
+    @Published private(set) var primary: Color = sodaColor
+    @Published private(set) var secondary: Color = sodaDeep
+    @Published private(set) var revision = 0
+    private var cache: [String: (Color, Color)] = [:]
+    private var currentKey: String?
+
+    func update(song: Song?) async {
+        guard let song, let cover = song.cover, !cover.isEmpty else {
+            currentKey = nil
+            apply(sodaColor, sodaDeep)
+            return
+        }
+        if cover == currentKey { return }
+        currentKey = cover
+        if let hit = cache[cover] {
+            apply(hit.0, hit.1)
+            return
+        }
+        guard let image = await CoverCache.shared.image(for: cover),
+              let cg = image.cgImage else { return }
+        let colors = await Task.detached(priority: .utility) {
+            AmbientTheme.averageColors(cg)
+        }.value
+        guard currentKey == cover, let colors else { return }
+        let boosted = (Self.boost(colors.0), Self.boost(colors.1))
+        cache[cover] = boosted
+        apply(boosted.0, boosted.1)
+    }
+
+    private func apply(_ first: Color, _ second: Color) {
+        primary = first
+        secondary = second
+        revision += 1
+    }
+
+    // Average colour tends toward grey; lift saturation so the
+    // page visibly follows the cover, keep brightness readable.
+    private nonisolated static func boost(_ color: Color) -> Color {
+        var hue: CGFloat = 0, saturation: CGFloat = 0
+        var brightness: CGFloat = 0, alpha: CGFloat = 0
+        guard UIColor(color).getHue(&hue, saturation: &saturation,
+                                    brightness: &brightness, alpha: &alpha)
+        else { return color }
+        return Color(hue: Double(hue),
+                     saturation: Double(min(1, saturation * 1.45 + 0.08)),
+                     brightness: Double(min(0.92, max(0.35, brightness))))
+    }
+
+    nonisolated static func averageColors(_ cg: CGImage) -> (Color, Color)? {
+        let context = CIContext(options: nil)
+        let input = CIImage(cgImage: cg)
+        func average(_ rect: CGRect) -> Color? {
+            guard let filter = CIFilter(name: "CIAreaAverage") else { return nil }
+            filter.setValue(input.cropped(to: rect), forKey: kCIInputImageKey)
+            filter.setValue(CIVector(cgRect: rect), forKey: kCIInputExtentKey)
+            guard let output = filter.outputImage else { return nil }
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(output, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            return Color(red: Double(pixel[0]) / 255, green: Double(pixel[1]) / 255,
+                         blue: Double(pixel[2]) / 255)
+        }
+        let extent = input.extent
+        let top = CGRect(x: extent.minX, y: extent.midY,
+                         width: extent.width, height: extent.height / 2)
+        let bottom = CGRect(x: extent.minX, y: extent.minY,
+                            width: extent.width, height: extent.height / 2)
+        guard let primary = average(top), let secondary = average(bottom) else { return nil }
+        return (primary, secondary)
+    }
+}
+
+struct AmbientBackground: View {
+    @ObservedObject private var theme = AmbientTheme.shared
+    @AppStorage("soda.ambientIntensity") private var intensity = 0.5
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        ZStack {
+            Color(.systemBackground)
+            if intensity > 0.01 {
+                let strength = min(max(intensity, 0), 1)
+                LinearGradient(
+                    stops: [
+                        .init(color: theme.primary.opacity(
+                            (scheme == .dark ? 0.50 : 0.42) * strength), location: 0),
+                        .init(color: theme.secondary.opacity(
+                            (scheme == .dark ? 0.34 : 0.26) * strength), location: 0.55),
+                        .init(color: theme.secondary.opacity(0.04 * strength), location: 1),
+                    ],
+                    startPoint: .topLeading, endPoint: .bottomTrailing)
+                Ellipse()
+                    .fill(RadialGradient(
+                        colors: [theme.primary.opacity(0.30 * strength),
+                                 theme.primary.opacity(0)],
+                        center: .center, startRadius: 0, endRadius: 320))
+                    .frame(width: 560, height: 420)
+                    .offset(x: -150, y: -320)
+                Ellipse()
+                    .fill(RadialGradient(
+                        colors: [theme.secondary.opacity(0.24 * strength),
+                                 theme.secondary.opacity(0)],
+                        center: .center, startRadius: 0, endRadius: 300))
+                    .frame(width: 520, height: 400)
+                    .offset(x: 170, y: 340)
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.8), value: theme.revision)
+        .animation(.easeInOut(duration: 0.25), value: intensity)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct AmbientBackgroundModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background { AmbientBackground() }
+            .scrollContentBackground(.hidden)
+    }
+}
+
+extension View {
+    func ambientBackground() -> some View {
+        modifier(AmbientBackgroundModifier())
+    }
+}
+
 // layout values: content inset 24, track artwork 52, row 68,
 // hero cover min(width*0.72, 340) radius 18, section title 22 bold.
 enum SodaLayout {
@@ -147,6 +283,10 @@ struct ContentView: View {
     @State private var showBackupReminder = false
     var body: some View {
         tabInterface
+        .background { AmbientBackground() }
+        .task(id: player.current?.id) {
+            await AmbientTheme.shared.update(song: player.current)
+        }
         .overlay(alignment: .top) {
             if let song = player.downloadSongs.values.first,
                let fraction = player.downloadProgress[song.id] {
@@ -575,6 +715,7 @@ struct SearchView: View {
                 }
                 content
             }
+            .ambientBackground()
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "搜索歌曲、歌手、专辑、歌单")
@@ -875,6 +1016,7 @@ struct LibraryView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .ambientBackground()
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.large)
             .sheet(isPresented: $showImport) { ImportView() }
@@ -1028,6 +1170,7 @@ struct SongListView: View {
                 }.listStyle(.plain)
             }
         }
+        .ambientBackground()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1099,7 +1242,9 @@ struct DownloadsView: View {
                         }
                 }.listStyle(.plain)
             }
-        }.navigationTitle("已下载 / 本地")
+        }
+        .ambientBackground()
+        .navigationTitle("已下载 / 本地")
     }
 }
 
@@ -1129,6 +1274,7 @@ struct ImportView: View {
                     }
                 }.disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            .ambientBackground()
             .navigationTitle("导入歌单")
             .toolbar { Button("取消") { dismiss() } }
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -1675,30 +1821,6 @@ struct PlayerView: View {
         guard player.current?.id == song.id, let colors else { return }
         backdropPrimary = colors.0
         backdropSecondary = colors.1
-    }
-
-    private nonisolated static func averageColors(_ cg: CGImage) -> (Color, Color)? {
-        let context = CIContext(options: nil)
-        let input = CIImage(cgImage: cg)
-        func average(_ rect: CGRect) -> Color? {
-            guard let filter = CIFilter(name: "CIAreaAverage") else { return nil }
-            filter.setValue(input.cropped(to: rect), forKey: kCIInputImageKey)
-            filter.setValue(CIVector(cgRect: rect), forKey: kCIInputExtentKey)
-            guard let output = filter.outputImage else { return nil }
-            var pixel = [UInt8](repeating: 0, count: 4)
-            context.render(output, toBitmap: &pixel, rowBytes: 4,
-                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-            return Color(red: Double(pixel[0]) / 255, green: Double(pixel[1]) / 255,
-                         blue: Double(pixel[2]) / 255)
-        }
-        let extent = input.extent
-        let top = CGRect(x: extent.minX, y: extent.midY,
-                         width: extent.width, height: extent.height / 2)
-        let bottom = CGRect(x: extent.minX, y: extent.minY,
-                            width: extent.width, height: extent.height / 2)
-        guard let primary = average(top), let secondary = average(bottom) else { return nil }
-        return (primary, secondary)
     }
 
     private func page(_ song: Song, size: CGSize, metrics: AppleControlMetrics) -> some View {
@@ -2620,7 +2742,7 @@ struct SettingsView: View {
     @State private var lineResults: [NativeLine: NativeLineProbeResult] = [:]
     @State private var lastSourceUpdate: Date? = NativeSourceProvider.lastConfigurationUpdate
     @State private var sourceConfig: NativeSourceConfig = .current
-    @State private var expandedSections: Set<String> = ["音质", "播放"]
+    @State private var expandedSections: Set<String> = ["音质", "播放", "外观"]
     @State private var showCarMode = false
     @State private var exportURL: URL?
     @State private var showExportShare = false
@@ -2629,6 +2751,8 @@ struct SettingsView: View {
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("offlineMode") private var offlineMode = false
     @AppStorage("soda.weeklyReport") private var weeklyReport = false
+    @AppStorage("soda.ambientIntensity") private var ambientIntensity = 0.5
+    @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
     private func sectionBinding(_ name: String) -> Binding<Bool> {
         Binding(get: { expandedSections.contains(name) },
                 set: { if $0 { expandedSections.insert(name) } else { expandedSections.remove(name) } })
@@ -2692,6 +2816,47 @@ struct SettingsView: View {
                     }
                     } label: {
                         sectionLabel("播放", "play.circle.fill")
+                    }
+                }
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("外观")) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("环境色强度")
+                            Spacer()
+                            Text(ambientIntensity < 0.01 ? "关" : "\(Int(ambientIntensity * 100))%")
+                                .foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Slider(value: $ambientIntensity, in: 0...1, step: 0.05) {
+                            Text("环境色强度")
+                        } minimumValueLabel: {
+                            Text("关").font(.caption).foregroundStyle(.secondary)
+                        } maximumValueLabel: {
+                            Text("强").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("所有页面背景跟着正在播放歌曲的封面变色，拉到最左关闭。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("歌词字号")
+                            Spacer()
+                            Text("\(Int(lyricFontScale * 100))%")
+                                .foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Slider(value: $lyricFontScale, in: 0.8...1.6, step: 0.05) {
+                            Text("歌词字号")
+                        } minimumValueLabel: {
+                            Text("小").font(.caption).foregroundStyle(.secondary)
+                        } maximumValueLabel: {
+                            Text("大").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("歌词预览这一行")
+                            .font(.system(size: 20 * lyricFontScale, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    } label: {
+                        sectionLabel("外观", "paintpalette.fill")
                     }
                 }
                 Section {
@@ -2811,6 +2976,7 @@ struct SettingsView: View {
                     }
                 }
             }
+            .ambientBackground()
             .animation(.easeInOut(duration: 0.25), value: expandedSections)
             .sheet(isPresented: $showExportShare) {
                 VStack(spacing: 18) {
@@ -2934,6 +3100,7 @@ struct ArtistView: View {
             else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "person") }
             else { SongListView(title: artist.name, songs: songs, cover: artist.cover, subtitle: artist.detail, circular: true) }
         }
+        .ambientBackground()
         .navigationTitle(artist.name)
         .task { songs = await SearchService.artistSongs(artist.id); loading = false }
     }
@@ -2949,6 +3116,7 @@ struct AlbumView: View {
             else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "square.stack") }
             else { SongListView(title: album.name, songs: songs, cover: album.cover, subtitle: album.artist, albumStyle: true) }
         }
+        .ambientBackground()
         .navigationTitle(album.name)
         .task { songs = await SearchService.albumSongs(album.id); loading = false }
     }
@@ -2973,6 +3141,7 @@ struct PlaylistHitView: View {
                 }
             }
         }
+        .ambientBackground()
         .navigationTitle(hit.name)
         .task {
             songs = (try? await SearchService.neteasePlaylist(hit.id))?.songs ?? []
@@ -3010,6 +3179,7 @@ struct CommentsView: View {
                     }.listStyle(.plain)
                 }
             }
+            .ambientBackground()
             .navigationTitle("评论")
             .toolbar { Button("关闭") { dismiss() } }
             .task(id: song.id) {
@@ -3056,6 +3226,7 @@ struct ReportView: View {
             .padding(.top, 8)
             .padding(.bottom, 110)
         }
+        .ambientBackground()
         .navigationTitle("听歌报告")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -3562,6 +3733,7 @@ struct StorageSpaceView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        .ambientBackground()
         .navigationTitle("存储空间")
         .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }

@@ -209,6 +209,7 @@ struct RoamView: View {
                     .padding(.top, 4).padding(.bottom, 8)
                 content
             }
+            .ambientBackground()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

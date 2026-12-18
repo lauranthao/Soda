@@ -416,6 +416,7 @@ struct LyricsView: View {
     @Environment(\.colorSchemeContrast) var contrast
     @AppStorage("showTranslation") private var showTranslation = true
     @AppStorage("showRomaji") private var showRomaji = true
+    @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
     var bottomOverlayHeight: CGFloat = 0
     var onTapBlank: () -> Void = {}
     var onSeek: () -> Void = {}
@@ -435,7 +436,9 @@ struct LyricsView: View {
     private var activeIndex: Int? { player.activeLyricIndex }
 
     private func primaryFontSize(width: CGFloat) -> CGFloat {
-        min(48, max(36, 36 + (width - 600) * 0.035))
+        let base = min(48, max(36, 36 + (width - 600) * 0.035))
+        let scale = min(1.6, max(0.8, lyricFontScale))
+        return min(64, max(26, base * scale))
     }
 
     var body: some View {
@@ -614,6 +617,7 @@ struct LyricsView: View {
                              || abs(distance) > 4)
             ? 0 : min(2.4, CGFloat(abs(distance)) * 0.6)
         let annotationSize = UIFont.preferredFont(forTextStyle: .title3).pointSize
+            * min(1.6, max(0.8, lyricFontScale))
         return Button {
             // The release after a long press ends the share
             // gesture; it is not a seek tap.

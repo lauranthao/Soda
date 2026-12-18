@@ -390,6 +390,7 @@ struct OfflineView: View {
                     }
                 }
             }
+            .ambientBackground()
             .navigationTitle("离线")
         }
     }
@@ -484,6 +485,7 @@ struct RingtoneView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            .ambientBackground()
             .navigationTitle("做铃声")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
