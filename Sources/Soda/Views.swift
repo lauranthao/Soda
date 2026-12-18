@@ -3303,9 +3303,8 @@ struct PlayerView: View {
                        onScrubbingChanged: noteScrubGesture,
                        fillColor: fill,
                        trackHeightOverride: thin ? 3 : 6,
-                       timeSize: 12.5,
                        badgeCenter: false, rightTotal: true,
-                       alwaysThumb: true)
+                       alwaysThumb: true, timeSize: 12.5)
     }
 
     private func styledTransport(s: CGFloat, icon: Color, playFill: Color,

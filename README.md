@@ -24,6 +24,10 @@
 | --- | --- | --- | --- |
 | ![搜索](docs/screenshots/search.jpg) | ![漫游](docs/screenshots/roam.jpg) | ![资料库](docs/screenshots/library.jpg) | ![设置](docs/screenshots/settings.jpg) |
 
+| 歌手页 | 搜索结果 |
+| --- | --- |
+| ![歌手页](docs/screenshots/artist.jpg) | ![搜索结果](docs/screenshots/search-results.jpg) |
+
 ## 安装
 
 从 Releases 下载最新版 `Soda.ipa`，用 TrollStore 或自签工具安装。
