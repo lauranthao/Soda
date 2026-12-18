@@ -100,12 +100,18 @@ final class Library: ObservableObject {
     /// Replace a downloaded / local entry in place (metadata
     /// enrichment) without changing its position.
     func updateDownload(_ song: Song) {
-        guard let i = downloads.firstIndex(where: { $0.id == song.id })
-        else { return }
+        // Enrichment can rename a local song (file-name title to
+        // real title), which changes its id; the file handle is
+        // the stable identity for downloaded / local entries.
+        let i = downloads.firstIndex(where: { $0.id == song.id })
+            ?? downloads.firstIndex(where: {
+                $0.platform == song.platform && $0.handle == song.handle
+            })
+        guard let i else { return }
         downloads[i] = song; save()
     }
     func deleteDownload(_ song: Song) {
-        if let path = song.localFile { try? FileManager.default.removeItem(atPath: path) }
+        if let url = song.localFileURL { try? FileManager.default.removeItem(at: url) }
         downloads.removeAll { $0.id == song.id }; save()
     }
 }

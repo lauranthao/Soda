@@ -686,8 +686,8 @@ enum SearchService {
     static func lyrics(for song: Song) async -> SodaLyrics {
         // A local file's own embedded lyrics win over any online
         // match; they belong to this exact recording.
-        if let local = song.localFile {
-            let embedded = await embeddedLyrics(path: local)
+        if song.hasLocalFile, let local = song.localFileURL {
+            let embedded = await embeddedLyrics(path: local.path)
             if !embedded.isEmpty { return embedded }
         }
         if song.platform == .netease {
@@ -697,50 +697,148 @@ enum SearchService {
             let loaded = await qqLyrics(mid: song.handle)
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
         }
-        let candidates = (try? await netease(song.name + " " + song.artist)) ?? []
-        let wantName = normalize(song.name)
-        let wantArtist = normalize(song.artist)
-        let match = candidates.first { candidate in
-            normalize(candidate.name) == wantName &&
-            (normalize(candidate.artist).contains(wantArtist) ||
-             wantArtist.contains(normalize(candidate.artist))) &&
-            (song.durationMS == 0 || candidate.durationMS == 0 ||
-             abs(song.durationMS - candidate.durationMS) <= 5000)
+        guard let match = await onlineMatch(for: song) else {
+            return SodaLyrics()
         }
-        guard let match else { return SodaLyrics() }
+        if match.platform == .qq {
+            let loaded = await qqLyrics(mid: match.handle)
+            if !loaded.isEmpty { return loaded }
+        }
         return await neteaseLyrics(id: match.handle)
     }
 
-    /// Fill a local song's missing cover / album / artist from an
-    /// online same-song match. Only empty fields are filled, and
-    /// only on a strict match (title equal after folding, artist
-    /// overlapping or unknown, length close), so a local file
-    /// never picks up another recording's identity.
+    /// Title with file-name decoration stripped: track numbers,
+    /// bracket segments, feat. tails and quality tags. A local
+    /// file named "01. 歌名 (Live) [FLAC]" must still match the
+    /// catalog entry "歌名".
+    private static func cleanTitle(_ raw: String) -> String {
+        var text = NativeSourceProvider.simplified(raw)
+        text = text.replacingOccurrences(
+            of: "^\\s*\\d{1,3}[.、_\\-\\s]+", with: "",
+            options: .regularExpression)
+        text = text.replacingOccurrences(
+            of: "[(（\\[【][^)）\\]】]*[)）\\]】]", with: " ",
+            options: .regularExpression)
+        if let range = text.range(
+            of: "(?i)\\b(feat\\.?|ft\\.?|featuring)\\b.*$",
+            options: .regularExpression) {
+            text = String(text[..<range.lowerBound])
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// "歌手 - 歌名" / "歌名 - 歌手" file names split into the
+    /// two candidate parts; empty when there is no separator.
+    private static func nameParts(_ raw: String) -> [String] {
+        for separator in [" - ", " – ", " — ", "_-_", " | "] {
+            let parts = raw.components(separatedBy: separator)
+                .map { cleanTitle($0) }
+                .filter { !$0.isEmpty }
+            if parts.count == 2 { return parts }
+        }
+        return []
+    }
+
+    /// Scored same-song match for a local / handle-less song.
+    /// Both catalogs are searched with several keyword shapes
+    /// (clean title, title + artist, each half of a split file
+    /// name); the best score wins. Title equality is required
+    /// in some shape, artist overlap and length closeness only
+    /// raise the score, so a missing artist never blocks the
+    /// match and a wrong recording does not slip in on length.
+    static func onlineMatch(for song: Song) async -> Song? {
+        let artistMissing = song.artist.isEmpty || song.artist == "本地"
+        let title = cleanTitle(song.name)
+        let parts = nameParts(song.name)
+        var keywords: [String] = []
+        if !artistMissing { keywords.append(title + " " + song.artist) }
+        keywords.append(title)
+        if parts.count == 2 {
+            keywords.append(parts[0] + " " + parts[1])
+            keywords.append(parts[1])
+            keywords.append(parts[0])
+        }
+        if song.name != title { keywords.append(song.name) }
+        var seen = Set<String>()
+        keywords = keywords.filter {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+                && seen.insert($0).inserted
+        }
+        var candidates: [Song] = []
+        for keyword in keywords.prefix(3) {
+            candidates += (try? await netease(keyword)) ?? []
+            candidates += (try? await qq(keyword)) ?? []
+            if candidates.count >= 40 { break }
+        }
+        let wantTitles = Set(([title] + parts).map {
+            normalize(NativeSourceProvider.simplified($0))
+        }.filter { !$0.isEmpty })
+        let wantArtists = Set(
+            ([artistMissing ? "" : song.artist] + parts).map {
+                normalize(NativeSourceProvider.simplified($0))
+            }.filter { !$0.isEmpty })
+        var best: (song: Song, score: Int)?
+        for candidate in candidates {
+            let candTitle = normalize(
+                NativeSourceProvider.simplified(cleanTitle(candidate.name)))
+            guard wantTitles.contains(candTitle) else { continue }
+            var score = 100
+            let candArtist = normalize(
+                NativeSourceProvider.simplified(candidate.artist))
+            if !candArtist.isEmpty,
+               wantArtists.contains(where: {
+                   $0.contains(candArtist) || candArtist.contains($0)
+               }) {
+                score += 40
+            }
+            if song.durationMS > 0, candidate.durationMS > 0 {
+                let diff = abs(song.durationMS - candidate.durationMS)
+                if diff <= 5000 { score += 30 }
+                else if diff <= 10000 { score += 20 }
+                else if diff <= 20000 { score += 5 }
+                else if diff > 45000 { continue }
+            }
+            if candidate.cover != nil { score += 2 }
+            if best == nil || score > best!.score {
+                best = (candidate, score)
+            }
+        }
+        return best?.song
+    }
+
+    /// Fill a local song's missing cover / album / artist (and a
+    /// file-name title) from an online same-song match. Only
+    /// empty fields are filled.
     static func enrichLocal(_ song: Song) async -> Song {
         let artistMissing = song.artist.isEmpty || song.artist == "本地"
-        guard song.cover == nil || song.album.isEmpty || artistMissing
+        let coverMissing = song.cover == nil
+            || (song.cover?.hasPrefix("/") == true
+                && !FileManager.default.fileExists(atPath: song.cover!)
+                && !FileManager.default.fileExists(atPath:
+                    FileManager.default.urls(
+                        for: .documentDirectory, in: .userDomainMask)[0]
+                        .appendingPathComponent("local-covers")
+                        .appendingPathComponent(
+                            (song.cover! as NSString).lastPathComponent).path))
+        guard coverMissing || song.album.isEmpty || artistMissing
         else { return song }
-        let keyword = artistMissing
-            ? song.name : song.name + " " + song.artist
-        var candidates = (try? await netease(keyword)) ?? []
-        if candidates.isEmpty {
-            candidates = (try? await qq(keyword)) ?? []
-        }
-        let wantName = normalize(NativeSourceProvider.simplified(song.name))
-        let wantArtist = normalize(song.artist)
-        let match = candidates.first { candidate in
-            normalize(NativeSourceProvider.simplified(candidate.name)) == wantName &&
-            (artistMissing ||
-             normalize(candidate.artist).contains(wantArtist) ||
-             wantArtist.contains(normalize(candidate.artist))) &&
-            (song.durationMS == 0 || candidate.durationMS == 0 ||
-             abs(song.durationMS - candidate.durationMS) <= 8000)
-        }
-        guard let match else { return song }
+        guard let match = await onlineMatch(for: song) else { return song }
         var out = song
-        if out.cover == nil { out.cover = match.cover }
+        if coverMissing, let cover = match.cover { out.cover = cover }
         if out.album.isEmpty { out.album = match.album }
         if artistMissing, !match.artist.isEmpty { out.artist = match.artist }
+        // A split file name ("歌手 - 歌名") becomes the real title.
+        let parts = nameParts(song.name)
+        if parts.count == 2 {
+            let matchTitle = normalize(
+                NativeSourceProvider.simplified(cleanTitle(match.name)))
+            if let titlePart = parts.first(where: {
+                normalize(NativeSourceProvider.simplified($0)) == matchTitle
+            }) {
+                out.name = titlePart
+            }
+        }
+        if out.durationMS == 0 { out.durationMS = match.durationMS }
         return out
     }
 

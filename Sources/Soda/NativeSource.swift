@@ -119,8 +119,8 @@ struct NativeSourceProvider {
     // MARK: - Provider entry
 
     func resolve(song: Song, token: String = "flac24bit", fresh: Bool = false) async throws -> URL {
-        if let local = song.localFile, FileManager.default.fileExists(atPath: local) {
-            return URL(fileURLWithPath: local)
+        if song.hasLocalFile, let local = song.localFileURL {
+            return local
         }
         let target = Self.target(for: song)
         let cacheKey = [target.line?.rawValue ?? "cross", target.id ?? "", token, song.name, song.artist].joined(separator: "|")

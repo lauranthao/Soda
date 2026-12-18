@@ -495,9 +495,22 @@ final class Player: ObservableObject {
         do {
             let url = crossOnly ? try await resolver.resolveCross(song: song, token: quality.rawValue) : try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
             guard generation == startGeneration, current?.id == song.id else { return }
-            let item = makeItem(url: url)
+            var item = makeItem(url: url)
             await applyEQ(to: item)
             guard generation == startGeneration else { return }
+            // A local file that fails to load with the EQ tap
+            // attached (hi-res / odd channel layouts) retries
+            // plain instead of reporting a dead song.
+            if url.isFileURL, eqPreset != .off {
+                for _ in 0..<20 {
+                    if item.status != .unknown { break }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if item.status == .failed {
+                    item = makeItem(url: url)
+                    item.audioMix = nil
+                }
+            }
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
             if let av { configure(av) }
             if resumeAt > 0 {
@@ -512,18 +525,18 @@ final class Player: ObservableObject {
             savePlaybackPosition(force: true)
             // Local songs imported before enrichment existed get
             // their cover / album / artist filled on first play.
-            if song.localFile != nil,
-               song.cover == nil || song.album.isEmpty
-                || song.artist == "本地" || song.artist.isEmpty {
+            var effectiveSong = song
+            if song.localFile != nil {
                 let enriched = await SearchService.enrichLocal(song)
                 if enriched != song, current?.id == song.id {
+                    effectiveSong = enriched
                     current = enriched
                     Library.shared.updateDownload(enriched)
                     updateNowPlaying()
                 }
             }
             if loadLyrics ?? countPlay {
-                let loaded = await SearchService.lyrics(for: song)
+                let loaded = await SearchService.lyrics(for: effectiveSong)
                 if current?.id == song.id {
                     lyrics = loaded; lyricsLoading = false
                     refreshActiveLyric(at: currentLyricTime())
@@ -1136,8 +1149,7 @@ final class Player: ObservableObject {
         downloadProgress[song.id] = 0
         downloadSongs[song.id] = song
         defer { downloadProgress[song.id] = nil; downloadSongs[song.id] = nil }
-        if let local = song.localFile,
-           FileManager.default.fileExists(atPath: local) { return song }
+        if song.hasLocalFile { return song }
         // Same routes as playback, in order: the chosen download
         // tier fresh (never a cached playback address that may
         // have expired), then each lower tier, then the strict
@@ -1247,7 +1259,7 @@ final class Player: ObservableObject {
             "\(song.platform.rawValue)-\(safeHandle.isEmpty ? UUID().uuidString : safeHandle).\(ext)")
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
-        var saved = song; saved.localFile = dest.path
+        var saved = song; saved.localFile = dest.lastPathComponent
         return saved
     }
 }

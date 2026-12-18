@@ -468,8 +468,15 @@ final class CoverCache {
         // Embedded local covers live as files in the sandbox.
         if let raw, raw.hasPrefix("/") {
             if let hit = cache.object(forKey: raw as NSString) { return hit }
+            // Stored absolute paths die with the old container;
+            // the file itself lives on under Documents/local-covers.
+            let docs = FileManager.default.urls(
+                for: .documentDirectory, in: .userDomainMask)[0]
+            let fallback = docs.appendingPathComponent("local-covers")
+                .appendingPathComponent((raw as NSString).lastPathComponent).path
+            let path = FileManager.default.fileExists(atPath: raw) ? raw : fallback
             let loaded = await Task.detached(priority: .userInitiated) {
-                UIImage(contentsOfFile: raw).map(Self.downsampled)
+                UIImage(contentsOfFile: path).map(Self.downsampled)
             }.value
             if let loaded { store(loaded, for: raw as NSString) }
             return loaded
@@ -1084,7 +1091,7 @@ struct LibraryView: View {
     // .audio alone greys out flac/aac files in the picker; list extensions too.
     static let audioTypes: [UTType] = {
         var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
-        for ext in ["flac", "aac", "m4a", "alac", "caf", "mp4", "mov", "m4r", "ogg", "opus", "amr", "aif"] {
+        for ext in ["flac", "aac", "m4a", "alac", "caf", "mp4", "mov", "m4r", "aif"] {
             if let t = UTType(filenameExtension: ext) { types.append(t) }
         }
         return types
@@ -1257,12 +1264,47 @@ struct LibraryView: View {
             return false
         }.value
         guard copied else { return false }
+        // A file the player cannot decode must not import as a
+        // song that only fails on tap: check playability now,
+        // transcode what the system can read but not stream,
+        // and report the rest as a failed import.
+        var playableDest = dest
+        let probe = AVURLAsset(url: dest)
+        let isPlayable = (try? await probe.load(.isPlayable)) ?? false
+        let hasAudio = ((try? await probe.loadTracks(
+            withMediaType: .audio)) ?? []).isEmpty == false
+        if !isPlayable || !hasAudio {
+            let converted = dest.deletingPathExtension()
+                .appendingPathExtension("m4a")
+            let session = AVAssetExportSession(
+                asset: probe, presetName: AVAssetExportPresetAppleM4A)
+            var convertedOK = false
+            if let session {
+                try? FileManager.default.removeItem(at: converted)
+                session.outputURL = converted
+                session.outputFileType = .m4a
+                convertedOK = await withCheckedContinuation { cont in
+                    session.exportAsynchronously {
+                        cont.resume(returning: session.status == .completed)
+                    }
+                }
+            }
+            if convertedOK,
+               FileManager.default.fileExists(atPath: converted.path) {
+                try? FileManager.default.removeItem(at: dest)
+                playableDest = converted
+            } else {
+                try? FileManager.default.removeItem(at: dest)
+                try? FileManager.default.removeItem(at: converted)
+                return false
+            }
+        }
         var name = url.deletingPathExtension().lastPathComponent
         var artist = "本地"
         var album = ""
         var cover: String? = nil
         var durationMS = 0
-        let asset = AVURLAsset(url: dest)
+        let asset = AVURLAsset(url: playableDest)
         if let items = try? await asset.load(.commonMetadata) {
             for item in items {
                 if item.commonKey == .commonKeyTitle,
@@ -1281,7 +1323,7 @@ struct LibraryView: View {
                     try? FileManager.default.createDirectory(
                         at: dir, withIntermediateDirectories: true)
                     let file = dir.appendingPathComponent(
-                        dest.deletingPathExtension().lastPathComponent + ".jpg")
+                        playableDest.deletingPathExtension().lastPathComponent + ".jpg")
                     if (try? data.write(to: file, options: .atomic)) != nil {
                         cover = file.path
                     }
@@ -1291,10 +1333,23 @@ struct LibraryView: View {
         if let d = try? await asset.load(.duration), d.isNumeric {
             durationMS = Int(CMTimeGetSeconds(d) * 1000)
         }
+        // "歌手 - 歌名" file names with no embedded tags: split
+        // so the online match has a real title and artist.
+        if artist == "本地" {
+            for separator in [" - ", " – ", " — "] {
+                let parts = name.components(separatedBy: separator)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                if parts.count == 2 {
+                    artist = parts[0]; name = parts[1]
+                    break
+                }
+            }
+        }
         var song = Song(name: name, artist: artist, album: album, cover: cover,
                         durationMS: durationMS,
-                        platform: .local, handle: dest.lastPathComponent,
-                        localFile: dest.path)
+                        platform: .local, handle: playableDest.lastPathComponent,
+                        localFile: playableDest.lastPathComponent)
         // Whatever the file itself does not carry (cover, album,
         // artist) is filled from an online same-song match.
         song = await SearchService.enrichLocal(song)
@@ -3943,7 +3998,6 @@ struct StorageSpaceView: View {
                     Text("清理全部缓存")
                 }
                 .disabled(clearing || cacheBytes == 0)
-            }
             } header: {
                 Text("存储空间")
             } footer: {

@@ -30,6 +30,29 @@ struct Song: Identifiable, Codable, Equatable, Hashable {
     var mediaMid: String? = nil
     var numericID: String? = nil
     var localFile: String? = nil
+    /// Local files are stored by file name only: the sandbox
+    /// container path changes across reinstalls, so a stored
+    /// absolute path points nowhere after the next install and
+    /// playback fails even though the file is still there.
+    /// Legacy absolute paths resolve by their last component.
+    var localFileURL: URL? {
+        guard let localFile, !localFile.isEmpty else { return nil }
+        let docs = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+        let name = (localFile as NSString).lastPathComponent
+        let candidates = [
+            docs.appendingPathComponent("Downloads").appendingPathComponent(name),
+            docs.appendingPathComponent(name),
+            URL(fileURLWithPath: localFile),
+        ]
+        return candidates.first {
+            FileManager.default.fileExists(atPath: $0.path)
+        } ?? candidates[0]
+    }
+    var hasLocalFile: Bool {
+        guard let url = localFileURL else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
     var durationText: String {
         let s = max(durationMS / 1000, 0)
         return String(format: "%d:%02d", s / 60, s % 60)
