@@ -995,28 +995,95 @@ extension SearchService {
         }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
     }
 
-    /// Every song by the artist, paged until the catalogue is exhausted.
-    static func artistSongs(_ id: String) async -> [Song] {
-        var out: [Song] = []
-        var seen = Set<String>()
-        var offset = 0
-        while offset < 2000 {
-            let url = Net.url("https://music.163.com/api/v1/artist/songs",
-                              [("id", id), ("offset", "\(offset)"), ("limit", "100"), ("order", "hot")])
-            guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) else { break }
-            let batch = Net.list(json["songs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
-            if batch.isEmpty { break }
-            for song in batch where seen.insert(song.id).inserted { out.append(song) }
-            offset += batch.count
-            if (json["more"] as? Bool) != true { break }
-        }
-        if out.isEmpty {
-            let url = URL(string: "https://music.163.com/api/artist/\(id)")!
-            if let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) {
-                out = Net.list(json["hotSongs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
+    private static var artistCache: [String: (Date, [Song])] = [:]
+
+    private static func artistPage(_ id: String, offset: Int) async
+        -> (songs: [Song], more: Bool, total: Int)? {
+        let url = Net.url("https://music.163.com/api/v1/artist/songs",
+                          [("id", id), ("offset", "\(offset)"), ("limit", "100"), ("order", "hot")])
+        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"],
+                                             timeout: 6) else { return nil }
+        let batch = Net.list(json["songs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
+        return (batch, (json["more"] as? Bool) == true, Net.int(json["total"]))
+    }
+
+    /// Artist songs, streamed: the first page paints the page at once,
+    /// the remaining pages load in parallel and append in order.
+    /// Waiting for every page serially before showing anything made
+    /// big catalogues take many seconds of spinner. Results are
+    /// cached for 30 minutes so reopening the page is instant.
+    static func artistSongsStream(_ id: String)
+        -> AsyncStream<(songs: [Song], done: Bool)> {
+        AsyncStream { continuation in
+            let task = Task {
+                cacheLock.lock()
+                let hit = artistCache[id]
+                cacheLock.unlock()
+                if let hit, Date().timeIntervalSince(hit.0) < 1800 {
+                    continuation.yield((hit.1, true))
+                    continuation.finish()
+                    return
+                }
+                guard let first = await artistPage(id, offset: 0), !first.songs.isEmpty else {
+                    // Fallback: hot songs endpoint.
+                    var out: [Song] = []
+                    let url = URL(string: "https://music.163.com/api/artist/\(id)")!
+                    if let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"],
+                                                      timeout: 6) {
+                        out = Net.list(json["hotSongs"]).map(neteaseSong)
+                            .filter { !$0.handle.isEmpty }
+                    }
+                    if !out.isEmpty {
+                        cacheLock.lock(); artistCache[id] = (Date(), out); cacheLock.unlock()
+                    }
+                    continuation.yield((out, true))
+                    continuation.finish()
+                    return
+                }
+                var pages: [Int: [Song]] = [0: first.songs]
+                func assembled() -> [Song] {
+                    var seen = Set<String>()
+                    var out: [Song] = []
+                    for offset in pages.keys.sorted() {
+                        for song in pages[offset] ?? [] where seen.insert(song.id).inserted {
+                            out.append(song)
+                        }
+                    }
+                    return out
+                }
+                let total = min(max(first.total, first.songs.count), 2000)
+                if !first.more || total <= first.songs.count {
+                    let out = assembled()
+                    cacheLock.lock(); artistCache[id] = (Date(), out); cacheLock.unlock()
+                    continuation.yield((out, true))
+                    continuation.finish()
+                    return
+                }
+                continuation.yield((assembled(), false))
+                let offsets = Array(stride(from: 100, to: total, by: 100))
+                await withTaskGroup(of: (Int, [Song]).self) { group in
+                    for offset in offsets {
+                        group.addTask {
+                            (offset, await artistPage(id, offset: offset)?.songs ?? [])
+                        }
+                    }
+                    for await (offset, batch) in group {
+                        if Task.isCancelled { break }
+                        if !batch.isEmpty {
+                            pages[offset] = batch
+                            continuation.yield((assembled(), false))
+                        }
+                    }
+                }
+                let out = assembled()
+                if !Task.isCancelled {
+                    cacheLock.lock(); artistCache[id] = (Date(), out); cacheLock.unlock()
+                    continuation.yield((out, true))
+                }
+                continuation.finish()
             }
+            continuation.onTermination = { _ in task.cancel() }
         }
-        return out
     }
 
     static func albumSongs(_ id: String) async -> [Song] {

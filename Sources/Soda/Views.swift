@@ -1370,6 +1370,7 @@ struct SongListView: View {
     var subtitle: String? = nil
     var circular = false
     var albumStyle = false
+    var loadingMore = false
     var body: some View {
         Group {
             if songs.isEmpty {
@@ -1416,6 +1417,16 @@ struct SongListView: View {
                         }
                     }
                     .listRowBackground(Color.clear)
+                    if loadingMore {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在加载全部歌曲…")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }.listStyle(.plain)
@@ -1566,13 +1577,19 @@ private struct MiniControlButtonStyle: ButtonStyle {
 private struct MiniProgress: View {
     @ObservedObject var clock: PlaybackClock
     var body: some View {
+        // Visible track + fill, inset from the capsule edges: a bare
+        // 2pt line flush with the bottom edge was clipped by the
+        // rounded accessory surface and read as no progress bar.
         GeometryReader { geo in
             let fraction = clock.duration > 0
                 ? min(max(clock.position / clock.duration, 0), 1) : 0
-            Rectangle().fill(sodaGradient)
-                .frame(width: geo.size.width * fraction, height: 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.16))
+                Capsule().fill(sodaGradient)
+                    .frame(width: max(geo.size.width * fraction, fraction > 0 ? 3 : 0))
+            }
         }
+        .frame(height: 3)
     }
 }
 
@@ -1668,10 +1685,13 @@ struct MiniPlayer: View {
                 .accessibilityLabel("下一首")
             }
         }
-        .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 4)
+        .padding(.leading, 12).padding(.trailing, 6)
+        .padding(.top, 4).padding(.bottom, 9)
         .frame(maxWidth: .infinity)
         .overlay(alignment: .bottom) {
-            MiniProgress(clock: player.clock).frame(height: 2)
+            MiniProgress(clock: player.clock)
+                .padding(.horizontal, 14)
+                .padding(.bottom, 3)
         }
         .simultaneousGesture(DragGesture(minimumDistance: 8).onEnded { value in
             if value.translation.height < -24 { open() }
@@ -3357,13 +3377,37 @@ struct ArtistView: View {
     @State private var loading = true
     var body: some View {
         Group {
-            if loading { ProgressView("加载中") }
+            if songs.isEmpty && loading {
+                // Header paints immediately; songs stream in behind it.
+                ScrollView {
+                    VStack(spacing: 16) {
+                        DetailHero(cover: artist.cover, title: artist.name,
+                                   subtitle: artist.detail, circular: true) {
+                            EmptyView()
+                        }
+                        ProgressView("加载歌曲")
+                    }
+                    .padding(.bottom, 110)
+                }
+            }
             else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "person") }
-            else { SongListView(title: artist.name, songs: songs, cover: artist.cover, subtitle: artist.detail, circular: true) }
+            else {
+                SongListView(title: artist.name, songs: songs, cover: artist.cover,
+                             subtitle: artist.detail, circular: true,
+                             loadingMore: loading)
+            }
         }
         .ambientBackground()
         .navigationTitle(artist.name)
-        .task { songs = await SearchService.artistSongs(artist.id); loading = false }
+        .task(id: artist.id) {
+            loading = true
+            for await batch in SearchService.artistSongsStream(artist.id) {
+                if Task.isCancelled { return }
+                songs = batch.songs
+                if batch.done { loading = false }
+            }
+            loading = false
+        }
     }
 }
 
