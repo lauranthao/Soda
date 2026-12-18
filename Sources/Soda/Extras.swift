@@ -121,11 +121,10 @@ struct CarModeView: View {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 24)
-            .padding(.top, geo.safeAreaInsets.top + 4)
-            .padding(.bottom, max(geo.safeAreaInsets.bottom, 12))
+            .padding(.top, 8)
+            .padding(.bottom, 12)
         }
         }
-        .ignoresSafeArea()
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueue) { carQueue }
     }
