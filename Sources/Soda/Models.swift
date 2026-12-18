@@ -4,15 +4,15 @@ enum Platform: String, Codable, CaseIterable {
     case netease, qq, kugou, qishui, bodian, kuwo, migu, spotify, youtube, local
     var name: String {
         switch self {
-        case .netease: return "网易云"
-        case .qq: return "QQ音乐"
-        case .kugou: return "酷狗"
-        case .qishui: return "汽水"
-        case .bodian: return "波点"
-        case .kuwo: return "酷我"
-        case .migu: return "咪咕"
-        case .spotify: return "Spotify"
-        case .youtube: return "YouTube Music"
+        case .netease: return "线路一"
+        case .qq: return "线路二"
+        case .kugou: return "线路三"
+        case .qishui: return "线路五"
+        case .bodian: return "线路六"
+        case .kuwo: return "线路四"
+        case .migu: return "线路七"
+        case .spotify: return "导入"
+        case .youtube: return "导入"
         case .local: return "本地"
         }
     }

@@ -759,7 +759,7 @@ struct SongRow: View {
                 } label: { Label("看专辑", systemImage: "square.stack") }
             }
             Button { player.switchSource(song, in: list) } label: {
-                Label("换个平台播", systemImage: "arrow.triangle.2.circlepath")
+                Label("换条线路播", systemImage: "arrow.triangle.2.circlepath")
             }
             Button { showComments = true } label: { Label("评论", systemImage: "text.bubble") }
             if song.localFile == nil {
@@ -1052,7 +1052,7 @@ struct SearchView: View {
         loadingMore = true
         let gen = generation
         let pages = platformPages.isEmpty
-            ? ["网易云": 1, "QQ音乐": 1, "酷狗": 1] : platformPages
+            ? ["线路一": 1, "线路二": 1, "线路三": 1] : platformPages
         Task {
             let found = await SearchService.searchPage(key, pages: pages)
             if gen == generation {
@@ -1547,7 +1547,7 @@ struct ImportView: View {
                 Section("粘贴歌单链接或歌曲文本") {
                     TextEditor(text: $text).frame(minHeight: 140)
                         .scrollContentBackground(.hidden)
-                    Text("支持网易、QQ、酷狗、酷我、波点、汽水、Spotify、YouTube Music 公开歌单链接；文本每行一首「歌名 - 歌手」。")
+                    Text("支持主流音乐服务公开歌单链接；文本每行一首「歌名 - 歌手」。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Color.clear)

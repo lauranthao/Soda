@@ -105,7 +105,7 @@ enum SearchService {
     /// can still return the full list.
     static func searchPage(_ keyword: String, page: Int,
                            onPartial: (@Sendable ([Song]) -> Void)? = nil) async -> SearchPage {
-        await searchPage(keyword, pages: ["网易云": page, "QQ音乐": page, "酷狗": page],
+        await searchPage(keyword, pages: ["线路一": page, "线路二": page, "线路三": page],
                          onPartial: onPartial)
     }
 
@@ -120,7 +120,7 @@ enum SearchService {
         if firstPage, let hit = cached(keyword) {
             onPartial?(hit)
             return SearchPage(songs: hit, failedPlatforms: [], hasMore: true,
-                              nextPages: ["网易云": 1, "QQ音乐": 1, "酷狗": 1])
+                              nextPages: ["线路一": 1, "线路二": 1, "线路三": 1])
         }
         var groups: [[Song]] = []
         var failed: [String] = []
@@ -129,8 +129,8 @@ enum SearchService {
             for (name, page) in pages where page >= 0 {
                 group.addTask {
                     switch name {
-                    case "网易云": return (name, page, try? await neteasePage(keyword, page: page))
-                    case "QQ音乐": return (name, page, try? await qqPage(keyword, page: page))
+                    case "线路一": return (name, page, try? await neteasePage(keyword, page: page))
+                    case "线路二": return (name, page, try? await qqPage(keyword, page: page))
                     default: return (name, page, try? await kugouPage(keyword, page: page))
                     }
                 }
