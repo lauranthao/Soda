@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Soda — 简洁的 iPhone 听歌应用</title>
+<meta name="description" content="Soda：不用登录，打开就能搜、能播、能收藏。六种播放器样式，母带音质，多线竞速。">
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;background:#f5f5f7;color:#1d1d1f}
+@media(prefers-color-scheme:dark){body{background:#000;color:#f5f5f7}.card{background:#1c1c1e}}
+header{text-align:center;padding:72px 20px 24px}
+h1{font-size:56px;margin:0;letter-spacing:-.02em}
+.tag{font-size:21px;opacity:.65;margin:12px 0 0}
+main{max-width:1100px;margin:0 auto;padding:24px 20px 80px}
+h2{text-align:center;font-size:32px;margin:48px 0 8px}
+.sub{text-align:center;opacity:.6;margin:0 0 32px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:24px}
+.card{background:#fff;border-radius:24px;padding:16px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.08)}
+.card img{width:100%;border-radius:16px;display:block}
+.card p{font-size:17px;font-weight:600;margin:14px 0 4px}
+.card span{font-size:14px;opacity:.6}
+footer{text-align:center;opacity:.5;padding:0 20px 48px;font-size:14px}
+</style>
+</head>
+<body>
+<header>
+<h1>Soda</h1>
+<p class="tag">简洁的 iPhone 听歌应用。不用登录，打开就能搜、能播、能收藏。</p>
+</header>
+<main>
+<h2>播放器样式</h2>
+<p class="sub">六种样式，设置里随时切换，歌词和播放列表跟着一起变。</p>
+<div class="grid">
+<div class="card"><img src="screenshots/classic.jpg" alt="经典播放器"><p>经典</p><span>封面居中，控件清爽</span></div>
+<div class="card"><img src="screenshots/fullscreen.jpg" alt="全屏封面播放器"><p>全屏封面</p><span>封面铺满，毛玻璃控制卡</span></div>
+<div class="card"><img src="screenshots/poster.jpg" alt="海报播放器"><p>海报</p><span>电影海报，歌名竖排</span></div>
+<div class="card"><img src="screenshots/turntable.jpg" alt="唱机播放器"><p>唱机俯视</p><span>胡桃木唱机，旋钮调音量</span></div>
+<div class="card"><img src="screenshots/vinyl.jpg" alt="黑胶唱片播放器"><p>黑胶唱片</p><span>唱片转动，唱针搭放</span></div>
+<div class="card"><img src="screenshots/glass.jpg" alt="毛玻璃卡片播放器"><p>毛玻璃卡片</p><span>封面卡片浮在光斑背景上</span></div>
+</div>
+</main>
+<footer>Soda · iOS 16+ · AGPL-3.0</footer>
+</body>
+</html>

@@ -6,6 +6,18 @@
 ![Version](https://img.shields.io/badge/version-0.1.0%20build%20100-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
+## 播放器样式
+
+六种样式，设置里随时切换。
+
+| 经典 | 全屏封面 | 海报 |
+| --- | --- | --- |
+| ![经典](docs/screenshots/classic.jpg) | ![全屏封面](docs/screenshots/fullscreen.jpg) | ![海报](docs/screenshots/poster.jpg) |
+
+| 唱机俯视 | 黑胶唱片 | 毛玻璃卡片 |
+| --- | --- | --- |
+| ![唱机俯视](docs/screenshots/turntable.jpg) | ![黑胶唱片](docs/screenshots/vinyl.jpg) | ![毛玻璃卡片](docs/screenshots/glass.jpg) |
+
 ## 安装
 
 从 Releases 下载最新版 `Soda.ipa`，用 TrollStore 或自签工具安装。
