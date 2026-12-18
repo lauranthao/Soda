@@ -1622,18 +1622,19 @@ struct MiniPlayer: View {
             Button(action: open) {
                 HStack(alignment: .top, spacing: 8) {
                     CoverImage(cover: song.cover)
-                        .frame(width: 40, height: 40)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .frame(width: 30, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
                             .strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.name)
-                            .font(.subheadline.weight(.semibold))
+                            .font(inline ? .caption2.weight(.semibold)
+                                         : .system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Text(player.isLoading ? "加载中…" : song.artist)
-                            .font(.caption.weight(.medium))
+                            .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary).lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
