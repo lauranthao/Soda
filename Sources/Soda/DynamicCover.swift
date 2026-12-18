@@ -27,7 +27,7 @@ final class DynamicCover {
             (MPNowPlayingInfoProperty1x1AnimatedArtwork, "1x1", 720, 720),
             (MPNowPlayingInfoProperty3x4AnimatedArtwork, "3x4", 720, 960),
         ] where MPNowPlayingInfoCenter.supportedAnimatedArtworkKeys.contains(key) {
-            let artworkID = "\(id)-hd-\(suffix)"
+            let artworkID = "\(id)-hd-v2-\(suffix)"
             let preview = Self.cropped(cover, aspect: CGFloat(w) / CGFloat(h))
             out[key] = MPMediaItemAnimatedArtwork(
                 artworkID: artworkID,
@@ -62,7 +62,7 @@ final class DynamicCover {
     /// video handler answers with a finished file immediately.
     func prepare(id: String, cover: UIImage) {
         for (suffix, w, h) in [("1x1", 720, 720), ("3x4", 720, 960)] {
-            videoURL(artworkID: "\(id)-hd-\(suffix)", cover: cover, width: w, height: h) { _ in }
+            videoURL(artworkID: "\(id)-hd-v2-\(suffix)", cover: cover, width: w, height: h) { _ in }
         }
     }
 
@@ -108,6 +108,11 @@ final class DynamicCover {
                 AVVideoCompressionPropertiesKey: [
                     AVVideoAverageBitRateKey: 2_500_000,
                     AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                ],
+                AVVideoColorPropertiesKey: [
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
                 ],
             ])
             input.expectsMediaDataInRealTime = false
@@ -206,7 +211,7 @@ final class DynamicCover {
             data: base, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
             space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue)
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         guard let context else { return nil }
         context.setFillColor(UIColor.black.cgColor)
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
