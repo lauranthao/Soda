@@ -8,7 +8,7 @@
 
 无需登录，打开就能搜、能播、能收藏。
 
-[官网](https://lauranthao.github.io/Soda/) · [下载最新版](https://github.com/lauranthao/Soda/releases) · [功能](#功能) · [安装](#安装)
+[English](README.en.md) · [官网](https://lauranthao.github.io/Soda/) · [下载最新版](https://github.com/lauranthao/Soda/releases) · [功能](#功能) · [安装](#安装)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
 ![Version](https://img.shields.io/badge/version-0.1.0%20build%20118-22b8cf)
