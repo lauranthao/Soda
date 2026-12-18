@@ -1,0 +1,1 @@
+{"code":200,"config":{"artistMode":"exact","cacheMinutes":30,"crossHedgeMS":400,"hedgeFastMS":350,"hedgeNormalMS":700,"matchTier1Seconds":5,"matchTier2Seconds":8,"preresolveLeadSeconds":90,"tierHoldMS":800,"version":4,"wyLosslessHedgeMS":1200,"wyMirrorHedgeMS":450},"ok":true,"service":"soda-line-config","sources":["wy","tx","kg","kw","qs","bd","mg"]}

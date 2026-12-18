@@ -43,18 +43,18 @@ struct NativeSourceUpdate: Sendable {
 /// is clamped on arrival; a missing or malformed field keeps the
 /// built-in default, which already carries the relaxed matching.
 struct NativeSourceConfig: Codable, Sendable {
-    var version: Int = 1
+    var version: Int = 4
     var matchTier1Seconds: Int = 5
     var matchTier2Seconds: Int = 8
-    var artistMode: String = "any"
-    var hedgeFastMS: Int = 600
-    var hedgeNormalMS: Int = 1200
-    var wyLosslessHedgeMS: Int = 2500
-    var wyMirrorHedgeMS: Int = 800
-    var crossHedgeMS: Int = 700
-    var tierHoldMS: Int = 1500
-    var preresolveLeadSeconds: Int = 45
-    var cacheMinutes: Int = 15
+    var artistMode: String = "exact"
+    var hedgeFastMS: Int = 350
+    var hedgeNormalMS: Int = 700
+    var wyLosslessHedgeMS: Int = 1200
+    var wyMirrorHedgeMS: Int = 450
+    var crossHedgeMS: Int = 400
+    var tierHoldMS: Int = 800
+    var preresolveLeadSeconds: Int = 90
+    var cacheMinutes: Int = 30
 
     static let defaults = NativeSourceConfig()
     private static let key = "nativeSource.config.v1"
@@ -1499,7 +1499,19 @@ struct NativeSourceProvider {
         }
     }
 
-    private static let updateEndpoint = "https://hao-music-source.hao030610.workers.dev/health"
+    /// Line configuration lives in the repository as
+    /// docs/line-config.json. Domestic accelerator mirrors are tried
+    /// first, then the project site, then the raw address; the first
+    /// answer that is not older than the stored configuration wins,
+    /// so a stale mirror can never roll the tuning back.
+    private static let updateEndpoints = [
+        "https://gh-proxy.com/https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json",
+        "https://cdn.jsdelivr.net/gh/lauranthao/Soda@main/docs/line-config.json",
+        "https://fastly.jsdelivr.net/gh/lauranthao/Soda@main/docs/line-config.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json",
+        "https://lauranthao.github.io/Soda/line-config.json",
+        "https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json",
+    ]
     private static let lastUpdateKey = "nativeSource.lastUpdatedAt"
     private static let lastLinesKey = "nativeSource.lines"
 
@@ -1512,11 +1524,32 @@ struct NativeSourceProvider {
     /// records when it was checked. A failure throws with the reason;
     /// nothing is recorded as updated unless the service answered.
     static func refreshConfiguration() async throws -> NativeSourceUpdate {
-        let url = try makeURL(updateEndpoint)
-        let data = try await fetchJSON(url, timeout: 8)
-        guard number(data["code"]) == 200,
-              (data["ok"] as? Bool) == true
-        else { throw miss("更新服务没有返回可用配置") }
+        var data: [String: Any]?
+        var lastError: Error?
+        for endpoint in updateEndpoints {
+            do {
+                let stamp = String(Int(Date().timeIntervalSince1970))
+                let url = try makeURL(endpoint, [("t", stamp)])
+                let candidate = try await fetchJSON(url, timeout: 6)
+                guard number(candidate["code"]) == 200,
+                      (candidate["ok"] as? Bool) == true,
+                      !array(candidate["sources"]).isEmpty
+                else { continue }
+                if let raw = dict(candidate["config"]),
+                   let version = number(raw["version"]),
+                   Int(version) < NativeSourceConfig.current.version {
+                    continue
+                }
+                data = candidate
+                break
+            } catch {
+                lastError = error
+            }
+        }
+        guard let data else {
+            if let lastError { throw lastError }
+            throw miss("更新服务没有返回可用配置")
+        }
         let lines = array(data["sources"]).compactMap { text($0) }
         guard !lines.isEmpty else { throw miss("更新服务没有返回线路配置") }
         var config = NativeSourceConfig.current
