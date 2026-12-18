@@ -150,6 +150,21 @@ enum SearchService {
         await searchPage(keyword, page: 0, onPartial: onPartial).songs
     }
 
+    /// Real hot search keywords, ranked as the service returns
+    /// them. Empty on any failure so the search page simply hides
+    /// the section instead of inventing words.
+    static func hotKeywords() async -> [String] {
+        let url = Net.url("https://music.163.com/api/search/hot",
+                          [("type", "1111")])
+        guard let json = try? await Net.json(
+            url, headers: ["Referer": "https://music.163.com/"], timeout: 5)
+        else { return [] }
+        var seen = Set<String>()
+        return Net.list(Net.dict(json["result"])["hots"])
+            .map { Net.str($0["first"]) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
     /// QQ songs first, then NetEase, then KuGou, each platform keeping
     /// its own relevance order. Groups arrive in finish order, so sort
     /// by platform priority before concatenating; a partial result that

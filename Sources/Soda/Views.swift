@@ -512,6 +512,8 @@ struct SearchView: View {
     @State private var loadMoreStalled = false
     @State private var failedPlatforms: [String] = []
     @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "soda.searchHistory") ?? []
+    @State private var hotWords: [String] = []
+    @State private var hotLoaded = false
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -560,10 +562,8 @@ struct SearchView: View {
         if searching && results.isEmpty && artists.isEmpty {
             ProgressView("搜索中").frame(maxHeight: .infinity)
         } else if !searched {
-            if history.isEmpty {
-                EmptyState(title: "搜歌", icon: "magnifyingglass", detail: "歌曲、歌手、专辑、歌单一起搜")
-            } else {
-                List {
+            List {
+                if !history.isEmpty {
                     Section {
                         ForEach(history, id: \.self) { word in
                             Button {
@@ -583,8 +583,45 @@ struct SearchView: View {
                             }.font(.caption)
                         }
                     }
-                }.listStyle(.plain)
+                }
+                if !hotWords.isEmpty {
+                    Section {
+                        ForEach(Array(hotWords.prefix(20).enumerated()), id: \.offset) { index, word in
+                            Button {
+                                keyword = word; recordHistory(word); runSearch()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Text("\(index + 1)")
+                                        .font(.body.weight(.semibold)).monospacedDigit()
+                                        .foregroundStyle(index < 3 ? sodaColor : .secondary)
+                                        .frame(width: 24, alignment: .trailing)
+                                    Text(word).foregroundStyle(.primary).lineLimit(1)
+                                    Spacer()
+                                    if index < 3 {
+                                        Image(systemName: "flame.fill")
+                                            .font(.caption).foregroundStyle(sodaColor)
+                                    }
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("热门搜索")
+                    }
+                } else if !hotLoaded {
+                    Section {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("加载热门搜索").foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text("热门搜索")
+                    }
+                }
+                Color.clear.frame(height: 90).listRowSeparator(.hidden)
             }
+            .listStyle(.plain)
+            .onAppear { loadHotWords() }
+            .refreshable { await refreshHotWords() }
         } else {
             List {
                 switch tab {
@@ -666,6 +703,15 @@ struct SearchView: View {
                 }
             }.listStyle(.plain)
         }
+    }
+    func loadHotWords(force: Bool = false) {
+        guard force || !hotLoaded else { return }
+        Task { await refreshHotWords() }
+    }
+    func refreshHotWords() async {
+        let words = await SearchService.hotKeywords()
+        if !words.isEmpty { hotWords = words }
+        hotLoaded = true
     }
     func recordHistory(_ word: String? = nil) {
         let key = (word ?? keyword).trimmingCharacters(in: .whitespaces)
