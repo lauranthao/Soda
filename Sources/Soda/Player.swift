@@ -193,7 +193,9 @@ final class Player: ObservableObject {
         let now = av?.currentTime().seconds ?? position
         let resume = now.isFinite && now > 0 ? now : position
         let wasPlaying = isPlaying
-        av?.pause()
+        // The old item keeps sounding while the new tier
+        // resolves; pausing first left a silent gap (and a
+        // background kill) on every quality switch.
         Task { await start(song, resumeAt: resume, autoplay: wasPlaying, countPlay: false) }
     }
     var onPlay: ((Song) -> Void)?
@@ -229,6 +231,13 @@ final class Player: ObservableObject {
     /// paused; the next song is staged to a local file first.
     private var preparedFileURL: URL?
     private var activeStagedFileURL: URL?
+    /// Stream-cache loaders behind the playing, prepared and
+    /// fading decks. The asset keeps only a weak reference to
+    /// its loader, so each deck's loader lives here for as long
+    /// as that deck can be asked for bytes.
+    private var currentLoader: StreamCacheLoader?
+    private var preparedLoader: StreamCacheLoader?
+    private var fadeLoader: StreamCacheLoader?
     private var observer: Any?
     private weak var observerPlayer: AVPlayer?
     private var endObserver: NSObjectProtocol?
@@ -712,26 +721,23 @@ final class Player: ObservableObject {
                            countPlay: false, loadLyrics: !sameSong, crossOnly: true) }
     }
 
-    private func makeItem(url: URL) -> AVPlayerItem {
-        // Bilibili audio streams reject bare requests; they need
-        // the site referer and a browser user agent.
-        let host = url.host ?? ""
-        let item: AVPlayerItem
-        if host.contains("bilivideo") || host.contains("akamaized") {
-            let asset = AVURLAsset(url: url, options: [
-                "AVURLAssetHTTPHeaderFieldsKey": [
-                    "Referer": "https://www.bilibili.com/",
-                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-                ],
-            ])
-            item = AVPlayerItem(asset: asset)
-        } else {
-            item = AVPlayerItem(url: url)
+    /// Build the item for a resolved address. A remote address
+    /// plays through the stream cache: bytes land in a local
+    /// file as they arrive, so the song sounds immediately,
+    /// replays from disk once complete, and a network drop
+    /// resumes from cached bytes instead of going silent.
+    /// The returned loader must be retained by the caller.
+    private func makeItem(url: URL, song: Song) -> (item: AVPlayerItem, loader: StreamCacheLoader?) {
+        if url.isFileURL {
+            return (AVPlayerItem(url: url), nil)
         }
-        // Playback runs from a local file (see start), so the
-        // system default buffer is right: a deep forward buffer
-        // only inflates memory and invites a background kill.
-        return item
+        if let cached = StreamCache.completeFile(songID: song.id, tier: quality.rawValue) {
+            return (AVPlayerItem(url: cached), nil)
+        }
+        let loader = StreamCacheLoader(remoteURL: url, songID: song.id, tier: quality.rawValue)
+        // System default buffer: a deep forward buffer only
+        // inflates memory and invites a background kill.
+        return (AVPlayerItem(asset: loader.makeAsset()), loader)
     }
     private func configure(_ player: AVPlayer) {
         player.automaticallyWaitsToMinimizeStalling = true
@@ -795,6 +801,8 @@ final class Player: ObservableObject {
                let preparedPlayer = preparedNextPlayer, preparedItem.status != .failed {
                 preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
                 plannedNextID = nil
+                currentLoader?.invalidate()
+                currentLoader = preparedLoader; preparedLoader = nil
                 activeStagedFileURL = preparedFileURL; preparedFileURL = nil
                 cleanupStagedFiles()
                 av?.pause()
@@ -817,27 +825,27 @@ final class Player: ObservableObject {
                 }
                 return
             }
-            let url = crossOnly ? try await resolver.resolveCross(song: song, token: quality.rawValue) : try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
-            guard generation == startGeneration, current?.id == song.id else { return }
-            // Land the whole song on disk before sounding it.
-            // A remote stream that stalls goes silent, and a
-            // silent app loses background-audio protection and
-            // gets suspended; a local file has no network stall,
-            // so that chain never starts. Staging failure falls
-            // back to the stream rather than a dead song.
-            var playURL = url
-            if !url.isFileURL, let staged = await stageFile(song: song, from: url) {
-                guard generation == startGeneration, current?.id == song.id else {
-                    try? FileManager.default.removeItem(at: staged)
-                    return
-                }
-                playURL = staged
-                activeStagedFileURL = staged
-                cleanupStagedFiles()
+            // A song already complete in the stream cache plays
+            // straight from disk, no resolve and no network.
+            // Recovery paths (fresh / crossOnly) bypass it: they
+            // exist because the current address or file failed.
+            let url: URL
+            if !fresh, !crossOnly, song.localFile == nil,
+               let cached = StreamCache.completeFile(songID: song.id, tier: quality.rawValue) {
+                url = cached
+            } else {
+                url = crossOnly ? try await resolver.resolveCross(song: song, token: quality.rawValue) : try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
             }
-            var item = makeItem(url: playURL)
+            guard generation == startGeneration, current?.id == song.id else { return }
+            // Sound immediately through the stream cache; the
+            // old song kept playing while this resolved, and
+            // bytes land on disk as they arrive. Waiting for a
+            // whole download first made every tap sit silent.
+            let playURL = url
+            var made = makeItem(url: playURL, song: song)
+            var item = made.item
             await applyEQ(to: item)
-            guard generation == startGeneration else { return }
+            guard generation == startGeneration else { made.loader?.invalidate(); return }
             // A local file that fails to load with the EQ tap
             // attached (hi-res / odd channel layouts) retries
             // plain instead of reporting a dead song.
@@ -847,10 +855,14 @@ final class Player: ObservableObject {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
                 if item.status == .failed {
-                    item = makeItem(url: playURL)
+                    made = makeItem(url: playURL, song: song)
+                    item = made.item
                     item.audioMix = nil
                 }
             }
+            currentLoader?.invalidate()
+            currentLoader = made.loader
+            StreamCache.prune(keep: Set([made.loader?.cacheFileName].compactMap { $0 }))
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
             if let av { attachSession(to: av); configure(av) }
             if resumeAt > 0 {
@@ -1261,6 +1273,7 @@ final class Player: ObservableObject {
     private func clearPreparedNext() {
         prepareTask?.cancel(); prepareTask = nil
         preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
+        preparedLoader?.invalidate(); preparedLoader = nil
         plannedNextID = nil
         if let preparedFileURL, preparedFileURL != activeStagedFileURL {
             try? FileManager.default.removeItem(at: preparedFileURL)
@@ -1288,20 +1301,8 @@ final class Player: ObservableObject {
     private func stageFile(song: Song, from url: URL) async -> URL? {
         if url.isFileURL { return url }
         var request = URLRequest(url: url, timeoutInterval: 180)
-        request.setValue(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
-            forHTTPHeaderField: "User-Agent")
-        let host = url.host ?? ""
-        if host.contains("126.net") || host.contains("music.163") {
-            request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
-        } else if host.contains("gtimg.cn") || host.contains("qq.com") {
-            request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
-        } else if host.contains("kugou") {
-            request.setValue("https://www.kugou.com/", forHTTPHeaderField: "Referer")
-        } else if host.contains("kuwo") {
-            request.setValue("https://www.kuwo.cn/", forHTTPHeaderField: "Referer")
-        } else if host.contains("bilivideo") || host.contains("akamaized") {
-            request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
+        for (field, value) in StreamCache.headers(for: url) {
+            request.setValue(value, forHTTPHeaderField: field)
         }
         guard let (tmp, response) = try? await URLSession.shared.download(for: request) else {
             return nil
@@ -1375,18 +1376,27 @@ final class Player: ObservableObject {
             var playURL = url
             var staged: URL?
             if !url.isFileURL {
+                // The next song is downloaded whole ahead of the
+                // seam; if that fails the prepared deck still
+                // plays through the stream cache, never a bare
+                // stream that stalls at the switch.
                 staged = await stageFile(song: nextSong, from: url)
                 guard !Task.isCancelled, preparedNextID == nextSong.id,
                       current?.id != nextSong.id else {
                     if let staged { try? FileManager.default.removeItem(at: staged) }
                     return
                 }
-                if let staged { playURL = staged }
+                if let staged {
+                    playURL = staged
+                    StreamCache.adopt(file: staged, songID: nextSong.id, tier: quality.rawValue)
+                }
             }
-            let item = makeItem(url: playURL)
+            let made = makeItem(url: playURL, song: nextSong)
+            let item = made.item
             await applyEQ(to: item)
             guard !Task.isCancelled, preparedNextID == nextSong.id,
                   current?.id != nextSong.id else {
+                made.loader?.invalidate()
                 if let staged { try? FileManager.default.removeItem(at: staged) }
                 return
             }
@@ -1395,6 +1405,7 @@ final class Player: ObservableObject {
             deck.volume = 0
             preparedNextItem = item
             preparedNextPlayer = deck
+            preparedLoader = made.loader
             preparedFileURL = staged
             cleanupStagedFiles()
         }
@@ -1407,6 +1418,7 @@ final class Player: ObservableObject {
         mixing = false
         fadePlayer?.pause()
         fadePlayer = nil
+        fadeLoader?.invalidate(); fadeLoader = nil
         let ended = mixOldEnded || duration - position <= 1
         mixOldEnded = false
         applyVolume()
@@ -1435,6 +1447,7 @@ final class Player: ObservableObject {
         preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
         plannedNextID = nil
         fadePlayer = incoming
+        fadeLoader = preparedLoader; preparedLoader = nil
         let stagedFile = preparedFileURL
         preparedFileURL = nil
         mixTask = Task { @MainActor [weak self] in
@@ -1455,6 +1468,8 @@ final class Player: ObservableObject {
             av = incoming
             attachSession(to: incoming)
             fadePlayer = nil
+            currentLoader?.invalidate()
+            currentLoader = fadeLoader; fadeLoader = nil
             activeStagedFileURL = stagedFile
             cleanupStagedFiles()
             mixing = false
@@ -1540,6 +1555,7 @@ final class Player: ObservableObject {
         mixTask = nil
         fadePlayer?.pause()
         fadePlayer = nil
+        fadeLoader?.invalidate(); fadeLoader = nil
         mixing = false
         applyVolume()
         // The outgoing song already finished under the fade and
