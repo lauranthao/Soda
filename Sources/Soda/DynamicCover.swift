@@ -833,7 +833,7 @@ final class MotionCoverStore {
         do {
             return try await task.value
         } catch {
-            failures[song] = now()")
+            failures[song] = now()
             return nil
         }
     }
@@ -848,7 +848,7 @@ final class MotionCoverStore {
             }
             entries[album] = Entry(file: name, matched: true, checkedAt: now())
             trim(keeping: name)
-            save()）")
+            save()
             return url
         case .noVideo:
             entries[album] = Entry(file: nil, matched: true, checkedAt: now())
