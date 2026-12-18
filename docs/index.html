@@ -111,11 +111,11 @@ h2{font-size:32px}
 <h1>开一罐 Soda<br><span class="grad">歌马上就响</span></h1>
 <p class="lead">不注册、不登录，搜到哪首听哪首。六种播放页换着看，音质最高到母带，歌单链接粘贴进来就是你的。装上就能听，没有多余步骤。</p>
 <div class="btns">
-<a class="btn" href="https://gh-proxy.com/https://github.com/lauranthao/Soda/releases/download/v0.1.0-build117/Soda-0.1.0-build117.ipa">国内加速下载 IPA</a>
+<a class="btn" data-dl="primary" href="https://github.com/lauranthao/Soda/releases/latest">国内加速下载 IPA</a>
 <a class="btn ghost" href="#screenshots">先看界面长什么样 ↓</a>
 </div>
 <div class="stats">
-<div class="stat"><b>v0.1.0 build 117</b>当前版本</div>
+<div class="stat"><b class="js-version">最新版</b>当前版本</div>
 <div class="stat"><b>iOS 16.0+</b>系统要求</div>
 <div class="stat"><b>无需登录</b>打开就能听</div>
 <div class="stat"><b>AGPL-3.0</b>开源许可</div>
@@ -166,11 +166,11 @@ h2{font-size:32px}
 <h2>最新版 IPA<br>下下来装上</h2>
 <p class="lede">Soda 不上 App Store，安装包放在 GitHub Releases。iOS 16 以上能装，TrollStore 直接装，自签工具签名后也能装。</p>
 <div class="btns">
-<a class="btn" href="https://gh-proxy.com/https://github.com/lauranthao/Soda/releases/download/v0.1.0-build117/Soda-0.1.0-build117.ipa">国内加速下载</a>
-<a class="btn ghost" href="https://gh.llkk.cc/https://github.com/lauranthao/Soda/releases/download/v0.1.0-build117/Soda-0.1.0-build117.ipa">备用加速下载</a>
+<a class="btn" data-dl="primary" href="https://github.com/lauranthao/Soda/releases/latest">国内加速下载</a>
+<a class="btn ghost" data-dl="backup" href="https://github.com/lauranthao/Soda/releases/latest">备用加速下载</a>
 <a class="btn ghost" href="https://github.com/lauranthao/Soda/releases">GitHub 全部版本</a>
 </div>
-<p class="meta">Soda v0.1.0 build 117 · 更新时直接覆盖安装，收藏、歌单与下载内容会保留</p>
+<p class="meta">Soda <span class="js-version">最新版</span> · 更新时直接覆盖安装，收藏、歌单与下载内容会保留</p>
 </div>
 </section>
 
@@ -225,5 +225,19 @@ h2{font-size:32px}
 <p>Soda · 不用登录，搜到就听 · 发行人 HAo Studio</p>
 <p><a href="https://github.com/lauranthao/Soda">GitHub 仓库</a> · <a href="https://github.com/lauranthao/Soda/releases">下载</a> · AGPL-3.0 开源许可</p>
 </footer>
+<script>
+fetch('https://api.github.com/repos/lauranthao/Soda/releases/latest',{headers:{'Accept':'application/vnd.github+json'}})
+.then(function(r){if(!r.ok)throw 0;return r.json();})
+.then(function(rel){
+  var asset=(rel.assets||[]).filter(function(a){return /\.ipa$/i.test(a.name);})[0];
+  if(!asset||!asset.browser_download_url)return;
+  var url=asset.browser_download_url;
+  document.querySelectorAll('[data-dl="primary"]').forEach(function(a){a.href='https://gh-proxy.com/'+url;});
+  document.querySelectorAll('[data-dl="backup"]').forEach(function(a){a.href='https://gh.llkk.cc/'+url;});
+  var tag=(rel.tag_name||'').replace(/-build(\d+)$/,' build $1');
+  if(tag)document.querySelectorAll('.js-version').forEach(function(el){el.textContent=tag;});
+})
+.catch(function(){});
+</script>
 </body>
 </html>
