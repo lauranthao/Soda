@@ -3,56 +3,142 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Soda — 简洁的 iPhone 听歌应用</title>
-<meta name="description" content="Soda：不用登录，打开就能搜、能播、能收藏。六种播放器样式，母带音质，多线竞速。">
+<title>Soda — 简洁的 iPhone 音乐播放器</title>
+<meta name="description" content="Soda 是一款简洁的 iPhone 音乐播放器：无需登录，统一搜索全网歌曲，六种播放器样式，母带音质，多线竞速，一键导入各平台歌单。">
+<meta property="og:title" content="Soda — 简洁的 iPhone 音乐播放器">
+<meta property="og:description" content="无需登录，打开就能搜、能播、能收藏。">
+<meta property="og:image" content="screenshots/classic.jpg">
+<link rel="icon" href="icon.png">
 <style>
-:root{color-scheme:light dark}
+:root{color-scheme:light dark;--accent:#e5474d;--cyan:#22b8cf}
 *{box-sizing:border-box}
-body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;background:#f5f5f7;color:#1d1d1f}
-@media(prefers-color-scheme:dark){body{background:#000;color:#f5f5f7}.card{background:#1c1c1e}}
-header{text-align:center;padding:72px 20px 24px}
-h1{font-size:56px;margin:0;letter-spacing:-.02em}
-.tag{font-size:21px;opacity:.65;margin:12px 0 0}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;background:#f5f5f7;color:#1d1d1f;line-height:1.6}
+a{color:var(--accent);text-decoration:none}
+nav{position:sticky;top:0;z-index:10;backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);background:rgba(245,245,247,.8);border-bottom:1px solid rgba(0,0,0,.08)}
+nav .in{max-width:1100px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:24px}
+nav img{width:32px;height:32px;border-radius:8px}
+nav b{font-size:19px;margin-right:auto}
+nav a{color:inherit;font-size:15px;opacity:.85}
+header{text-align:center;padding:72px 20px 16px}
+header img{width:120px;height:120px;border-radius:28px;box-shadow:0 16px 40px rgba(34,184,207,.35)}
+h1{font-size:64px;margin:24px 0 8px;letter-spacing:-.02em;line-height:1.1}
+.tag{font-size:24px;font-weight:600;margin:0}
+.sub-tag{font-size:18px;opacity:.62;margin:12px auto 0;max-width:640px}
+.btns{margin-top:32px;display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-block;padding:14px 30px;border-radius:999px;font-size:17px;font-weight:600;background:var(--accent);color:#fff}
+.btn.ghost{background:transparent;color:var(--accent);box-shadow:inset 0 0 0 1.5px var(--accent)}
+.meta{margin-top:18px;font-size:14px;opacity:.55}
 main{max-width:1100px;margin:0 auto;padding:24px 20px 80px}
-h2{text-align:center;font-size:32px;margin:48px 0 8px}
-.sub{text-align:center;opacity:.6;margin:0 0 32px}
+section{margin-top:72px}
+h2{text-align:center;font-size:36px;margin:0 0 8px;letter-spacing:-.01em}
+.lede{text-align:center;opacity:.62;margin:0 auto 36px;max-width:720px;font-size:17px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:24px}
 .card{background:#fff;border-radius:24px;padding:16px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.08)}
 .card img{width:100%;border-radius:16px;display:block}
 .card p{font-size:17px;font-weight:600;margin:14px 0 4px}
 .card span{font-size:14px;opacity:.6}
-footer{text-align:center;opacity:.5;padding:0 20px 48px;font-size:14px}
+.feats{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px}
+.feat{background:#fff;border-radius:20px;padding:26px;box-shadow:0 8px 30px rgba(0,0,0,.06)}
+.feat h3{margin:0 0 8px;font-size:19px}
+.feat p{margin:0;opacity:.72;font-size:15px}
+.steps{max-width:760px;margin:0 auto;background:#fff;border-radius:20px;padding:32px 36px;box-shadow:0 8px 30px rgba(0,0,0,.06)}
+.steps ol{margin:0;padding-left:22px}
+.steps li{margin:10px 0}
+.steps .note{opacity:.62;font-size:14px;margin:18px 0 0}
+footer{text-align:center;opacity:.55;padding:0 20px 56px;font-size:14px}
+@media(prefers-color-scheme:dark){
+body{background:#000;color:#f5f5f7}
+nav{background:rgba(0,0,0,.75);border-bottom-color:rgba(255,255,255,.12)}
+.card,.feat,.steps{background:#1c1c1e}
+}
+@media(max-width:640px){h1{font-size:48px}.tag{font-size:20px}nav a:not(:last-child){display:none}}
 </style>
 </head>
 <body>
+<nav><div class="in">
+<img src="icon.png" alt="Soda 图标"><b>Soda</b>
+<a href="#styles">播放器样式</a><a href="#features">功能</a><a href="#screens">界面</a><a href="#install">安装</a>
+<a href="https://github.com/lauranthao/Soda">GitHub</a>
+</div></nav>
+
 <header>
+<img src="icon.png" alt="Soda 应用图标">
 <h1>Soda</h1>
-<p class="tag">简洁的 iPhone 听歌应用。不用登录，打开就能搜、能播、能收藏。</p>
-</header>
-<main>
-<h2>播放器样式</h2>
-<p class="sub">六种样式，设置里随时切换，歌词和播放列表跟着一起变。</p>
-<div class="grid">
-<div class="card"><img src="screenshots/classic.jpg" alt="经典播放器"><p>经典</p><span>封面居中，控件清爽</span></div>
-<div class="card"><img src="screenshots/fullscreen.jpg" alt="全屏封面播放器"><p>全屏封面</p><span>封面铺满，毛玻璃控制卡</span></div>
-<div class="card"><img src="screenshots/poster.jpg" alt="海报播放器"><p>海报</p><span>电影海报，歌名竖排</span></div>
-<div class="card"><img src="screenshots/turntable.jpg" alt="唱机播放器"><p>唱机俯视</p><span>胡桃木唱机，旋钮调音量</span></div>
-<div class="card"><img src="screenshots/vinyl.jpg" alt="黑胶唱片播放器"><p>黑胶唱片</p><span>唱片转动，唱针搭放</span></div>
-<div class="card"><img src="screenshots/glass.jpg" alt="毛玻璃卡片播放器"><p>毛玻璃卡片</p><span>封面卡片浮在光斑背景上</span></div>
+<p class="tag">简洁的 iPhone 音乐播放器</p>
+<p class="sub-tag">无需登录，打开就能搜、能播、能收藏。统一搜索全网歌曲，六种播放器样式，母带音质，多线竞速，一键导入各平台歌单。</p>
+<div class="btns">
+<a class="btn" href="https://github.com/lauranthao/Soda/releases">下载最新版</a>
+<a class="btn ghost" href="#features">了解功能</a>
 </div>
-<h2>界面</h2>
-<p class="sub">搜索、漫游、资料库、设置，歌手页、搜索结果，还有锁屏动态封面。</p>
+<p class="meta">iOS 16.0 或更高版本 · 开源（AGPL-3.0）</p>
+</header>
+
+<main>
+<section id="styles">
+<h2>六种播放器样式</h2>
+<p class="lede">在设置中随时切换。切换样式后，歌词页与播放列表随之呈现同一风格，播放功能完整保留。</p>
 <div class="grid">
-<div class="card"><img src="screenshots/search.jpg" alt="搜索页"><p>搜索</p><span>热门搜索，统一搜歌</span></div>
+<div class="card"><img src="screenshots/classic.jpg" alt="经典播放器"><p>经典</p><span>方形封面居中，控件清爽</span></div>
+<div class="card"><img src="screenshots/fullscreen.jpg" alt="全屏封面播放器"><p>全屏封面</p><span>封面铺满整页，毛玻璃控制卡</span></div>
+<div class="card"><img src="screenshots/poster.jpg" alt="海报播放器"><p>海报</p><span>电影海报式排版，歌名竖排</span></div>
+<div class="card"><img src="screenshots/turntable.jpg" alt="唱机俯视播放器"><p>唱机俯视</p><span>胡桃木唱机，旋钮调节音量</span></div>
+<div class="card"><img src="screenshots/vinyl.jpg" alt="黑胶唱片播放器"><p>黑胶唱片</p><span>唱片转动，唱针搭放</span></div>
+<div class="card"><img src="screenshots/glass.jpg" alt="毛玻璃卡片播放器"><p>毛玻璃卡片</p><span>封面卡片浮于环境光背景</span></div>
+</div>
+</section>
+
+<section id="features">
+<h2>功能</h2>
+<p class="lede">找歌、播歌、收藏、下载，围绕听歌本身设计，不做多余的层级。</p>
+<div class="feats">
+<div class="feat"><h3>统一搜索</h3><p>一个搜索框同时检索多个平台，单曲、歌手、专辑、歌单分类呈现，QQ 歌曲优先显示；热门搜索与搜索历史一目了然。</p></div>
+<div class="feat"><h3>漫游推荐</h3><p>根据你的播放习惯生成推荐列表，打开应用就有歌听。</p></div>
+<div class="feat"><h3>五档音质</h3><p>母带、Hi-Res、无损、高音质、标准，播放页内直接切换；当前档位不可用时自动降档，实际档位如实显示。下载音质可单独设置。</p></div>
+<div class="feat"><h3>多线竞速</h3><p>一首歌多条线路并行解析，先通的先播；播放失败自动换线，也可手动一键换源。线路配置可在线更新，无需重新安装。</p></div>
+<div class="feat"><h3>AutoMix</h3><p>下一首提前备好，结尾交叉混音衔接，连续播放不停顿。</p></div>
+<div class="feat"><h3>歌词</h3><p>整行同步，点击歌词行跳转；翻译与罗马音在有数据时一并显示；字号可调，长按可取词或生成歌词海报分享。</p></div>
+<div class="feat"><h3>动态封面与环境色</h3><p>锁屏与灵动岛显示封面和进度，支持动态封面；主界面背景随正在播放的封面变色，强度可调。</p></div>
+<div class="feat"><h3>一键导入歌单</h3><p>粘贴分享链接即可导入，支持网易云音乐、QQ 音乐、酷狗、酷我、波点、汽水、Spotify 与 YouTube Music，短链接自动识别。</p></div>
+<div class="feat"><h3>本地收藏与歌单</h3><p>「我喜欢的音乐」与本地歌单不依赖任何账号；歌单可换封面、批量下载、编辑队列，数据可导出备份、换机合并导入。</p></div>
+<div class="feat"><h3>下载与本地音乐</h3><p>单曲、专辑、歌单均可下载，进度全程可见；本地音频可从文件导入，缺失的封面、歌词与专辑信息自动匹配补齐。</p></div>
+<div class="feat"><h3>音效与车载模式</h3><p>均衡器与十种预设、音量均衡；车载模式大封面大按钮，横竖屏自适应。</p></div>
+<div class="feat"><h3>听歌报告</h3><p>本地统计播放次数与时长，可生成分享图片；每周一推送上周听歌小结，可在设置中关闭。</p></div>
+</div>
+</section>
+
+<section id="screens">
+<h2>界面</h2>
+<p class="lede">搜索、漫游、资料库、设置，以及歌手页、搜索结果、锁屏动态封面与歌单导入。</p>
+<div class="grid">
+<div class="card"><img src="screenshots/search.jpg" alt="搜索页"><p>搜索</p><span>热门搜索与搜索历史</span></div>
 <div class="card"><img src="screenshots/roam.jpg" alt="漫游页"><p>漫游</p><span>按常听的歌手推荐</span></div>
-<div class="card"><img src="screenshots/library.jpg" alt="资料库页"><p>资料库</p><span>收藏、下载、我的歌单</span></div>
-<div class="card"><img src="screenshots/settings.jpg" alt="设置页"><p>设置</p><span>音质、播放、外观、音效</span></div>
-<div class="card"><img src="screenshots/artist.jpg" alt="歌手页"><p>歌手页</p><span>全部歌曲，播放和随机播放</span></div>
+<div class="card"><img src="screenshots/library.jpg" alt="资料库页"><p>资料库</p><span>收藏、下载与我的歌单</span></div>
+<div class="card"><img src="screenshots/settings.jpg" alt="设置页"><p>设置</p><span>音质、播放、外观、音效分组</span></div>
+<div class="card"><img src="screenshots/artist.jpg" alt="歌手页"><p>歌手页</p><span>全部歌曲，播放与随机播放</span></div>
 <div class="card"><img src="screenshots/search-results.jpg" alt="搜索结果页"><p>搜索结果</p><span>单曲、歌手、专辑、歌单分类</span></div>
 <div class="card"><img src="screenshots/lock-screen.jpg" alt="锁屏动态封面"><p>锁屏动态封面</p><span>封面铺满锁屏，歌词同步显示</span></div>
 <div class="card"><img src="screenshots/import-playlist.jpg" alt="导入歌单页"><p>导入歌单</p><span>各平台歌单链接一键导入</span></div>
 </div>
+</section>
+
+<section id="install">
+<h2>安装</h2>
+<p class="lede">Soda 以 IPA 形式发布，使用 TrollStore 或自签工具安装。</p>
+<div class="steps">
+<ol>
+<li>前往 <a href="https://github.com/lauranthao/Soda/releases">GitHub Releases</a> 下载最新版 <code>Soda.ipa</code>。</li>
+<li>使用 TrollStore 直接安装；或使用自签工具签名后安装。</li>
+<li>自签时请保留应用扩展，以免锁屏与灵动岛相关功能受影响。</li>
+<li>首次打开无需登录，搜索歌曲即可播放。</li>
+</ol>
+<p class="note">系统要求：iOS 16.0 或更高版本。更新版本时直接覆盖安装，收藏、歌单与下载内容会保留。</p>
+</div>
+</section>
 </main>
-<footer>Soda · iOS 16+ · AGPL-3.0</footer>
+
+<footer>
+<p>Soda · 简洁的 iPhone 音乐播放器</p>
+<p><a href="https://github.com/lauranthao/Soda">GitHub 仓库</a> · <a href="https://github.com/lauranthao/Soda/releases">下载</a> · AGPL-3.0 开源许可</p>
+</footer>
 </body>
 </html>
