@@ -53,9 +53,32 @@ struct Song: Identifiable, Codable, Equatable, Hashable {
         guard let url = localFileURL else { return false }
         return FileManager.default.fileExists(atPath: url.path)
     }
+    enum CodingKeys: String, CodingKey {
+        case name, artist, album, cover, durationMS, platform, handle
+        case mediaMid, numericID, localFile
+    }
     var durationText: String {
         let s = max(durationMS / 1000, 0)
         return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+extension Song {
+    // Backups from older builds may lack newer fields; synthesized
+    // decoding ignores property defaults and would fail the whole
+    // file over one missing key, so decode with fallbacks.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        album = try c.decodeIfPresent(String.self, forKey: .album) ?? ""
+        cover = try c.decodeIfPresent(String.self, forKey: .cover)
+        durationMS = try c.decodeIfPresent(Int.self, forKey: .durationMS) ?? 0
+        platform = ((try? c.decodeIfPresent(Platform.self, forKey: .platform)) ?? nil) ?? .local
+        handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
+        mediaMid = try c.decodeIfPresent(String.self, forKey: .mediaMid)
+        numericID = try c.decodeIfPresent(String.self, forKey: .numericID)
+        localFile = try c.decodeIfPresent(String.self, forKey: .localFile)
     }
 }
 

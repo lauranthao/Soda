@@ -1079,11 +1079,12 @@ final class LocalAudioPicker: NSObject, UIDocumentPickerDelegate {
     private static var retained: LocalAudioPicker?
     private let onPick: ([URL]) -> Void
     private init(onPick: @escaping ([URL]) -> Void) { self.onPick = onPick }
-    static func present(types: [UTType], onPick: @escaping ([URL]) -> Void) {
+    static func present(types: [UTType], multiple: Bool = true,
+                        onPick: @escaping ([URL]) -> Void) {
         let picker = LocalAudioPicker(onPick: onPick)
         retained = picker
         let controller = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
-        controller.allowsMultipleSelection = true
+        controller.allowsMultipleSelection = multiple
         controller.delegate = picker
         guard let top = topViewController() else { retained = nil; return }
         top.present(controller, animated: true)
@@ -5013,7 +5014,6 @@ struct SettingsView: View {
     @State private var showCarMode = false
     @State private var exportURL: URL?
     @State private var showExportShare = false
-    @State private var showImportPicker = false
     @AppStorage("showTranslation") private var showTranslation = true
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("offlineMode") private var offlineMode = false
@@ -5228,7 +5228,7 @@ struct SettingsView: View {
                     Button { exportBackup() } label: {
                         Label("导出歌单数据", systemImage: "square.and.arrow.up")
                     }
-                    Button { showImportPicker = true } label: {
+                    Button { pickBackupFile() } label: {
                         Label("导入歌单数据", systemImage: "square.and.arrow.down")
                     }
                     Text("导出包含我喜欢、本地歌单、最近播放和听歌记录，存成文件换手机也不丢。导入是合并去重，不覆盖现有数据。")
@@ -5336,19 +5336,17 @@ struct SettingsView: View {
                 .padding(24)
                 .presentationDetents([.medium])
             }
-            .fileImporter(isPresented: $showImportPicker,
-                          allowedContentTypes: [.json, .plainText, .data],
-                          allowsMultipleSelection: false) { result in
-                importBackup(result)
-            }
             .fullScreenCover(isPresented: $showCarMode) {
                 CarModeView().environmentObject(player).environmentObject(Library.shared)
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
-            .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("好") { message = nil }
-            } message: { Text(message ?? "") }
+            .background {
+                Color.clear
+                    .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                        Button("好") { message = nil }
+                    } message: { Text(message ?? "") }
+            }
         }
     }
     private func exportBackup() {
@@ -5360,20 +5358,25 @@ struct SettingsView: View {
             message = "导出失败：\(error.localizedDescription)"
         }
     }
-    private func importBackup(_ result: Result<[URL], Error>) {
-        switch result {
-        case .failure(let error):
-            message = "导入失败：\(error.localizedDescription)"
-        case .success(let urls):
+    // Same route as local audio import: the system picker copies the
+    // file into the sandbox first (iCloud files included). The SwiftUI
+    // fileImporter stacked with the share sheet, car-mode cover and
+    // alert on this page swallowed the pick, so the backup never read.
+    private func pickBackupFile() {
+        LocalAudioPicker.present(types: [.json, .plainText, .data],
+                                 multiple: false) { urls in
             guard let url = urls.first else { return }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try Data(contentsOf: url)
-                let outcome = try Library.shared.importBackup(data: data)
-                message = outcome.summary
-            } catch {
-                message = "导入失败：\(error.localizedDescription)"
+            Task { @MainActor in
+                // Let the picker finish dismissing before the alert,
+                // or the result dialog is swallowed with it.
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                do {
+                    let data = try Data(contentsOf: url)
+                    let outcome = try Library.shared.importBackup(data: data)
+                    message = outcome.summary
+                } catch {
+                    message = "导入失败：\(error.localizedDescription)"
+                }
             }
         }
     }

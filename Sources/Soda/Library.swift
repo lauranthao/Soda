@@ -224,9 +224,13 @@ extension Library {
 
     @discardableResult
     func importBackup(data: Data) throws -> SodaImportResult {
+        // Files passed through chat apps can gain a UTF-8 BOM,
+        // which JSONDecoder rejects outright.
+        var payload = data
+        if payload.starts(with: [0xEF, 0xBB, 0xBF]) { payload = payload.dropFirst(3) }
         let backup: SodaBackup
         do {
-            backup = try JSONDecoder().decode(SodaBackup.self, from: data)
+            backup = try JSONDecoder().decode(SodaBackup.self, from: payload)
         } catch {
             throw SodaBackupError.damaged
         }
