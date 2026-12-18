@@ -926,7 +926,7 @@ struct LibraryView: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let ext = url.pathExtension.lowercased()
-        guard ["mp3", "flac", "m4a", "wav", "aac", "aiff", "alac", "caf"].contains(ext) else { return false }
+        guard ["mp3", "flac", "m4a", "wav", "aac", "aiff", "aif", "alac", "caf", "mp4", "mov", "ogg", "opus"].contains(ext) else { return false }
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -935,15 +935,16 @@ struct LibraryView: View {
             let stem = url.deletingPathExtension().lastPathComponent
             dest = dir.appendingPathComponent("\(stem)-\(Int(Date().timeIntervalSince1970)).\(ext)")
         }
-        // iCloud files may not be downloaded yet; coordinate the read so the
-        // system fetches the file instead of copyItem failing silently.
+        // Read the bytes while the security scope is held, then write them
+        // out. Coordinated reads of scoped picker URLs lose the scope and
+        // fail after selection, which looked like nothing happened.
         let copied: Bool = await Task.detached(priority: .userInitiated) {
-            var coordError: NSError?
-            var ok = false
-            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { readURL in
-                ok = (try? FileManager.default.copyItem(at: readURL, to: dest)) != nil
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url), !data.isEmpty {
+                return (try? data.write(to: dest, options: .atomic)) != nil
             }
-            return ok
+            return (try? FileManager.default.copyItem(at: url, to: dest)) != nil
         }.value
         guard copied else { return false }
         var name = url.deletingPathExtension().lastPathComponent
