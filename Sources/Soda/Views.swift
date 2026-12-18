@@ -424,6 +424,13 @@ struct SongRow: View {
                 Text(song.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
                     .foregroundStyle(player.current?.id == song.id ? sodaColor : .primary)
                 Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                if let fraction = player.downloadProgress[song.id] {
+                    HStack(spacing: 6) {
+                        ProgressView(value: fraction).frame(width: 90)
+                        Text("下载中 \(Int(fraction * 100))%")
+                            .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
             }
             Spacer()
             if player.current?.id == song.id, index == nil {
@@ -915,6 +922,24 @@ struct SongListView: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets())
                     }
+                    if downloading {
+                        Section {
+                            let current = songs.compactMap { player.downloadProgress[$0.id] }.first ?? 0
+                            let overall = downloadTotal > 0
+                                ? (Double(downloadDone) + current) / Double(downloadTotal) : 0
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text("批量下载 \(downloadDone)/\(downloadTotal) 首")
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text("\(Int(overall * 100))%")
+                                        .font(.subheadline).monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
+                                ProgressView(value: overall)
+                            }
+                        }
+                    }
                     Section {
                         if albumStyle {
                             ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
@@ -940,7 +965,7 @@ struct SongListView: View {
                         } label: { Label("收藏整张专辑", systemImage: "heart") }
                     }
                     Button { batchDownload() } label: {
-                        Label(downloading ? "下载中 \(downloadDone)/\(downloadTotal)" : "批量下载全部",
+                        Label(downloading ? "下载中 \(downloadDone)/\(downloadTotal) · \(downloadTotal > 0 ? Int(Double(downloadDone) / Double(downloadTotal) * 100) : 0)%" : "批量下载全部",
                               systemImage: "arrow.down.circle")
                     }.disabled(downloading)
                 } label: { Image(systemName: "ellipsis.circle") }

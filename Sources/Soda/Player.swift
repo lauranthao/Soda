@@ -978,10 +978,47 @@ final class Player: ObservableObject {
         }
     }
 
+    /// Live download fraction per song id, 0...1, for progress UI.
+    @Published var downloadProgress: [String: Double] = [:]
+
     func download(_ song: Song) async throws -> Song {
+        downloadProgress[song.id] = 0
+        defer { downloadProgress[song.id] = nil }
         let url = try await resolver.resolve(song: song, token: downloadQuality.rawValue)
         if url.isFileURL { return song }
-        let (tmp, _) = try await URLSession.shared.download(from: url)
+        let tmp: URL = try await withCheckedThrowingContinuation { continuation in
+            let task = URLSession.shared.downloadTask(with: url) { tmp, _, error in
+                if let error { continuation.resume(throwing: error) }
+                else if let tmp {
+                    // The temp file dies when this handler returns;
+                    // move it aside first.
+                    let keep = FileManager.default.temporaryDirectory
+                        .appendingPathComponent(UUID().uuidString)
+                    do {
+                        try FileManager.default.moveItem(at: tmp, to: keep)
+                        continuation.resume(returning: keep)
+                    } catch { continuation.resume(throwing: error) }
+                } else {
+                    continuation.resume(throwing: SodaError.message("下载失败"))
+                }
+            }
+            let observation = task.progress.observe(\.fractionCompleted) { progress, _ in
+                let value = progress.fractionCompleted
+                Task { @MainActor [weak self] in
+                    if self?.downloadProgress[song.id] != nil {
+                        self?.downloadProgress[song.id] = value
+                    }
+                }
+            }
+            // Keep the observation alive until the task ends.
+            task.resume()
+            Task {
+                while task.state == .running || task.state == .suspended {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+                _ = observation
+            }
+        }
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Downloads", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
