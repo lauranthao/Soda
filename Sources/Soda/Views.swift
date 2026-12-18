@@ -4,6 +4,7 @@ import AVKit
 import MediaPlayer
 import UniformTypeIdentifiers
 import CoreImage
+import PhotosUI
 
 let sodaColor = Color(red: 0.925, green: 0.286, blue: 0.286) // accent #EC4949
 let sodaDeep = Color(red: 0.788, green: 0.161, blue: 0.161) // #C92929
@@ -969,6 +970,9 @@ struct LibraryView: View {
     @State private var newName = ""
     @State private var showFileImporter = false
     @State private var message: String?
+    @State private var coverTargetID: String?
+    @State private var showCoverPicker = false
+    @State private var coverItem: PhotosPickerItem?
     var body: some View {
         NavigationStack {
             List {
@@ -990,7 +994,12 @@ struct LibraryView: View {
                     ForEach(library.playlists) { playlist in
                         NavigationLink { SongListView(title: playlist.name, songs: playlist.songs) } label: {
                             HStack(spacing: 12) {
-                                if let first = playlist.songs.first {
+                                if let coverFile = playlist.coverFile,
+                                   let image = UIImage(contentsOfFile: Library.coverURL(coverFile).path) {
+                                    Image(uiImage: image).resizable().scaledToFill()
+                                        .frame(width: 52, height: 52).clipped()
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                } else if let first = playlist.songs.first {
                                     CoverView(song: first, size: 52)
                                 } else {
                                     ZStack {
@@ -1003,6 +1012,17 @@ struct LibraryView: View {
                                     Text("\(playlist.songs.count) 首").font(.subheadline).foregroundStyle(.secondary)
                                 }
                             }.padding(.vertical, 2)
+                        }
+                        .contextMenu {
+                            Button {
+                                coverTargetID = playlist.id
+                                showCoverPicker = true
+                            } label: { Label("更换封面", systemImage: "photo") }
+                            if playlist.coverFile != nil {
+                                Button(role: .destructive) {
+                                    library.clearPlaylistCover(playlist.id)
+                                } label: { Label("恢复默认封面", systemImage: "arrow.uturn.backward") }
+                            }
                         }
                     }
                     .onDelete { offsets in
@@ -1020,6 +1040,20 @@ struct LibraryView: View {
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.large)
             .sheet(isPresented: $showImport) { ImportView() }
+            .photosPicker(isPresented: $showCoverPicker, selection: $coverItem, matching: .images)
+            .onChange(of: coverItem) { item in
+                guard let item, let target = coverTargetID else { return }
+                Task { @MainActor in
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let image = UIImage(data: data),
+                       let jpeg = image.jpegData(compressionQuality: 0.85) {
+                        library.setPlaylistCover(target, jpeg: jpeg)
+                    } else {
+                        message = "封面读取失败，换一张试试"
+                    }
+                    coverItem = nil; coverTargetID = nil
+                }
+            }
             .alert("新建歌单", isPresented: $showCreate) {
                 TextField("歌单名", text: $newName)
                 Button("取消", role: .cancel) { newName = "" }
@@ -1816,7 +1850,7 @@ struct PlayerView: View {
               let image = await CoverCache.shared.image(for: song.cover),
               let cg = image.cgImage else { return }
         let colors = await Task.detached(priority: .utility) {
-            Self.averageColors(cg)
+            AmbientTheme.averageColors(cg)
         }.value
         guard player.current?.id == song.id, let colors else { return }
         backdropPrimary = colors.0

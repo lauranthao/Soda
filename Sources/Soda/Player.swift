@@ -55,6 +55,9 @@ final class Player: ObservableObject {
     }
     private let eqState = EQState()
     @Published var repeatOne = false
+    /// Remote-command playback rate; 1 is normal speed.
+    @Published var playbackRate: Double = 1
+    private var seekTask: Task<Void, Never>?
     @Published var autoMix = UserDefaults.standard.bool(forKey: "autoMix") {
         didSet { UserDefaults.standard.set(autoMix, forKey: "autoMix"); if !autoMix { cancelMix() } }
     }
@@ -340,8 +343,8 @@ final class Player: ObservableObject {
         info[MPMediaItemPropertyArtist] = formatted.artist
         info[MPMediaItemPropertyAlbumTitle] = current.album
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, duration > 0 ? min(position, duration) : position)
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
-        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? playbackRate : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = playbackRate
         MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -377,7 +380,7 @@ final class Player: ObservableObject {
                     if self.wasPlayingBeforeInterruption, shouldResume {
                         self.wantsPlay = true
                         self.recoverAudio()
-                        self.av?.play()
+                        self.playAtRate()
                         self.isPlaying = true
                         self.updateNowPlaying()
                     }
@@ -487,7 +490,7 @@ final class Player: ObservableObject {
                 await seekPrecise(item: item, to: resumeAt)
                 position = resumeAt
             }
-            if autoplay { av?.play() }
+            if autoplay { playAtRate() }
             isPlaying = autoplay; isLoading = false; starting = false
             if countPlay { onPlay?(song) }
             watch(item)
@@ -588,7 +591,7 @@ final class Player: ObservableObject {
             Task { @MainActor in
                 guard let self, let item, self.av?.currentItem === item, self.wantsPlay else { return }
                 self.isLoading = true
-                self.av?.play()
+                self.playAtRate()
             }
         }
         statusObservation?.invalidate()
@@ -623,7 +626,7 @@ final class Player: ObservableObject {
             if Date().timeIntervalSince(lastNudgeAt) >= 3 {
                 lastNudgeAt = Date()
                 recoverAudio()
-                av?.play()
+                playAtRate()
             }
         }
         if stalledFor >= 10 {
@@ -797,7 +800,7 @@ final class Player: ObservableObject {
             cancelMix(); av.pause(); isPlaying = false; wantsPlay = false; isLoading = false
             let now = av.currentTime().seconds
             if now.isFinite { position = now }
-        } else { recoverAudio(); av.play(); isPlaying = true; wantsPlay = true; lastAdvanceAt = Date() }
+        } else { recoverAudio(); av.rate = Float(playbackRate); isPlaying = true; wantsPlay = true; lastAdvanceAt = Date() }
         positionStamp = Date(); lastPositionPublish = position
         refreshActiveLyric(at: position)
         savePlaybackPosition(force: true)
@@ -862,7 +865,7 @@ final class Player: ObservableObject {
     private func recoverAudio() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
         try? AVAudioSession.sharedInstance().setActive(true)
-        if isPlaying { av?.play() }
+        if isPlaying { playAtRate() }
     }
     private func updateNowPlaying() {
         guard let current else { return }
@@ -872,8 +875,8 @@ final class Player: ObservableObject {
             MPMediaItemPropertyArtist: formatted.artist,
             MPMediaItemPropertyAlbumTitle: current.album,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, duration > 0 ? min(position, duration) : position),
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? playbackRate : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: playbackRate,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         publishedLyric = currentLyricLine()
@@ -927,8 +930,8 @@ final class Player: ObservableObject {
             merged[MPMediaItemPropertyAlbumTitle] = song.album
             self.publishedLyric = self.currentLyricLine()
             merged[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, self.duration > 0 ? min(self.position, self.duration) : self.position)
-            merged[MPNowPlayingInfoPropertyPlaybackRate] = self.isPlaying ? 1.0 : 0.0
-            merged[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+            merged[MPNowPlayingInfoPropertyPlaybackRate] = self.isPlaying ? playbackRate : 0.0
+            merged[MPNowPlayingInfoPropertyDefaultPlaybackRate] = playbackRate
             if self.duration > 0 { merged[MPMediaItemPropertyPlaybackDuration] = self.duration }
             guard self.current?.id == song.id else { return }
             MPNowPlayingInfoCenter.default().nowPlayingInfo = merged
@@ -957,26 +960,136 @@ final class Player: ObservableObject {
             updateNowPlaying(); return
         }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, duration > 0 ? min(position, duration) : position)
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
-        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = 1.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? playbackRate : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = playbackRate
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         publishedDuration = duration; publishedPlaying = isPlaying
     }
+    private func playAtRate() { av?.rate = Float(playbackRate) }
+
+    /// Headset / lock screen / Control Center remote commands.
+    /// Wired and Bluetooth headsets map one press to
+    /// togglePlayPause, two presses to next, three to previous,
+    /// and press-and-hold to seek; every command the system
+    /// offers is wired so no press lands nowhere.
     private func setupRemote() {
         let c = MPRemoteCommandCenter.shared()
+        c.playCommand.isEnabled = true
         c.playCommand.addTarget { [weak self] _ in Task { @MainActor in if self?.isPlaying == false { self?.toggle() } }; return .success }
+        c.pauseCommand.isEnabled = true
         c.pauseCommand.addTarget { [weak self] _ in Task { @MainActor in if self?.isPlaying == true { self?.toggle() } }; return .success }
+        c.togglePlayPauseCommand.isEnabled = true
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in Task { @MainActor in self?.toggle() }; return .success }
+        c.stopCommand.isEnabled = true
+        c.stopCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isPlaying else { return }
+                self.toggle(); self.seek(0)
+            }
+            return .success
+        }
+        c.nextTrackCommand.isEnabled = true
         c.nextTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.next() }; return .success }
+        c.previousTrackCommand.isEnabled = true
         c.previousTrackCommand.addTarget { [weak self] _ in Task { @MainActor in self?.previous() }; return .success }
+        c.skipForwardCommand.isEnabled = true
+        c.skipForwardCommand.preferredIntervals = [15]
+        c.skipForwardCommand.addTarget { [weak self] event in
+            let step = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
+            Task { @MainActor in
+                guard let self else { return }
+                self.seek(min(self.position + step, self.duration > 0 ? self.duration : self.position + step))
+            }
+            return .success
+        }
+        c.skipBackwardCommand.isEnabled = true
+        c.skipBackwardCommand.preferredIntervals = [15]
+        c.skipBackwardCommand.addTarget { [weak self] event in
+            let step = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
+            Task { @MainActor in
+                guard let self else { return }
+                self.seek(max(self.position - step, 0))
+            }
+            return .success
+        }
+        c.seekForwardCommand.isEnabled = true
+        c.seekForwardCommand.addTarget { [weak self] event in
+            guard let e = event as? MPSeekCommandEvent else { return .commandFailed }
+            Task { @MainActor in self?.holdSeek(forward: true, begin: e.type == .beginSeeking) }
+            return .success
+        }
+        c.seekBackwardCommand.isEnabled = true
+        c.seekBackwardCommand.addTarget { [weak self] event in
+            guard let e = event as? MPSeekCommandEvent else { return .commandFailed }
+            Task { @MainActor in self?.holdSeek(forward: false, begin: e.type == .beginSeeking) }
+            return .success
+        }
         c.changePlaybackPositionCommand.isEnabled = true
         c.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             Task { @MainActor in self?.seek(e.positionTime) }
             return .success
         }
+        c.changePlaybackRateCommand.isEnabled = true
+        c.changePlaybackRateCommand.supportedPlaybackRates = [0.5, 0.75, 1, 1.25, 1.5, 2]
+        c.changePlaybackRateCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangePlaybackRateCommandEvent else { return .commandFailed }
+            Task { @MainActor in
+                guard let self else { return }
+                self.playbackRate = Double(e.playbackRate)
+                if self.isPlaying { self.playAtRate() }
+                self.publishProgress()
+            }
+            return .success
+        }
+        c.changeShuffleModeCommand.isEnabled = true
+        c.changeShuffleModeCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangeShuffleModeCommandEvent else { return .commandFailed }
+            Task { @MainActor in self?.shuffle = e.shuffleType != .off }
+            return .success
+        }
+        c.changeRepeatModeCommand.isEnabled = true
+        c.changeRepeatModeCommand.addTarget { [weak self] event in
+            guard let e = event as? MPChangeRepeatModeCommandEvent else { return .commandFailed }
+            Task { @MainActor in self?.repeatOne = e.repeatType == .one }
+            return .success
+        }
+        c.likeCommand.isEnabled = true
+        c.likeCommand.localizedTitle = "我喜欢"
+        c.likeCommand.addTarget { [weak self] event in
+            Task { @MainActor in
+                guard let self, let current = self.current else { return }
+                let liked = Library.shared.isLiked(current)
+                if (event as? MPFeedbackCommandEvent)?.isNegative == true {
+                    if liked { Library.shared.toggleLike(current) }
+                } else if !liked {
+                    Library.shared.toggleLike(current)
+                }
+                c.likeCommand.isActive = Library.shared.isLiked(current)
+            }
+            return .success
+        }
     }
+
+    /// Press-and-hold seek from a headset: step every 0.4s
+    /// until the system reports the press ended.
+    private func holdSeek(forward: Bool, begin: Bool) {
+        seekTask?.cancel(); seekTask = nil
+        guard begin else { return }
+        seekTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let target = forward
+                    ? min(self.position + 10, self.duration > 0 ? self.duration : self.position + 10)
+                    : max(self.position - 10, 0)
+                self.seek(target)
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+        }
+    }
+
 
     /// Live download fraction per song id, 0...1, for progress UI.
     @Published var downloadProgress: [String: Double] = [:]

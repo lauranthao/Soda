@@ -68,7 +68,31 @@ final class Library: ObservableObject {
             playlists[i].songs.append(song); save()
         }
     }
-    func deletePlaylist(_ id: String) { playlists.removeAll { $0.id == id }; save() }
+    func deletePlaylist(_ id: String) {
+        if let cover = playlists.first(where: { $0.id == id })?.coverFile {
+            try? FileManager.default.removeItem(at: Self.coverURL(cover))
+        }
+        playlists.removeAll { $0.id == id }; save()
+    }
+    static func coverURL(_ name: String) -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("playlist-covers").appendingPathComponent(name)
+    }
+    func setPlaylistCover(_ id: String, jpeg: Data) {
+        guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
+        let name = id + ".jpg"
+        let url = Self.coverURL(name)
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard (try? jpeg.write(to: url, options: .atomic)) != nil else { return }
+        playlists[i].coverFile = name; save()
+    }
+    func clearPlaylistCover(_ id: String) {
+        guard let i = playlists.firstIndex(where: { $0.id == id }),
+              let cover = playlists[i].coverFile else { return }
+        try? FileManager.default.removeItem(at: Self.coverURL(cover))
+        playlists[i].coverFile = nil; save()
+    }
     func addDownload(_ song: Song) {
         downloads.removeAll { $0.id == song.id }
         downloads.insert(song, at: 0); save()

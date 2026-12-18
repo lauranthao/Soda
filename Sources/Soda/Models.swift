@@ -40,6 +40,8 @@ struct Playlist: Identifiable, Codable, Equatable {
     var id: String = UUID().uuidString
     var name: String
     var songs: [Song] = []
+    /// Custom cover image file name under Documents/playlist-covers.
+    var coverFile: String? = nil
 }
 
 enum Quality: String, CaseIterable, Identifiable {

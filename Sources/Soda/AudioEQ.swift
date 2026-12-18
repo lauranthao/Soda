@@ -3,7 +3,7 @@ import AVFoundation
 import MediaToolbox
 
 enum EQPreset: String, CaseIterable, Identifiable {
-    case off, bass, vocal, bright, pop, classical
+    case off, pop, rock, jazz, classical, bass, vocal, bright, electronic, acoustic
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -13,6 +13,10 @@ enum EQPreset: String, CaseIterable, Identifiable {
         case .bright: return "明亮"
         case .pop: return "流行"
         case .classical: return "古典"
+        case .rock: return "摇滚"
+        case .jazz: return "爵士"
+        case .electronic: return "电子"
+        case .acoustic: return "原声"
         }
     }
     // Gains in dB at 60 / 230 / 910 / 3600 / 14000 Hz.
@@ -24,6 +28,10 @@ enum EQPreset: String, CaseIterable, Identifiable {
         case .bright: return [0, 0, 1, 4, 6]
         case .pop: return [4, 2, 0, 3, 4]
         case .classical: return [3, 1, 0, 2, 3]
+        case .rock: return [5, 3, -1, 3, 5]
+        case .jazz: return [3, 2, 2, 2, 3]
+        case .electronic: return [6, 3, 0, 2, 5]
+        case .acoustic: return [3, 2, 3, 3, 2]
         }
     }
 }
