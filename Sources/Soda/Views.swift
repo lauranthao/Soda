@@ -2207,8 +2207,11 @@ struct PlayerView: View {
                 if song.localFile == nil {
                     Button {
                         Task {
-                            if let saved = try? await player.download(song) {
-                                library.addDownload(saved)
+                            do {
+                                library.addDownload(try await player.download(song))
+                                artistMessage = "已下载"
+                            } catch {
+                                artistMessage = error.localizedDescription
                             }
                         }
                     } label: { Label("下载", systemImage: "arrow.down.circle") }

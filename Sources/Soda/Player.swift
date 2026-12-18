@@ -984,19 +984,62 @@ final class Player: ObservableObject {
     func download(_ song: Song) async throws -> Song {
         downloadProgress[song.id] = 0
         defer { downloadProgress[song.id] = nil }
-        let url = try await resolver.resolve(song: song, token: downloadQuality.rawValue)
+        if let local = song.localFile,
+           FileManager.default.fileExists(atPath: local) { return song }
+        // Same routes as playback, in order: the chosen download
+        // tier fresh (never a cached playback address that may
+        // have expired), then each lower tier, then the strict
+        // same-song search. A tier that cannot be had steps down
+        // instead of failing the whole download.
+        let tiers: [Quality] = [.master, .hires, .lossless, .high, .standard]
+        let startTier = tiers.firstIndex(of: downloadQuality) ?? 0
+        var reasons: [String] = []
+        for tier in tiers[startTier...] {
+            do {
+                let url = try await resolver.resolve(
+                    song: song, token: tier.rawValue, fresh: true)
+                return try await fetchDownload(song, from: url)
+            } catch {
+                reasons.append("\(tier.name)：\(error.localizedDescription)")
+            }
+        }
+        do {
+            let url = try await resolver.resolveCross(
+                song: song, token: Quality.high.rawValue)
+            return try await fetchDownload(song, from: url)
+        } catch {
+            reasons.append("同歌兜底：\(error.localizedDescription)")
+        }
+        throw SodaError.message(
+            "下载失败，已试\(reasons.count)条线路。\(reasons.last ?? "")")
+    }
+
+    private func fetchDownload(_ song: Song, from url: URL) async throws -> Song {
         if url.isFileURL { return song }
-        let tmp: URL = try await withCheckedThrowingContinuation { continuation in
-            let task = URLSession.shared.downloadTask(with: url) { tmp, _, error in
+        var request = URLRequest(url: url, timeoutInterval: 120)
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+            forHTTPHeaderField: "User-Agent")
+        let host = url.host ?? ""
+        if host.contains("126.net") || host.contains("music.163") {
+            request.setValue("https://music.163.com/", forHTTPHeaderField: "Referer")
+        } else if host.contains("gtimg.cn") || host.contains("qq.com") {
+            request.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+        } else if host.contains("kugou") {
+            request.setValue("https://www.kugou.com/", forHTTPHeaderField: "Referer")
+        } else if host.contains("kuwo") {
+            request.setValue("https://www.kuwo.cn/", forHTTPHeaderField: "Referer")
+        }
+        let (tmp, response): (URL, URLResponse) =
+            try await withCheckedThrowingContinuation { continuation in
+            let task = URLSession.shared.downloadTask(with: request) { tmp, response, error in
                 if let error { continuation.resume(throwing: error) }
-                else if let tmp {
-                    // The temp file dies when this handler returns;
-                    // move it aside first.
+                else if let tmp, let response {
                     let keep = FileManager.default.temporaryDirectory
                         .appendingPathComponent(UUID().uuidString)
                     do {
                         try FileManager.default.moveItem(at: tmp, to: keep)
-                        continuation.resume(returning: keep)
+                        continuation.resume(returning: (keep, response))
                     } catch { continuation.resume(throwing: error) }
                 } else {
                     continuation.resume(throwing: SodaError.message("下载失败"))
@@ -1010,7 +1053,6 @@ final class Player: ObservableObject {
                     }
                 }
             }
-            // Keep the observation alive until the task ends.
             task.resume()
             Task {
                 while task.state == .running || task.state == .suspended {
@@ -1019,11 +1061,33 @@ final class Player: ObservableObject {
                 _ = observation
             }
         }
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            try? FileManager.default.removeItem(at: tmp)
+            throw SodaError.message("下载地址返回 \(http.statusCode)")
+        }
+        let bytes = (try? FileManager.default.attributesOfItem(
+            atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
+        // An error page or a preview fragment is not a download:
+        // a full song at even 128k runs about 16KB per second.
+        let minimum: Int64 = song.durationMS > 0
+            ? max(300_000, Int64(song.durationMS / 1000) * 8_000)
+            : 300_000
+        guard bytes >= minimum else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw SodaError.message(
+                "只拿到 \(bytes / 1024)KB，像是试听片段或错误页")
+        }
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Downloads", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let ext = url.pathExtension.isEmpty ? "mp3" : url.pathExtension
-        let dest = dir.appendingPathComponent("\(song.platform.rawValue)-\(song.handle).\(ext)")
+        let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
+        let ext = allowed.contains(url.pathExtension.lowercased())
+            ? url.pathExtension.lowercased() : "mp3"
+        let safeHandle = song.handle.components(
+            separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }.joined(separator: "-")
+        let dest = dir.appendingPathComponent(
+            "\(song.platform.rawValue)-\(safeHandle.isEmpty ? UUID().uuidString : safeHandle).\(ext)")
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
         var saved = song; saved.localFile = dest.path
