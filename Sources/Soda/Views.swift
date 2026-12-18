@@ -140,13 +140,9 @@ struct ContentView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @State private var showPlayer = false
+    @State private var selectedTab = 0
     var body: some View {
-        TabView {
-            SearchView().tabItem { Label("搜索", systemImage: "magnifyingglass") }
-            RoamView().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }
-            LibraryView().tabItem { Label("资料库", systemImage: "music.note.list") }
-            SettingsView().tabItem { Label("设置", systemImage: "gearshape") }
-        }
+        tabInterface
         .tint(sodaColor)
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
@@ -154,6 +150,30 @@ struct ContentView: View {
         .alert("提示", isPresented: Binding(get: { player.error != nil }, set: { if !$0 { player.error = nil } })) {
             Button("好") { player.error = nil }
         } message: { Text(player.error ?? "") }
+    }
+
+    // iOS 26: system tab bar capsule that minimizes on scroll down,
+    // with the mini player riding as the bottom accessory — inline
+    // beside the minimized bar, expanded above it otherwise. Search
+    // stays inside the one capsule (no detached search circle).
+    @ViewBuilder
+    private var tabInterface: some View {
+        if #available(iOS 26.0, *) {
+            TabView(selection: $selectedTab) {
+                Tab("搜索", systemImage: "magnifyingglass", value: 0) { SearchView() }
+                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { RoamView() }
+                Tab("资料库", systemImage: "music.note.list", value: 2) { LibraryView() }
+                Tab("设置", systemImage: "gearshape", value: 3) { SettingsView() }
+            }
+            .tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            TabView(selection: $selectedTab) {
+                SearchView().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
+                RoamView().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
+                LibraryView().tabItem { Label("资料库", systemImage: "music.note.list") }.tag(2)
+                SettingsView().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
+            }
+        }
     }
 }
 
