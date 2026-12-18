@@ -41,6 +41,21 @@ enum Net {
               let dict = obj as? [String: Any] else { throw SodaError.message("数据无法识别") }
         return dict
     }
+    static func text(_ url: URL, headers: [String: String] = [:],
+                     timeout: TimeInterval = 12) async throws -> String {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+                     forHTTPHeaderField: "User-Agent")
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let (data, response) = try await session.data(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw SodaError.message("请求失败（\(http.statusCode)）")
+        }
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw SodaError.message("数据无法识别")
+        }
+        return text
+    }
     static func dict(_ v: Any?) -> [String: Any] { v as? [String: Any] ?? [:] }
     static func list(_ v: Any?) -> [[String: Any]] { v as? [[String: Any]] ?? [] }
     static func str(_ v: Any?) -> String {
@@ -331,7 +346,41 @@ enum SearchService {
             return try await qqPlaylist(id)
         }
         if trimmed.contains("kugou.com") {
-            throw SodaError.message("酷狗链接请复制歌单歌曲文本导入，或用网易/QQ链接")
+            guard let id = firstMatch(trimmed, pattern: #"special/single/(\d+)"#)
+                    ?? firstMatch(trimmed, pattern: #"plist/list/(\d+)"#)
+                    ?? firstMatch(trimmed, pattern: #"specialid=(\d+)"#)
+            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            return try await kugouPlaylist(id)
+        }
+        if trimmed.contains("kuwo.cn") || trimmed.contains("bodian") {
+            guard let id = firstMatch(trimmed, pattern: #"pid=(\d+)"#)
+                    ?? firstMatch(trimmed, pattern: #"playlist_detail/(\d+)"#)
+                    ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
+                    ?? firstMatch(trimmed, pattern: #"id=(\d+)"#)
+            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            return try await kuwoPlaylist(id, bodian: trimmed.contains("bodian"))
+        }
+        if trimmed.contains("douyin.com/qishui") || trimmed.contains("qishui") {
+            guard let id = firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
+            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            return try await qishuiPlaylist(id)
+        }
+        if trimmed.contains("migu.cn") {
+            // Verified 2026-12-18: the public endpoints answer
+            // "request not supported" without a login session, and
+            // the share page is an empty app shell. Say so plainly
+            // instead of matching the link text as song lines.
+            throw SodaError.message("咪咕歌单暂时读不到：公开接口要登录才能读，换个平台链接或粘贴歌曲文本")
+        }
+        if trimmed.contains("spotify.com") || trimmed.contains("spotify:") {
+            guard let id = firstMatch(trimmed, pattern: #"playlist[/:]([A-Za-z0-9]+)"#)
+            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            return try await spotifyPlaylist(id)
+        }
+        if trimmed.contains("youtube.com") || trimmed.contains("youtu.be") {
+            guard let id = firstMatch(trimmed, pattern: #"list=([A-Za-z0-9_-]+)"#)
+            else { throw SodaError.message("没找到歌单 ID，链接里要有 list=") }
+            return try await youtubePlaylist(id)
         }
         // Text lines: "歌名 - 歌手" per line, unified search match.
         let lines = trimmed.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -395,6 +444,165 @@ enum SearchService {
         }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
         return Playlist(name: Net.str(cd["dissname"]).isEmpty ? "导入歌单" : Net.str(cd["dissname"]), songs: songs)
+    }
+
+
+    /// KuGou playlist page embeds its songs as a JSON array.
+    static func kugouPlaylist(_ id: String) async throws -> Playlist {
+        let html = try await Net.text(URL(string: "https://www.kugou.com/yy/special/single/\(id).html")!)
+        guard let start = html.range(of: "data=[") else {
+            throw SodaError.message("歌单为空或无法读取")
+        }
+        var depth = 0; var end: String.Index?
+        var idx = html.index(before: start.upperBound)
+        while idx < html.endIndex {
+            let ch = html[idx]
+            if ch == "[" { depth += 1 }
+            if ch == "]" { depth -= 1; if depth == 0 { end = idx; break } }
+            idx = html.index(after: idx)
+        }
+        guard let end,
+              let data = String(html[html.index(before: start.upperBound)...end]).data(using: .utf8),
+              let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+        else { throw SodaError.message("歌单为空或无法读取") }
+        let songs = list.map { item in
+            var cover = Net.str(Net.dict(item["trans_param"])["union_cover"])
+            cover = cover.replacingOccurrences(of: "{size}", with: "400")
+            let artist = Net.str(item["author_name"]).isEmpty
+                ? Net.str(item["singername"]) : Net.str(item["author_name"])
+            return Song(name: Net.str(item["songname"]), artist: artist,
+                        album: Net.str(item["album_name"]),
+                        cover: cover.isEmpty ? nil : cover,
+                        durationMS: Net.int(item["timelength"]),
+                        platform: .kugou, handle: Net.str(item["hash"]))
+        }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
+        guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
+        var name = firstMatch(html, pattern: #"<title>(.*?)_精选集"#) ?? ""
+        if name.isEmpty { name = firstMatch(html, pattern: #"<title>(.*?)</title>"#) ?? "" }
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+    }
+
+    /// KuWo playlist detail; Bodian shares the same catalog ids.
+    static func kuwoPlaylist(_ id: String, bodian: Bool) async throws -> Playlist {
+        var songs: [Song] = []
+        var name = ""
+        var total = Int.max
+        var page = 1
+        while songs.count < total && page <= 20 {
+            let url = Net.url("https://wapi.kuwo.cn/api/www/playlist/playListInfo",
+                              [("pid", id), ("pn", "\(page)"), ("rn", "100")])
+            let json = try await Net.json(url, headers: ["Referer": "https://www.kuwo.cn/"])
+            let data = Net.dict(json["data"])
+            if name.isEmpty { name = Net.str(data["name"]) }
+            total = Net.int(data["total"])
+            let list = Net.list(data["musicList"])
+            if list.isEmpty { break }
+            songs += list.map { item in
+                Song(name: Net.str(item["name"]), artist: Net.str(item["artist"]),
+                     album: Net.str(item["album"]),
+                     cover: Net.str(item["pic"]).isEmpty ? nil : Net.str(item["pic"]),
+                     durationMS: Net.int(item["duration"]) * 1000,
+                     platform: bodian ? .bodian : .kuwo,
+                     handle: Net.str(item["rid"]))
+            }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
+            page += 1
+        }
+        guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+    }
+
+    /// Qishui playlist page is server-rendered with a track table.
+    /// No track ids are exposed, so songs carry name/artist/duration
+    /// and playback finds the same recording by strict match.
+    static func qishuiPlaylist(_ id: String) async throws -> Playlist {
+        let html = try await Net.text(
+            URL(string: "https://www.douyin.com/qishui/playlist/\(id)")!)
+        let pattern = #"track-name">([^<]+)(?:<!-- -->)?\s*(?:<span[^>]*>[^<]*</span>)?</td><td class="artist-name">([^<]*)</td><td class="album-name">([^<]*)</td><td>(\d+):(\d+)</td>"#
+        guard let re = try? NSRegularExpression(pattern: pattern) else {
+            throw SodaError.message("歌单为空或无法读取")
+        }
+        var songs: [Song] = []
+        for m in re.matches(in: html, range: NSRange(html.startIndex..., in: html)) {
+            func group(_ i: Int) -> String {
+                guard let r = Range(m.range(at: i), in: html) else { return "" }
+                return String(html[r]).trimmingCharacters(in: .whitespaces)
+            }
+            let name = group(1), artist = group(2)
+            guard !name.isEmpty else { continue }
+            let duration = (Int(group(4)) ?? 0) * 60 + (Int(group(5)) ?? 0)
+            songs.append(Song(name: name, artist: artist, album: group(3),
+                              durationMS: duration * 1000, platform: .qishui,
+                              handle: "import:\(name)-\(artist)"))
+        }
+        guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
+        var name = firstMatch(html, pattern: #"<title[^>]*>(.*?)\s*-\s*汽水音乐</title>"#) ?? ""
+        if name.isEmpty { name = "导入歌单" }
+        return Playlist(name: name, songs: songs)
+    }
+
+    /// Spotify public playlist embed page carries its track list
+    /// as JSON (first ~100 tracks). Playback matches the same
+    /// recording on the built-in lines.
+    static func spotifyPlaylist(_ id: String) async throws -> Playlist {
+        let html = try await Net.text(
+            URL(string: "https://open.spotify.com/embed/playlist/\(id)")!)
+        guard let jsonText = firstMatch(html, pattern: #"__NEXT_DATA__"[^>]*>(.*?)</script>"#),
+              let data = jsonText.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { throw SodaError.message("歌单为空或无法读取，确认歌单是公开的") }
+        let entity = Net.dict(Net.dict(Net.dict(Net.dict(
+            Net.dict(root["props"])["pageProps"])["state"])["data"])["entity"])
+        let songs = Net.list(entity["trackList"]).map { item in
+            let uri = Net.str(item["uri"])
+            return Song(name: Net.str(item["title"]), artist: Net.str(item["subtitle"]),
+                        durationMS: Net.int(item["duration"]), platform: .spotify,
+                        handle: uri.split(separator: ":").last.map(String.init) ?? uri)
+        }.filter { !$0.name.isEmpty }
+        guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取，确认歌单是公开的") }
+        let name = Net.str(entity["name"])
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+    }
+
+    /// YouTube / YouTube Music share the same playlist ids; the
+    /// public feed lists the first 15 entries with title + author.
+    /// Playback matches the same recording on the built-in lines.
+    static func youtubePlaylist(_ id: String) async throws -> Playlist {
+        let xml = try await Net.text(Net.url(
+            "https://www.youtube.com/feeds/videos.xml", [("playlist_id", id)]))
+        func unescape(_ text: String) -> String {
+            text.replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&#39;", with: "'")
+        }
+        let name = unescape(firstMatch(xml, pattern: #"<title>(.*?)</title>"#) ?? "")
+        guard let re = try? NSRegularExpression(
+            pattern: #"<entry>.*?<yt:videoId>([^<]+)</yt:videoId>.*?<title>(.*?)</title>.*?<author>\s*<name>(.*?)</name>"#,
+            options: [.dotMatchesLineSeparators]) else {
+            throw SodaError.message("歌单为空或无法读取，确认歌单是公开的")
+        }
+        var songs: [Song] = []
+        for m in re.matches(in: xml, range: NSRange(xml.startIndex..., in: xml)) {
+            func group(_ i: Int) -> String {
+                guard let r = Range(m.range(at: i), in: xml) else { return "" }
+                return unescape(String(xml[r])).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            var title = group(2)
+            var artist = group(3).replacingOccurrences(of: " - Topic", with: "")
+            if let split = title.range(of: " - ") {
+                let head = String(title[..<split.lowerBound])
+                let tail = String(title[split.upperBound...])
+                if !head.isEmpty && !tail.isEmpty {
+                    artist = head; title = tail
+                }
+            }
+            guard !title.isEmpty else { continue }
+            songs.append(Song(name: title, artist: artist, platform: .youtube,
+                              handle: group(1)))
+        }
+        guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取，确认歌单是公开的") }
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
     }
 
     /// Follow redirects and return the final URL string. Short share

@@ -1000,7 +1000,7 @@ struct ImportView: View {
             Form {
                 Section("粘贴歌单链接或歌曲文本") {
                     TextEditor(text: $text).frame(minHeight: 140)
-                    Text("支持网易、QQ 歌单链接；文本每行一首「歌名 - 歌手」。")
+                    Text("支持网易、QQ、酷狗、酷我、波点、汽水、Spotify、YouTube Music 公开歌单链接；文本每行一首「歌名 - 歌手」。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button(busy ? "导入中…" : "一键导入") {
@@ -2527,6 +2527,9 @@ struct SettingsView: View {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
                     .onChange(of: quality) { new in player.setQuality(new) }
+                    Picker("下载音质", selection: $player.downloadQuality) {
+                        ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
+                    }
                     } label: {
                         sectionLabel("音质", "waveform")
                     }

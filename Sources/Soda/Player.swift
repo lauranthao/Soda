@@ -89,6 +89,10 @@ final class Player: ObservableObject {
         case .kugou: gain = 0.95
         case .qishui: gain = 0.90
         case .bodian: gain = 0.95
+        case .kuwo: gain = 0.95
+        case .migu: gain = 0.95
+        case .spotify: gain = 1.0
+        case .youtube: gain = 1.0
         case .local: gain = 1.0
         }
         return min(volume * gain, 1)
@@ -146,6 +150,14 @@ final class Player: ObservableObject {
     }
     @Published var quality: Quality = Quality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .master {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: "quality") }
+    }
+    /// Download tier, chosen separately from the playback tier.
+    /// First run follows the playback tier so nothing changes
+    /// until the listener picks a different download tier.
+    @Published var downloadQuality: Quality = Quality(
+        rawValue: UserDefaults.standard.string(forKey: "downloadQuality")
+            ?? UserDefaults.standard.string(forKey: "quality") ?? "") ?? .master {
+        didSet { UserDefaults.standard.set(downloadQuality.rawValue, forKey: "downloadQuality") }
     }
     /// Coda-style in-player quality switch: re-resolve the current
     /// song at the new tier and resume at the same position.
@@ -967,7 +979,7 @@ final class Player: ObservableObject {
     }
 
     func download(_ song: Song) async throws -> Song {
-        let url = try await resolver.resolve(song: song, token: quality.rawValue)
+        let url = try await resolver.resolve(song: song, token: downloadQuality.rawValue)
         if url.isFileURL { return song }
         let (tmp, _) = try await URLSession.shared.download(from: url)
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]

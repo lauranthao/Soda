@@ -160,6 +160,9 @@ struct NativeSourceProvider {
         case .kugou: return Target(line: .kg, id: song.handle.uppercased(), mediaMid: nil, numericID: nil)
         case .qishui: return Target(line: .qs, id: song.handle, mediaMid: nil, numericID: nil)
         case .bodian: return Target(line: .bd, id: song.handle, mediaMid: nil, numericID: nil)
+        case .kuwo: return Target(line: .kw, id: song.handle, mediaMid: nil, numericID: nil)
+        case .migu: return Target(line: .mg, id: song.handle, mediaMid: nil, numericID: nil)
+        case .spotify, .youtube: return Target(line: nil, id: nil, mediaMid: nil, numericID: nil)
         case .netease: return Target(line: .wy, id: song.handle, mediaMid: nil, numericID: nil)
         case .local: return Target(line: nil, id: nil, mediaMid: nil, numericID: nil)
         }

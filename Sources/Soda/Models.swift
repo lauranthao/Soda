@@ -1,7 +1,7 @@
 import Foundation
 
 enum Platform: String, Codable, CaseIterable {
-    case netease, qq, kugou, qishui, bodian, local
+    case netease, qq, kugou, qishui, bodian, kuwo, migu, spotify, youtube, local
     var name: String {
         switch self {
         case .netease: return "网易云"
@@ -9,6 +9,10 @@ enum Platform: String, Codable, CaseIterable {
         case .kugou: return "酷狗"
         case .qishui: return "汽水"
         case .bodian: return "波点"
+        case .kuwo: return "酷我"
+        case .migu: return "咪咕"
+        case .spotify: return "Spotify"
+        case .youtube: return "YouTube Music"
         case .local: return "本地"
         }
     }
