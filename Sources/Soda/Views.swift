@@ -2325,6 +2325,15 @@ struct SettingsView: View {
         Binding(get: { expandedSections.contains(name) },
                 set: { if $0 { expandedSections.insert(name) } else { expandedSections.remove(name) } })
     }
+    private func sectionLabel(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(sodaColor)
+                .frame(width: 24, alignment: .center)
+            Text(title).font(.headline)
+        }
+    }
     var body: some View {
         NavigationStack {
             Form {
@@ -2335,7 +2344,7 @@ struct SettingsView: View {
                     }
                     .onChange(of: quality) { new in player.setQuality(new) }
                     } label: {
-                        Text("音质").font(.headline)
+                        sectionLabel("音质", "waveform")
                     }
                 }
                 Section {
@@ -2371,7 +2380,7 @@ struct SettingsView: View {
                         }
                     }
                     } label: {
-                        Text("播放").font(.headline)
+                        sectionLabel("播放", "play.circle.fill")
                     }
                 }
                 Section {
@@ -2380,7 +2389,7 @@ struct SettingsView: View {
                         ForEach(EQPreset.allCases) { preset in Text(preset.name).tag(preset) }
                     }
                     } label: {
-                        Text("音效").font(.headline)
+                        sectionLabel("音效", "slider.horizontal.3")
                     }
                 }
                 Section {
@@ -2451,7 +2460,7 @@ struct SettingsView: View {
                         }
                     }
                     } label: {
-                        Text("音源").font(.headline)
+                        sectionLabel("音源", "antenna.radiowaves.left.and.right")
                     }
                 }
                 Section {
@@ -2466,7 +2475,7 @@ struct SettingsView: View {
                     }
                     Toggle("离线模式", isOn: $offlineMode)
                     } label: {
-                        Text("通用").font(.headline)
+                        sectionLabel("通用", "gearshape.fill")
                     }
                 }
                 Section {
@@ -2475,7 +2484,7 @@ struct SettingsView: View {
                     Text("无登录，歌单和喜欢都存在本机。")
                         .font(.caption).foregroundStyle(.secondary)
                     } label: {
-                        Text("关于").font(.headline)
+                        sectionLabel("关于", "info.circle.fill")
                     }
                 }
             }
