@@ -9,6 +9,10 @@ import PhotosUI
 let sodaColor = Color(red: 0.925, green: 0.286, blue: 0.286) // accent #EC4949
 let sodaDeep = Color(red: 0.788, green: 0.161, blue: 0.161) // #C92929
 let sodaLight = Color(red: 0.973, green: 0.357, blue: 0.357) // #F75959
+// Settings controls use a muted version of the accent: the full
+// saturated red on every switch and picker value shouted against
+// the pale ambient wash.
+let sodaMuted = Color(red: 0.87, green: 0.43, blue: 0.43)
 var sodaGradient: LinearGradient {
     LinearGradient(colors: [sodaLight, sodaColor, sodaDeep],
                    startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -167,6 +171,32 @@ private struct AmbientBackgroundModifier: ViewModifier {
 extension View {
     func ambientBackground() -> some View {
         modifier(AmbientBackgroundModifier())
+    }
+}
+
+// Form rows default to opaque white, which sat as hard blocks on
+// the pale ambient gradient. Settings and storage cards use a
+// translucent wash of the same ambient colour instead, so the
+// card edge melts into the page and follows the playing cover.
+struct AmbientCardBackground: View {
+    @ObservedObject private var theme = AmbientTheme.shared
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        ZStack {
+            scheme == .dark ? Color.white.opacity(0.07)
+                            : Color.white.opacity(0.5)
+            theme.primary.opacity(
+                (scheme == .dark ? 0.12 : 0.08) * min(max(theme.intensity, 0), 1))
+        }
+        .animation(.easeInOut(duration: 0.35), value: theme.revision)
+        .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    func ambientCardRow() -> some View {
+        listRowBackground(AmbientCardBackground())
+            .listRowSeparatorTint(Color.primary.opacity(0.08))
     }
 }
 
@@ -2938,7 +2968,7 @@ struct SettingsView: View {
         HStack(spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(sodaColor)
+                .foregroundStyle(sodaMuted)
                 .frame(width: 24, alignment: .center)
             Text(title).font(.headline)
         }
@@ -2959,15 +2989,16 @@ struct SettingsView: View {
                         sectionLabel("音质", "waveform")
                     }
                 }
+                .ambientCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("播放")) {
-                    Toggle("AutoMix 交叉淡化", isOn: $player.autoMix)
-                    Toggle("动态封面（播放页 + 锁屏）", isOn: $player.dynamicCover)
-                    Toggle("锁屏显示歌词", isOn: $player.lockLyrics)
-                    Toggle("音量均衡", isOn: $player.loudnessNormalize)
-                    Toggle("歌词翻译", isOn: $showTranslation)
-                    Toggle("歌词罗马音", isOn: $showRomaji)
-                    Toggle("淡入淡出切歌", isOn: $player.crossfade)
+                    Toggle("AutoMix 交叉淡化", isOn: $player.autoMix).controlSize(.small)
+                    Toggle("动态封面（播放页 + 锁屏）", isOn: $player.dynamicCover).controlSize(.small)
+                    Toggle("锁屏显示歌词", isOn: $player.lockLyrics).controlSize(.small)
+                    Toggle("音量均衡", isOn: $player.loudnessNormalize).controlSize(.small)
+                    Toggle("歌词翻译", isOn: $showTranslation).controlSize(.small)
+                    Toggle("歌词罗马音", isOn: $showRomaji).controlSize(.small)
+                    Toggle("淡入淡出切歌", isOn: $player.crossfade).controlSize(.small)
                     if player.crossfade {
                         Picker("淡化时长", selection: $player.crossfadeSeconds) {
                             Text("1 秒").tag(1.0)
@@ -2995,6 +3026,7 @@ struct SettingsView: View {
                         sectionLabel("播放", "play.circle.fill")
                     }
                 }
+                .ambientCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("外观")) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -3036,6 +3068,7 @@ struct SettingsView: View {
                         sectionLabel("外观", "paintpalette.fill")
                     }
                 }
+                .ambientCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("音效")) {
                     Picker("均衡器", selection: $player.eqPreset) {
@@ -3045,6 +3078,7 @@ struct SettingsView: View {
                         sectionLabel("音效", "slider.horizontal.3")
                     }
                 }
+                .ambientCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("音源")) {
                     Button {
@@ -3116,6 +3150,7 @@ struct SettingsView: View {
                         sectionLabel("音源", "antenna.radiowaves.left.and.right")
                     }
                 }
+                .ambientCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("通用")) {
                     NavigationLink {
@@ -3126,8 +3161,8 @@ struct SettingsView: View {
                     Button { showCarMode = true } label: {
                         Label("车载模式", systemImage: "car.fill")
                     }
-                    Toggle("离线模式", isOn: $offlineMode)
-                    Toggle("听歌周报推送（每周一）", isOn: $weeklyReport)
+                    Toggle("离线模式", isOn: $offlineMode).controlSize(.small)
+                    Toggle("听歌周报推送（每周一）", isOn: $weeklyReport).controlSize(.small)
                         .onChange(of: weeklyReport) { on in
                             if on { Library.shared.scheduleWeeklyReport() }
                         }
@@ -3143,6 +3178,7 @@ struct SettingsView: View {
                         sectionLabel("通用", "gearshape.fill")
                     }
                 }
+                .ambientCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("关于")) {
                     HStack { Text("Soda"); Spacer(); Text("0.1.0").foregroundStyle(.secondary) }
@@ -3152,8 +3188,10 @@ struct SettingsView: View {
                         sectionLabel("关于", "info.circle.fill")
                     }
                 }
+                .ambientCardRow()
             }
             .ambientBackground()
+            .tint(sodaMuted)
             .animation(.easeInOut(duration: 0.25), value: expandedSections)
             .sheet(isPresented: $showExportShare) {
                 VStack(spacing: 18) {
@@ -3905,12 +3943,14 @@ struct StorageSpaceView: View {
                     Text("清理全部缓存")
                 }
                 .disabled(clearing || cacheBytes == 0)
+            }
             } header: {
                 Text("存储空间")
             } footer: {
                 Text("清理全部缓存只删封面、动态封面和其他缓存，已下载的歌曲、我喜欢的音乐和歌单不受影响。已下载单独清除。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            .ambientCardRow()
         }
         .ambientBackground()
         .navigationTitle("存储空间")
