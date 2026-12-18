@@ -5,6 +5,28 @@ import AVFoundation
 /// Car mode: big cover, live lyric line, progress, transport,
 /// like / shuffle / repeat / queue / volume — all oversized
 /// targets so a glance and one tap is enough while driving.
+/// Every size scales with the screen so the whole page fits
+/// one screen on any iPhone, portrait or landscape.
+private struct CarMetrics {
+    let unit: CGFloat
+    let cover: CGFloat
+    let landscape: Bool
+    init(size: CGSize) {
+        landscape = size.width > size.height
+        if landscape {
+            unit = min(max(min(size.height / 430, size.width / 920), 0.62), 1.0)
+            cover = min(250 * unit, size.height * 0.52, size.width * 0.34)
+        } else {
+            unit = min(max(min(size.height / 860, size.width / 380), 0.62), 1.08)
+            cover = min(215 * unit, size.width * 0.62, size.height * 0.27)
+        }
+    }
+    func s(_ value: CGFloat) -> CGFloat { value * unit }
+    func font(_ value: CGFloat, min minimum: CGFloat = 12) -> CGFloat {
+        max(minimum, value * unit)
+    }
+}
+
 struct CarModeView: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
@@ -12,121 +34,158 @@ struct CarModeView: View {
     @State private var showQueue = false
     var body: some View {
         GeometryReader { geo in
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if let song = player.current {
-                GeometryReader { geo in
+            let m = CarMetrics(size: geo.size)
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if let song = player.current {
                     CoverImage(cover: song.cover, large: true)
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped().blur(radius: 60).opacity(0.55)
+                        .ignoresSafeArea()
+                    LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.55), .black.opacity(0.85)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .ignoresSafeArea()
                 }
-                .ignoresSafeArea()
-                LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.55), .black.opacity(0.85)],
-                               startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-            }
-            VStack(spacing: 12) {
-                HStack {
-                    Label("车载模式", systemImage: "car.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .background(Capsule().fill(.white.opacity(0.12)))
-                        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 20, weight: .bold)).foregroundStyle(.white.opacity(0.9))
-                            .frame(width: 52, height: 52)
-                            .background(Circle().fill(.white.opacity(0.12)))
-                            .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 1))
-                            .contentShape(Circle())
-                    }
-                    .accessibilityLabel("退出车载模式")
-                }
-                if let song = player.current {
-                    CoverImage(cover: song.cover, large: true)
-                        .frame(width: geo.size.height > 850 ? 210 : 180,
-                               height: geo.size.height > 850 ? 210 : 180)
-                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
-                            .stroke(.white.opacity(0.16), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.55), radius: 28, y: 14)
-                    VStack(spacing: 6) {
-                        Text(song.name).font(.system(size: 30, weight: .bold))
-                            .foregroundStyle(.white).lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                        Text(song.artist).font(.system(size: 19, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.6)).lineLimit(1)
-                    }
-                    CarLyricLine(clock: player.clock)
-                    CarProgress(clock: player.clock)
-                    HStack(spacing: 28) {
-                        carButton("backward.fill", label: "上一首") { player.previous() }
-                        Button { player.toggle() } label: {
-                            Group {
-                                if player.isLoading {
-                                    ProgressView().tint(.black).scaleEffect(1.6)
-                                } else {
-                                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                        .font(.system(size: 60)).foregroundStyle(.black)
+                VStack(spacing: m.s(12)) {
+                    topBar(m)
+                    if let song = player.current {
+                        if m.landscape {
+                            HStack(alignment: .center, spacing: m.s(28)) {
+                                VStack(spacing: m.s(12)) {
+                                    cover(song, m)
+                                    titles(song, m)
                                 }
+                                .frame(maxWidth: .infinity)
+                                VStack(spacing: m.s(12)) {
+                                    CarLyricLine(clock: player.clock, m: m)
+                                    CarProgress(clock: player.clock, m: m)
+                                    transport(m)
+                                    toggles(song, m)
+                                    volume(m)
+                                }
+                                .frame(maxWidth: .infinity)
                             }
-                            .frame(width: 112, height: 112)
-                            .background(Circle().fill(.white))
-                            .shadow(color: .black.opacity(0.4), radius: 18, y: 8)
-                            .contentShape(Circle())
+                            .frame(maxHeight: .infinity)
+                        } else {
+                            cover(song, m)
+                            titles(song, m)
+                            CarLyricLine(clock: player.clock, m: m)
+                            CarProgress(clock: player.clock, m: m)
+                            transport(m)
+                            toggles(song, m)
+                            volume(m)
+                            Spacer(minLength: 0)
                         }
-                        .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
-                        carButton("forward.fill", label: "下一首") { player.next() }
+                    } else {
+                        Spacer()
+                        Image(systemName: "car.fill")
+                            .font(.system(size: m.s(64))).foregroundStyle(.white.opacity(0.4))
+                        Text("还没播放").font(.system(size: m.font(30), weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                        Text("先选一首歌，再进车载模式")
+                            .font(.system(size: m.font(20))).foregroundStyle(.white.opacity(0.5))
+                        Spacer()
                     }
-                    HStack(spacing: 14) {
-                        carToggle("shuffle", label: "随机", active: player.shuffle) {
-                            player.shuffle.toggle()
-                            if player.shuffle { player.repeatOne = false }
-                        }
-                        carToggle(library.isLiked(song) ? "heart.fill" : "heart",
-                                  label: "我喜欢", active: library.isLiked(song),
-                                  tint: .pink) { library.toggleLike(song) }
-                        carToggle("repeat.1", label: "单曲循环", active: player.repeatOne) {
-                            player.repeatOne.toggle()
-                            if player.repeatOne { player.shuffle = false }
-                        }
-                        carToggle("list.bullet", label: "队列", active: false) {
-                            showQueue = true
-                        }
-                    }
-                    HStack(spacing: 14) {
-                        Image(systemName: "speaker.fill")
-                            .font(.system(size: 20)).foregroundStyle(.white.opacity(0.7))
-                        Slider(value: $player.volume, in: 0...1)
-                            .tint(.white)
-                        Image(systemName: "speaker.wave.3.fill")
-                            .font(.system(size: 20)).foregroundStyle(.white.opacity(0.7))
-                    }
-                    .frame(minHeight: 56)
-                    .padding(.horizontal, 20)
-                    .background(Capsule().fill(.white.opacity(0.10)))
-                    .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 1))
-                } else {
-                    Spacer()
-                    Image(systemName: "car.fill")
-                        .font(.system(size: 64)).foregroundStyle(.white.opacity(0.4))
-                    Text("还没播放").font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.7))
-                    Text("先选一首歌，再进车载模式")
-                        .font(.system(size: 20)).foregroundStyle(.white.opacity(0.5))
-                    Spacer()
                 }
-                Spacer(minLength: 0)
+                .padding(.horizontal, max(16, m.s(24)))
+                .padding(.top, m.s(8))
+                .padding(.bottom, m.s(12))
+                .frame(width: geo.size.width, height: geo.size.height)
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
-        }
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueue) { carQueue }
+    }
+    private func topBar(_ m: CarMetrics) -> some View {
+        HStack {
+            Label("车载模式", systemImage: "car.fill")
+                .font(.system(size: m.font(16), weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .padding(.horizontal, m.s(16)).padding(.vertical, m.s(10))
+                .background(Capsule().fill(.white.opacity(0.12)))
+                .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 1))
+            Spacer()
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: m.font(20), weight: .bold)).foregroundStyle(.white.opacity(0.9))
+                    .frame(width: max(44, m.s(52)), height: max(44, m.s(52)))
+                    .background(Circle().fill(.white.opacity(0.12)))
+                    .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 1))
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("退出车载模式")
+        }
+    }
+    private func cover(_ song: Song, _ m: CarMetrics) -> some View {
+        CoverImage(cover: song.cover, large: true)
+            .frame(width: m.cover, height: m.cover)
+            .clipShape(RoundedRectangle(cornerRadius: m.s(28), style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: m.s(28), style: .continuous)
+                .stroke(.white.opacity(0.16), lineWidth: 1))
+            .shadow(color: .black.opacity(0.55), radius: m.s(28), y: m.s(14))
+    }
+    private func titles(_ song: Song, _ m: CarMetrics) -> some View {
+        VStack(spacing: m.s(6)) {
+            Text(song.name).font(.system(size: m.font(30), weight: .bold))
+                .foregroundStyle(.white).lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(song.artist).font(.system(size: m.font(19), weight: .medium))
+                .foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+    }
+    private func transport(_ m: CarMetrics) -> some View {
+        HStack(spacing: m.s(28)) {
+            carButton("backward.fill", label: "上一首", m: m) { player.previous() }
+            Button { player.toggle() } label: {
+                Group {
+                    if player.isLoading {
+                        ProgressView().tint(.black).scaleEffect(1.6 * m.unit)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: m.s(60))).foregroundStyle(.black)
+                    }
+                }
+                .frame(width: m.s(112), height: m.s(112))
+                .background(Circle().fill(.white))
+                .shadow(color: .black.opacity(0.4), radius: m.s(18), y: m.s(8))
+                .contentShape(Circle())
+            }
+            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+            carButton("forward.fill", label: "下一首", m: m) { player.next() }
+        }
+    }
+    private func toggles(_ song: Song, _ m: CarMetrics) -> some View {
+        HStack(spacing: m.s(14)) {
+            carToggle("shuffle", label: "随机", active: player.shuffle, m: m) {
+                player.shuffle.toggle()
+                if player.shuffle { player.repeatOne = false }
+            }
+            carToggle(library.isLiked(song) ? "heart.fill" : "heart",
+                      label: "我喜欢", active: library.isLiked(song),
+                      tint: .pink, m: m) { library.toggleLike(song) }
+            carToggle("repeat.1", label: "单曲循环", active: player.repeatOne, m: m) {
+                player.repeatOne.toggle()
+                if player.repeatOne { player.shuffle = false }
+            }
+            carToggle("list.bullet", label: "队列", active: false, m: m) {
+                showQueue = true
+            }
+        }
+    }
+    private func volume(_ m: CarMetrics) -> some View {
+        HStack(spacing: m.s(14)) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: m.font(20))).foregroundStyle(.white.opacity(0.7))
+            Slider(value: $player.volume, in: 0...1)
+                .tint(.white)
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: m.font(20))).foregroundStyle(.white.opacity(0.7))
+        }
+        .frame(minHeight: max(44, m.s(56)))
+        .padding(.horizontal, m.s(20))
+        .background(Capsule().fill(.white.opacity(0.10)))
+        .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 1))
     }
     private var carQueue: some View {
         NavigationStack {
@@ -165,10 +224,11 @@ struct CarModeView: View {
         }
         .presentationDetents([.medium, .large])
     }
-    private func carButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+    private func carButton(_ icon: String, label: String, m: CarMetrics,
+                           action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon).font(.system(size: 36)).foregroundStyle(.white)
-                .frame(width: 88, height: 88)
+            Image(systemName: icon).font(.system(size: m.s(36))).foregroundStyle(.white)
+                .frame(width: m.s(88), height: m.s(88))
                 .background(Circle().fill(.white.opacity(0.14)))
                 .overlay(Circle().stroke(.white.opacity(0.14), lineWidth: 1))
                 .contentShape(Circle())
@@ -176,18 +236,19 @@ struct CarModeView: View {
         .accessibilityLabel(label)
     }
     private func carToggle(_ icon: String, label: String, active: Bool,
-                           tint: Color = .white,
+                           tint: Color = .white, m: CarMetrics,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 28, weight: .semibold))
-                Text(label).font(.system(size: 15, weight: .semibold))
+            VStack(spacing: m.s(4)) {
+                Image(systemName: icon).font(.system(size: m.font(28), weight: .semibold))
+                Text(label).font(.system(size: m.font(15), weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
             .foregroundStyle(active ? tint : .white.opacity(0.75))
-            .frame(maxWidth: .infinity, minHeight: 72)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .frame(maxWidth: .infinity, minHeight: max(52, m.s(72)))
+            .background(RoundedRectangle(cornerRadius: m.s(20), style: .continuous)
                 .fill(active ? tint.opacity(0.24) : .white.opacity(0.10)))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .overlay(RoundedRectangle(cornerRadius: m.s(20), style: .continuous)
                 .stroke(active ? tint.opacity(0.35) : .white.opacity(0.12), lineWidth: 1))
             .contentShape(Rectangle())
         }
@@ -200,19 +261,22 @@ struct CarModeView: View {
 private struct CarLyricLine: View {
     @EnvironmentObject var player: Player
     @ObservedObject var clock: PlaybackClock
+    let m: CarMetrics
     var body: some View {
         let lines = player.lyrics.lines
         let i = clock.activeLyricIndex
-        VStack(spacing: 4) {
+        VStack(spacing: m.s(4)) {
             Text(current(lines, i))
-                .font(.system(size: 24, weight: .bold))
+                .font(.system(size: m.font(24), weight: .bold))
                 .foregroundStyle(.white).lineLimit(2)
                 .multilineTextAlignment(.center)
-                .frame(minHeight: 60)
+                .minimumScaleFactor(0.7)
+                .frame(minHeight: m.s(60))
             Text(next(lines, i))
-                .font(.system(size: 18))
+                .font(.system(size: m.font(18)))
                 .foregroundStyle(.white.opacity(0.45)).lineLimit(1)
-                .frame(minHeight: 24)
+                .minimumScaleFactor(0.7)
+                .frame(minHeight: m.s(24))
         }
         .animation(.easeInOut(duration: 0.25), value: i)
     }
@@ -232,12 +296,13 @@ private struct CarLyricLine: View {
 private struct CarProgress: View {
     @EnvironmentObject var player: Player
     @ObservedObject var clock: PlaybackClock
+    let m: CarMetrics
     @State private var scrubbing: Double?
     var body: some View {
         let catalog = Double(player.current?.durationMS ?? 0) / 1000
         let duration = max(catalog > 0 ? catalog : clock.duration, 1)
         let value = scrubbing ?? min(clock.position, duration)
-        VStack(spacing: 2) {
+        VStack(spacing: m.s(2)) {
             Slider(value: Binding(get: { value },
                                   set: { scrubbing = $0 }),
                    in: 0...duration) { editing in
@@ -246,13 +311,13 @@ private struct CarProgress: View {
                 }
             }
             .tint(.white)
-            .frame(minHeight: 48)
+            .frame(minHeight: max(40, m.s(48)))
             HStack {
                 Text(Self.time(value)).monospacedDigit()
                 Spacer()
                 Text("-\(Self.time(max(duration - value, 0)))").monospacedDigit()
             }
-            .font(.system(size: 17, weight: .semibold))
+            .font(.system(size: m.font(17), weight: .semibold))
             .foregroundStyle(.white.opacity(0.7))
         }
     }
