@@ -147,6 +147,24 @@ struct ContentView: View {
     @State private var showBackupReminder = false
     var body: some View {
         tabInterface
+        .overlay(alignment: .top) {
+            if let song = player.downloadSongs.values.first,
+               let fraction = player.downloadProgress[song.id] {
+                HStack(spacing: 8) {
+                    if fraction >= 0 {
+                        ProgressView(value: fraction).frame(width: 70)
+                        Text("下载中 \(Int(fraction * 100))% · \(song.name)")
+                    } else {
+                        ProgressView().controlSize(.small)
+                        Text("下载中… · \(song.name)")
+                    }
+                }
+                .font(.caption.weight(.medium)).lineLimit(1)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .padding(.top, 6)
+            }
+        }
         .tint(sodaColor)
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
@@ -426,9 +444,15 @@ struct SongRow: View {
                 Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 if let fraction = player.downloadProgress[song.id] {
                     HStack(spacing: 6) {
-                        ProgressView(value: fraction).frame(width: 90)
-                        Text("下载中 \(Int(fraction * 100))%")
-                            .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                        if fraction >= 0 {
+                            ProgressView(value: fraction).frame(width: 90)
+                            Text("下载中 \(Int(fraction * 100))%")
+                                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                        } else {
+                            ProgressView().controlSize(.small)
+                            Text("下载中…")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -1048,9 +1072,23 @@ struct SongListView: View {
 
 struct DownloadsView: View {
     @EnvironmentObject var library: Library
+    @EnvironmentObject var player: Player
     var body: some View {
         Group {
-            if library.downloads.isEmpty {
+            if !player.downloadSongs.isEmpty {
+                List {
+                    Section("下载中") {
+                        ForEach(Array(player.downloadSongs.values), id: \.id) { song in
+                            SongRow(song: song, list: Array(player.downloadSongs.values))
+                        }
+                    }
+                    if !library.downloads.isEmpty {
+                        Section("已下载 / 本地") {
+                            ForEach(library.downloads) { song in SongRow(song: song, list: library.downloads) }
+                        }
+                    }
+                }.listStyle(.plain)
+            } else if library.downloads.isEmpty {
                 EmptyState(title: "还没有本地歌曲", icon: "arrow.down.circle", detail: "下载的歌和导入的音频都在这里")
             } else {
                 List {

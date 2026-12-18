@@ -980,10 +980,13 @@ final class Player: ObservableObject {
 
     /// Live download fraction per song id, 0...1, for progress UI.
     @Published var downloadProgress: [String: Double] = [:]
+    /// Songs currently downloading, for the downloads page list.
+    @Published var downloadSongs: [String: Song] = [:]
 
     func download(_ song: Song) async throws -> Song {
         downloadProgress[song.id] = 0
-        defer { downloadProgress[song.id] = nil }
+        downloadSongs[song.id] = song
+        defer { downloadProgress[song.id] = nil; downloadSongs[song.id] = nil }
         if let local = song.localFile,
            FileManager.default.fileExists(atPath: local) { return song }
         // Same routes as playback, in order: the chosen download
@@ -1046,7 +1049,10 @@ final class Player: ObservableObject {
                 }
             }
             let observation = task.progress.observe(\.fractionCompleted) { progress, _ in
-                let value = progress.fractionCompleted
+                // -1 means the server gave no length; the UI shows
+                // an indeterminate spinner instead of a fake percent.
+                let value = progress.totalUnitCount > 0
+                    ? min(max(progress.fractionCompleted, 0), 1) : -1
                 Task { @MainActor [weak self] in
                     if self?.downloadProgress[song.id] != nil {
                         self?.downloadProgress[song.id] = value

@@ -421,31 +421,52 @@ enum SearchService {
     }
 
     static func qqPlaylist(_ id: String) async throws -> Playlist {
-        let url = Net.url("https://c.y.qq.com/qzone/fcgi-bin/fcg_ucc_getcdinfo_byids_cp.fcg",
-            [("type", "1"), ("json", "1"), ("utf8", "1"), ("onlysong", "0"), ("new_format", "1"),
-             ("disstid", id), ("loginUin", "0"), ("hostUin", "0"), ("format", "json"),
-             ("inCharset", "utf8"), ("outCharset", "utf-8"), ("notice", "0"),
-             ("platform", "yqq.json"), ("needNewCode", "0")])
-        let json = try await Net.json(url, headers: ["Referer": "https://y.qq.com/"])
-        let cd = Net.list(json["cdlist"]).first ?? [:]
-        let list = Net.list(cd["songlist"])
-        let songs = list.map { item in
-            let artists = Net.list(item["singer"]).map { Net.str($0["name"]) }.joined(separator: " / ")
-            let album = Net.dict(item["album"] ?? item["al"])
-            let albumMid = Net.str(album["mid"])
-            let file = Net.dict(item["file"])
-            return Song(name: Net.str(item["title"]).isEmpty ? Net.str(item["name"]) : Net.str(item["title"]),
-                        artist: artists, album: Net.str(album["name"]),
-                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(albumMid).jpg",
-                        durationMS: Net.int(item["interval"]) * 1000, platform: .qq,
-                        handle: Net.str(item["mid"]),
-                        mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
-                        numericID: Net.str(item["id"]))
-        }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
+        // The legacy cdinfo endpoint answers 404 now; the musicu
+        // DissInfo call is what the web player uses.
+        var songs: [Song] = []
+        var name = ""
+        var begin = 0
+        while begin < 2000 {
+            let body: [String: Any] = [
+                "comm": ["ct": 24, "cv": 0],
+                "cdinfo": ["module": "music.srfDissInfo.DissInfo",
+                           "method": "CgiGetDiss",
+                           "param": ["disstid": Int(id) ?? 0, "enc_host_uin": "",
+                                     "tag": 1, "userinfo": 1,
+                                     "song_begin": begin, "song_num": 100]],
+            ]
+            var req = URLRequest(url: URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!,
+                                 timeoutInterval: 12)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, _) = try await Net.session.data(for: req)
+            guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            else { throw SodaError.message("歌单为空或无法读取") }
+            let cd = Net.dict(Net.dict(root["cdinfo"])["data"])
+            if name.isEmpty { name = Net.str(Net.dict(cd["dirinfo"])["title"]) }
+            let list = Net.list(cd["songlist"])
+            if list.isEmpty { break }
+            songs += list.map { item in
+                let artists = Net.list(item["singer"]).map { Net.str($0["name"]) }.joined(separator: " / ")
+                let album = Net.dict(item["album"] ?? item["al"])
+                let albumMid = Net.str(album["mid"])
+                let file = Net.dict(item["file"])
+                return Song(name: Net.str(item["title"]).isEmpty ? Net.str(item["name"]) : Net.str(item["title"]),
+                            artist: artists, album: Net.str(album["name"]),
+                            cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(albumMid).jpg",
+                            durationMS: Net.int(item["interval"]) * 1000, platform: .qq,
+                            handle: Net.str(item["mid"]),
+                            mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
+                            numericID: Net.str(item["id"]))
+            }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
+            begin += list.count
+            if Net.int(cd["hasmore"]) == 0 { break }
+        }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
-        return Playlist(name: Net.str(cd["dissname"]).isEmpty ? "导入歌单" : Net.str(cd["dissname"]), songs: songs)
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
     }
-
 
     /// KuGou playlist page embeds its songs as a JSON array.
     static func kugouPlaylist(_ id: String) async throws -> Playlist {
@@ -540,10 +561,31 @@ enum SearchService {
         return Playlist(name: name, songs: songs)
     }
 
+    static func relayPlaylist(platform: String, id: String) async throws -> Playlist {
+        let url = Net.url("https://hao-music-source.hao030610.workers.dev/playlist",
+                          [("platform", platform), ("id", id)])
+        let json = try await Net.json(url, timeout: 15)
+        let plat: Platform = platform == "spotify" ? .spotify : .youtube
+        let songs = Net.list(json["songs"]).map { item in
+            Song(name: Net.str(item["name"]), artist: Net.str(item["artist"]),
+                 album: Net.str(item["album"]),
+                 durationMS: Net.int(item["durationMS"]), platform: plat,
+                 handle: Net.str(item["handle"]))
+        }.filter { !$0.name.isEmpty }
+        guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
+        let name = Net.str(json["name"])
+        return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs)
+    }
+
     /// Spotify public playlist embed page carries its track list
     /// as JSON (first ~100 tracks). Playback matches the same
     /// recording on the built-in lines.
     static func spotifyPlaylist(_ id: String) async throws -> Playlist {
+        // Direct access to this host is unreliable on mainland
+        // networks; the relay reads the public embed page instead.
+        if let relayed = try? await relayPlaylist(platform: "spotify", id: id) {
+            return relayed
+        }
         let html = try await Net.text(
             URL(string: "https://open.spotify.com/embed/playlist/\(id)")!)
         guard let jsonText = firstMatch(html, pattern: #"__NEXT_DATA__"[^>]*>(.*?)</script>"#),
@@ -567,6 +609,9 @@ enum SearchService {
     /// public feed lists the first 15 entries with title + author.
     /// Playback matches the same recording on the built-in lines.
     static func youtubePlaylist(_ id: String) async throws -> Playlist {
+        if let relayed = try? await relayPlaylist(platform: "youtube", id: id) {
+            return relayed
+        }
         let xml = try await Net.text(Net.url(
             "https://www.youtube.com/feeds/videos.xml", [("playlist_id", id)]))
         func unescape(_ text: String) -> String {
