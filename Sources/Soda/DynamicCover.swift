@@ -812,11 +812,11 @@ final class MotionCoverStore {
                 [.modificationDate: now()], ofItemAtPath: url.path)
             return url
         }
-        let song = Self.songKey(albumKey: album, songTitle: song.name)
-        if isCurrent(entries[album]) || isCurrent(entries[song]) {
+        let songKey = Self.songKey(albumKey: album, songTitle: song.name)
+        if isCurrent(entries[album]) || isCurrent(entries[songKey]) {
             return nil
         }
-        if let failed = failures[song],
+        if let failed = failures[songKey],
             now().timeIntervalSince(failed) < Self.failureLifetime
         {
             return nil
@@ -824,16 +824,16 @@ final class MotionCoverStore {
         // Not tied to the caller: skipping quickly must not throw
         // away a lookup the next song of the album would restart.
         let task =
-            inflight[song]
+            inflight[songKey]
             ?? Task {
-                try await self.load(song, album: album, song: song)
+                try await self.load(song, album: album, song: songKey)
             }
-        inflight[song] = task
-        defer { if inflight[song] == task { inflight[song] = nil } }
+        inflight[songKey] = task
+        defer { if inflight[songKey] == task { inflight[songKey] = nil } }
         do {
             return try await task.value
         } catch {
-            failures[song] = now()
+            failures[songKey] = now()
             return nil
         }
     }
