@@ -396,10 +396,22 @@ final class CoverCache {
     /// Memory only: disk read + decode here ran on the main
     /// thread from every row and now-playing write.
     func peek(_ raw: String?, large: Bool = false) -> UIImage? {
+        if let raw, raw.hasPrefix("/") {
+            return cache.object(forKey: raw as NSString)
+        }
         guard let url = Self.normalized(raw, large: large) else { return nil }
         return cache.object(forKey: url.absoluteString as NSString)
     }
     func image(for raw: String?, large: Bool = false) async -> UIImage? {
+        // Embedded local covers live as files in the sandbox.
+        if let raw, raw.hasPrefix("/") {
+            if let hit = cache.object(forKey: raw as NSString) { return hit }
+            let loaded = await Task.detached(priority: .userInitiated) {
+                UIImage(contentsOfFile: raw).map(Self.downsampled)
+            }.value
+            if let loaded { store(loaded, for: raw as NSString) }
+            return loaded
+        }
         guard let url = Self.normalized(raw, large: large) else { return nil }
         if let hit = await fetch(url) { return hit }
         // The HD size rewrite is a guess per CDN; if that size does
@@ -1185,6 +1197,8 @@ struct LibraryView: View {
         guard copied else { return false }
         var name = url.deletingPathExtension().lastPathComponent
         var artist = "本地"
+        var album = ""
+        var cover: String? = nil
         var durationMS = 0
         let asset = AVURLAsset(url: dest)
         if let items = try? await asset.load(.commonMetadata) {
@@ -1193,14 +1207,36 @@ struct LibraryView: View {
                    let v = try? await item.load(.stringValue), !v.isEmpty { name = v }
                 if item.commonKey == .commonKeyArtist,
                    let v = try? await item.load(.stringValue), !v.isEmpty { artist = v }
+                if item.commonKey == .commonKeyAlbumName,
+                   let v = try? await item.load(.stringValue), !v.isEmpty { album = v }
+                if item.commonKey == .commonKeyArtwork,
+                   let data = try? await item.load(.dataValue), !data.isEmpty {
+                    // Embedded cover saved beside the downloads so
+                    // rows and the player can show it offline.
+                    let dir = FileManager.default.urls(
+                        for: .documentDirectory, in: .userDomainMask)[0]
+                        .appendingPathComponent("local-covers", isDirectory: true)
+                    try? FileManager.default.createDirectory(
+                        at: dir, withIntermediateDirectories: true)
+                    let file = dir.appendingPathComponent(
+                        dest.deletingPathExtension().lastPathComponent + ".jpg")
+                    if (try? data.write(to: file, options: .atomic)) != nil {
+                        cover = file.path
+                    }
+                }
             }
         }
         if let d = try? await asset.load(.duration), d.isNumeric {
             durationMS = Int(CMTimeGetSeconds(d) * 1000)
         }
-        library.addDownload(Song(name: name, artist: artist, durationMS: durationMS,
-                                 platform: .local, handle: dest.lastPathComponent,
-                                 localFile: dest.path))
+        var song = Song(name: name, artist: artist, album: album, cover: cover,
+                        durationMS: durationMS,
+                        platform: .local, handle: dest.lastPathComponent,
+                        localFile: dest.path)
+        // Whatever the file itself does not carry (cover, album,
+        // artist) is filled from an online same-song match.
+        song = await SearchService.enrichLocal(song)
+        library.addDownload(song)
         return true
     }
 }

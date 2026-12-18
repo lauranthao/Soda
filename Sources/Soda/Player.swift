@@ -452,7 +452,21 @@ final class Player: ObservableObject {
     }
 
     private func makeItem(url: URL) -> AVPlayerItem {
-        let item = AVPlayerItem(url: url)
+        // Bilibili audio streams reject bare requests; they need
+        // the site referer and a browser user agent.
+        let host = url.host ?? ""
+        let item: AVPlayerItem
+        if host.contains("bilivideo") || host.contains("akamaized") {
+            let asset = AVURLAsset(url: url, options: [
+                "AVURLAssetHTTPHeaderFieldsKey": [
+                    "Referer": "https://www.bilibili.com/",
+                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                ],
+            ])
+            item = AVPlayerItem(asset: asset)
+        } else {
+            item = AVPlayerItem(url: url)
+        }
         // Lossless/master files are huge; a deep forward buffer is
         // what keeps a network dip from becoming an audible drop.
         if !url.isFileURL {
@@ -496,6 +510,18 @@ final class Player: ObservableObject {
             watch(item)
             updateNowPlaying()
             savePlaybackPosition(force: true)
+            // Local songs imported before enrichment existed get
+            // their cover / album / artist filled on first play.
+            if song.localFile != nil,
+               song.cover == nil || song.album.isEmpty
+                || song.artist == "本地" || song.artist.isEmpty {
+                let enriched = await SearchService.enrichLocal(song)
+                if enriched != song, current?.id == song.id {
+                    current = enriched
+                    Library.shared.updateDownload(enriched)
+                    updateNowPlaying()
+                }
+            }
             if loadLyrics ?? countPlay {
                 let loaded = await SearchService.lyrics(for: song)
                 if current?.id == song.id {
@@ -1155,6 +1181,8 @@ final class Player: ObservableObject {
             request.setValue("https://www.kugou.com/", forHTTPHeaderField: "Referer")
         } else if host.contains("kuwo") {
             request.setValue("https://www.kuwo.cn/", forHTTPHeaderField: "Referer")
+        } else if host.contains("bilivideo") || host.contains("akamaized") {
+            request.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer")
         }
         let (tmp, response): (URL, URLResponse) =
             try await withCheckedThrowingContinuation { continuation in

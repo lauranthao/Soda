@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 enum SodaError: LocalizedError {
     case message(String)
@@ -683,6 +684,12 @@ enum SearchService {
     /// match (title equal, artist overlapping, duration close)
     /// rather than showing the wrong song's lyrics.
     static func lyrics(for song: Song) async -> SodaLyrics {
+        // A local file's own embedded lyrics win over any online
+        // match; they belong to this exact recording.
+        if let local = song.localFile {
+            let embedded = await embeddedLyrics(path: local)
+            if !embedded.isEmpty { return embedded }
+        }
         if song.platform == .netease {
             let loaded = await neteaseLyrics(id: song.handle)
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
@@ -702,6 +709,81 @@ enum SearchService {
         }
         guard let match else { return SodaLyrics() }
         return await neteaseLyrics(id: match.handle)
+    }
+
+    /// Fill a local song's missing cover / album / artist from an
+    /// online same-song match. Only empty fields are filled, and
+    /// only on a strict match (title equal after folding, artist
+    /// overlapping or unknown, length close), so a local file
+    /// never picks up another recording's identity.
+    static func enrichLocal(_ song: Song) async -> Song {
+        let artistMissing = song.artist.isEmpty || song.artist == "本地"
+        guard song.cover == nil || song.album.isEmpty || artistMissing
+        else { return song }
+        let keyword = artistMissing
+            ? song.name : song.name + " " + song.artist
+        var candidates = (try? await netease(keyword)) ?? []
+        if candidates.isEmpty {
+            candidates = (try? await qq(keyword)) ?? []
+        }
+        let wantName = normalize(NativeSourceProvider.simplified(song.name))
+        let wantArtist = normalize(song.artist)
+        let match = candidates.first { candidate in
+            normalize(NativeSourceProvider.simplified(candidate.name)) == wantName &&
+            (artistMissing ||
+             normalize(candidate.artist).contains(wantArtist) ||
+             wantArtist.contains(normalize(candidate.artist))) &&
+            (song.durationMS == 0 || candidate.durationMS == 0 ||
+             abs(song.durationMS - candidate.durationMS) <= 8000)
+        }
+        guard let match else { return song }
+        var out = song
+        if out.cover == nil { out.cover = match.cover }
+        if out.album.isEmpty { out.album = match.album }
+        if artistMissing, !match.artist.isEmpty { out.artist = match.artist }
+        return out
+    }
+
+    /// Lyrics stored inside the audio file itself (ID3 / iTunes
+    /// lyric tags). Timed bodies parse as usual; plain text is
+    /// spread evenly across the song so it still displays.
+    private static func embeddedLyrics(path: String) async -> SodaLyrics {
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+        guard let items = try? await asset.load(.metadata) else {
+            return SodaLyrics()
+        }
+        var body = ""
+        for item in items {
+            let key = item.identifier?.rawValue ?? ""
+            if key.contains("lyric") || key.contains("Lyric")
+                || key.contains("USLT") {
+                if let value = try? await item.load(.stringValue),
+                   value.count > body.count {
+                    body = value
+                }
+            }
+        }
+        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return SodaLyrics() }
+        let timed = SodaLyricsParser.parse(lrc: body, yrc: "", translation: "")
+        if !timed.isEmpty { return timed }
+        let rows = body.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !rows.isEmpty else { return SodaLyrics() }
+        var duration = 0.0
+        if let loaded = try? await asset.load(.duration), loaded.isNumeric {
+            duration = CMTimeGetSeconds(loaded)
+        }
+        let step = duration > 0 ? duration / Double(rows.count) : 4
+        var out = SodaLyrics()
+        out.lines = rows.indices.map { index in
+            SodaLyricLine(
+                id: index, time: Double(index) * step,
+                end: Double(index + 1) * step, text: rows[index],
+                words: nil)
+        }
+        return out
     }
 
     private static func neteaseLyrics(id: String) async -> SodaLyrics {

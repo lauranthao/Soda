@@ -983,11 +983,23 @@ struct NativeSourceProvider {
     ) async throws -> URL {
         let cleanName = cleanedImportTitle(name, artist: artist)
         let artists = importArtists(artist)
-        var keywords: [String] = []
-        if let first = artists.first, !first.isEmpty {
-            keywords.append("\(cleanName) \(first)")
+        // Spotify / YouTube titles arrive in traditional characters
+        // and English stage names; mainland catalogs index the
+        // simplified title and the Chinese name, so both spellings
+        // get searched.
+        let simpleName = simplified(cleanName)
+        var keywordArtists = artists
+        for one in artists {
+            if let alias = artistAliases[one.lowercased()] {
+                keywordArtists.append(alias)
+            }
         }
-        keywords.append(cleanName)
+        var keywords: [String] = []
+        for one in keywordArtists where !one.isEmpty {
+            keywords.append("\(simpleName) \(one)")
+        }
+        keywords.append(simpleName)
+        if cleanName != simpleName { keywords.append(cleanName) }
         if cleanName != name { keywords.append("\(name) \(artist)") }
         var seen = Set<String>()
         keywords = keywords.filter { !$0.isEmpty && seen.insert($0).inserted }
@@ -1029,8 +1041,172 @@ struct NativeSourceProvider {
             catch is CancellationError { throw CancellationError() }
             catch { lastError = error }
         }
+        // Songs the mainland catalogs do not carry at all (the
+        // imported playlist is often exactly those) still sit on
+        // Bilibili as uploads; its audio stream is the last line.
+        if let url = try? await bilibiliResolve(
+            cleanName: cleanName, artists: keywordArtists,
+            durationMS: durationMS) {
+            return url
+        }
         throw lastError
     }
+
+    /// Last line for imported songs no catalog carries: search
+    /// Bilibili uploads, keep the one whose title carries the song
+    /// name and whose length is close, then take its audio stream.
+    /// Backing / cover uploads never substitute.
+    private static func bilibiliResolve(
+        cleanName: String, artists: [String], durationMS: Int
+    ) async throws -> URL {
+        let simpleName = simplified(cleanName)
+        let wantTitle = normalizedTitle(cleanName)
+        let headers = [
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+            "Referer": "https://www.bilibili.com/",
+        ]
+        var keywords = artists.prefix(2).map { "\(simpleName) \($0)" }
+        keywords.append(simpleName)
+        var best: (bvid: String, score: Int)?
+        for keyword in keywords where best == nil {
+            let url = try makeURL(
+                "https://api.bilibili.com/x/web-interface/search/type",
+                [("search_type", "video"), ("keyword", keyword), ("page", "1")])
+            // The search endpoint rate-limits in bursts and answers
+            // an error page; one retry usually lands.
+            var results: [[String: Any]] = []
+            for _ in 0..<2 where results.isEmpty {
+                if let json = try? await fetchJSON(url, headers: headers, timeout: 6),
+                   let data = dict(json["data"]) {
+                    results = array(data["result"]).compactMap { dict($0) }
+                }
+            }
+            for item in results {
+                guard let bvid = text(item["bvid"]) else { continue }
+                let rawTitle = (text(item["title"]) ?? "")
+                    .replacingOccurrences(
+                        of: "<[^>]+>", with: "",
+                        options: .regularExpression)
+                let title = normalizedTitle(rawTitle)
+                guard title.contains(wantTitle) else { continue }
+                let lowered = rawTitle.lowercased()
+                if lowered.contains("伴奏") || lowered.contains("翻唱")
+                    || lowered.contains("instrumental") { continue }
+                var score = title == wantTitle ? 100 : 70
+                if artists.contains(where: {
+                    title.contains(normalizedTitle($0))
+                }) { score += 40 }
+                if durationMS > 0,
+                   let length = bilibiliDuration(text(item["duration"]) ?? "") {
+                    let diff = abs(length - durationMS)
+                    if diff <= 10_000 { score += 30 }
+                    else if diff <= 25_000 { score += 15 }
+                    else if diff > 60_000 { continue }
+                }
+                if best == nil || score > (best?.score ?? 0) {
+                    best = (bvid, score)
+                }
+            }
+        }
+        guard let best, best.score >= 85 else {
+            throw miss("没有找到同一首歌")
+        }
+        let pageURL = try makeURL(
+            "https://api.bilibili.com/x/player/pagelist",
+            [("bvid", best.bvid)])
+        let page = try await fetchJSON(pageURL, headers: headers, timeout: 6)
+        guard let first = array(page["data"]).first.flatMap({ dict($0) }),
+              let cid = number(first["cid"]) else {
+            throw miss("没有找到同一首歌")
+        }
+        let playURL = try makeURL(
+            "https://api.bilibili.com/x/player/playurl",
+            [("bvid", best.bvid), ("cid", String(Int(cid))),
+             ("fnval", "16"), ("fourk", "1")])
+        let play = try await fetchJSON(playURL, headers: headers, timeout: 6)
+        guard let data = dict(play["data"]),
+              let dash = dict(data["dash"]) else {
+            throw miss("没有找到同一首歌")
+        }
+        let audio = array(dash["audio"]).compactMap { dict($0) }
+            .sorted { (number($0["bandwidth"]) ?? 0) > (number($1["bandwidth"]) ?? 0) }
+        for stream in audio {
+            for key in ["baseUrl", "base_url"] {
+                if let address = text(stream[key]),
+                   let url = httpsURL(address) { return url }
+            }
+            for backup in array(stream["backupUrl"] ?? stream["backup_url"]) {
+                if let address = backup as? String,
+                   let url = httpsURL(address) { return url }
+            }
+        }
+        throw miss("没有找到同一首歌")
+    }
+
+    private static func bilibiliDuration(_ value: String) -> Int? {
+        let parts = value.split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2 || parts.count == 3 else { return nil }
+        let seconds = parts.reduce(0) { $0 * 60 + $1 }
+        return seconds > 0 ? seconds * 1000 : nil
+    }
+
+    /// English stage names mainland catalogs file under the
+    /// Chinese name.
+    private static let artistAliases: [String: String] = [
+        "deserts chang": "张悬",
+        "eason chan": "陈奕迅",
+        "namewee": "黄明志",
+        "jay chou": "周杰伦",
+        "jj lin": "林俊杰",
+        "g.e.m.": "邓紫棋",
+        "gem": "邓紫棋",
+        "jolin tsai": "蔡依林",
+        "a-mei": "张惠妹",
+        "amei": "张惠妹",
+        "leehom wang": "王力宏",
+        "khalil fong": "方大同",
+        "david tao": "陶喆",
+        "stefanie sun": "孙燕姿",
+        "fish leong": "梁静茹",
+        "angela chang": "张韶涵",
+        "cyndi wang": "王心凌",
+        "rainie yang": "杨丞琳",
+        "ella chen": "陈嘉桦",
+        "hebe tien": "田馥甄",
+        "selina jen": "任家萱",
+        "lo ta-yu": "罗大佑",
+        "jonathan lee": "李宗盛",
+        "wakin chau": "周华健",
+        "emil chau": "周华健",
+        "sammi cheng": "郑秀文",
+        "kelly chen": "陈慧琳",
+        "miriam yeung": "杨千嬅",
+        "hacken lee": "李克勤",
+        "alan tam": "谭咏麟",
+        "leslie cheung": "张国荣",
+        "anita mui": "梅艳芳",
+        "teresa teng": "邓丽君",
+        "faye wong": "王菲",
+        "sandy lam": "林忆莲",
+        "coco lee": "李玟",
+        "elva hsiao": "萧亚轩",
+        "show lo": "罗志祥",
+        "andy lau": "刘德华",
+        "jacky cheung": "张学友",
+        "aaron kwok": "郭富城",
+        "leon lai": "黎明",
+        "nicholas tse": "谢霆锋",
+        "edison chen": "陈冠希",
+        "mc hotdog": "热狗",
+        "crowd lu": "卢广仲",
+        "eric chou": "周兴哲",
+        "lala hsu": "徐佳莹",
+        "eve ai": "艾怡良",
+        "waa wei": "魏如萱",
+        "sodagreen": "苏打绿",
+        "mayday": "五月天",
+        "jayfung": "冯允谦",
+    ]
 
     /// Four catalogs searched in parallel for one keyword. A line
     /// that fails simply contributes nothing.
@@ -1115,7 +1291,13 @@ struct NativeSourceProvider {
             return nil
         }
         if wantMarkers != gotMarkers { score -= 40 }
-        let wantArtists = artists.map(normalizedTitle).filter { !$0.isEmpty }
+        var expanded = artists
+        for one in artists {
+            if let alias = artistAliases[one.lowercased()] {
+                expanded.append(alias)
+            }
+        }
+        let wantArtists = expanded.map(normalizedTitle).filter { !$0.isEmpty }
         let gotArtists = importArtists(candidate.artist)
             .map(normalizedTitle).filter { !$0.isEmpty }
         let artistAgrees = wantArtists.contains { want in
@@ -1183,8 +1365,17 @@ struct NativeSourceProvider {
 
     /// Title normalising for the strict match: traditional characters
     /// fold to simplified, case folds, and spacing/punctuation drops.
+    /// Traditional characters fold to simplified through the
+    /// system transform, with the table below as a backstop for
+    /// anything it leaves behind.
+    static func simplified(_ value: String) -> String {
+        let transformed = value.applyingTransform(
+            StringTransform(rawValue: "Hant-Hans"), reverse: false) ?? value
+        return String(transformed.map { traditionalToSimplified[$0] ?? $0 })
+    }
+
     private static func normalizedTitle(_ value: String) -> String {
-        let folded = value.map { traditionalToSimplified[$0] ?? $0 }
+        let folded = Array(simplified(value))
         let lowered = String(folded).lowercased()
         let dropped = CharacterSet(charactersIn: " \t\n-—_·・,，。!！?？:：;；'\"“”‘’()（）[]【】")
         return lowered.unicodeScalars
@@ -1208,6 +1399,27 @@ struct NativeSourceProvider {
         "雷": "雷", "錢": "钱", "湯": "汤", "尹": "尹", "黎": "黎", "易": "易",
         "常": "常", "武": "武", "莫": "莫", "賀": "贺", "賴": "赖", "龔": "龚",
         "文": "文", "周": "周", "歌": "歌",
+        "牆": "墙", "歲": "岁", "無": "无", "聲": "声", "東": "东",
+        "長": "长", "飛": "飞", "麼": "么", "這": "这", "裡": "里",
+        "們": "们", "個": "个", "來": "来", "時": "时", "會": "会",
+        "還": "还", "說": "说", "對": "对", "開": "开", "關": "关",
+        "聽": "听", "見": "见", "過": "过", "進": "进", "遠": "远",
+        "邊": "边", "達": "达", "選": "选", "連": "连", "運": "运",
+        "遲": "迟", "遺": "遗", "鄰": "邻", "釋": "释", "錄": "录",
+        "錦": "锦", "錯": "错", "門": "门", "閃": "闪",
+        "閉": "闭", "問": "问", "閒": "闲", "間": "间", "闊": "阔",
+        "閱": "阅", "隊": "队", "階": "阶", "際": "际", "隨": "随",
+        "隱": "隐", "雙": "双", "雜": "杂", "離": "离", "難": "难",
+        "電": "电", "霧": "雾", "靜": "静", "頂": "顶", "順": "顺",
+        "須": "须", "預": "预", "領": "领", "頭": "头", "頻": "频",
+        "題": "题", "額": "额", "顏": "颜", "願": "愿", "類": "类",
+        "飯": "饭", "飲": "饮",
+        "飾": "饰", "養": "养", "館": "馆", "首": "首",
+        "香": "香", "馬": "马", "駐": "驻", "駛": "驶", "騎": "骑",
+        "騙": "骗", "騰": "腾", "驚": "惊", "體": "体", "髮": "发",
+        "鬥": "斗", "鬧": "闹", "魚": "鱼", "鳥": "鸟", "鳳": "凤",
+        "鳴": "鸣", "鴨": "鸭", "點": "点", "黨": "党",
+        "齊": "齐", "齒": "齿", "龜": "龟",
     ]
 
     // MARK: - Settings page: line check and update
