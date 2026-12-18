@@ -790,6 +790,14 @@ struct SearchView: View {
 }
 
 struct LibraryView: View {
+    // .audio alone greys out flac/aac files in the picker; list extensions too.
+    static let audioTypes: [UTType] = {
+        var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
+        for ext in ["flac", "aac", "m4a", "alac", "caf", "mp4", "mov"] {
+            if let t = UTType(filenameExtension: ext) { types.append(t) }
+        }
+        return types
+    }()
     @EnvironmentObject var library: Library
     @State private var showImport = false
     @State private var showCreate = false
@@ -855,11 +863,21 @@ struct LibraryView: View {
                     newName = ""
                 }
             }
-            .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
+            .fileImporter(isPresented: $showFileImporter,
+                          allowedContentTypes: Self.audioTypes,
+                          allowsMultipleSelection: true) { result in
                 switch result {
                 case .success(let urls):
-                    for url in urls { importLocal(url) }
-                    message = "已导入 \(urls.count) 个文件"
+                    Task { @MainActor in
+                        var ok = 0; var failed: [String] = []
+                        for url in urls {
+                            if await importLocal(url) { ok += 1 }
+                            else { failed.append(url.lastPathComponent) }
+                        }
+                        message = failed.isEmpty
+                            ? "已导入 \(ok) 个文件，在「已下载 / 本地」里"
+                            : "导入成功 \(ok) 个，失败 \(failed.count) 个：\(failed.joined(separator: "、"))"
+                    }
                 case .failure(let error):
                     message = "导入失败：\(error.localizedDescription)"
                 }
@@ -879,18 +897,50 @@ struct LibraryView: View {
             if let count { Text("\(count)").foregroundStyle(.secondary) }
         }.padding(.vertical, 2)
     }
-    func importLocal(_ url: URL) {
+    @MainActor
+    func importLocal(_ url: URL) async -> Bool {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let ext = url.pathExtension.lowercased()
+        guard ["mp3", "flac", "m4a", "wav", "aac", "aiff", "alac", "caf"].contains(ext) else { return false }
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Downloads", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dest = dir.appendingPathComponent(url.lastPathComponent)
-        try? FileManager.default.removeItem(at: dest)
-        guard (try? FileManager.default.copyItem(at: url, to: dest)) != nil else { return }
-        let name = url.deletingPathExtension().lastPathComponent
-        library.addDownload(Song(name: name, artist: "本地", platform: .local,
-                                 handle: dest.lastPathComponent, localFile: dest.path))
+        var dest = dir.appendingPathComponent(url.lastPathComponent)
+        if FileManager.default.fileExists(atPath: dest.path) {
+            let stem = url.deletingPathExtension().lastPathComponent
+            dest = dir.appendingPathComponent("\(stem)-\(Int(Date().timeIntervalSince1970)).\(ext)")
+        }
+        // iCloud files may not be downloaded yet; coordinate the read so the
+        // system fetches the file instead of copyItem failing silently.
+        let copied: Bool = await Task.detached(priority: .userInitiated) {
+            var coordError: NSError?
+            var ok = false
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordError) { readURL in
+                ok = (try? FileManager.default.copyItem(at: readURL, to: dest)) != nil
+            }
+            return ok
+        }.value
+        guard copied else { return false }
+        var name = url.deletingPathExtension().lastPathComponent
+        var artist = "本地"
+        var durationMS = 0
+        let asset = AVURLAsset(url: dest)
+        if let items = try? await asset.load(.commonMetadata) {
+            for item in items {
+                if item.commonKey == .commonKeyTitle,
+                   let v = try? await item.load(.stringValue), !v.isEmpty { name = v }
+                if item.commonKey == .commonKeyArtist,
+                   let v = try? await item.load(.stringValue), !v.isEmpty { artist = v }
+            }
+        }
+        if let d = try? await asset.load(.duration), d.isNumeric {
+            durationMS = Int(CMTimeGetSeconds(d) * 1000)
+        }
+        library.addDownload(Song(name: name, artist: artist, durationMS: durationMS,
+                                 platform: .local, handle: dest.lastPathComponent,
+                                 localFile: dest.path))
+        return true
     }
 }
 
