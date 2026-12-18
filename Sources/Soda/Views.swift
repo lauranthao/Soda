@@ -1903,6 +1903,7 @@ private struct AppleSlider: View {
     var fillColor: Color = .white
     var trackColor: Color = .white.opacity(AppleSliderStyle.trackOpacity)
     var trackHeight: CGFloat = AppleSliderStyle.trackHeight
+    var alwaysShowThumb = false
     var onChanged: (Double) -> Void
     var onEnded: (Double) -> Void = { _ in }
     var onCancelled: () -> Void = { }
@@ -1919,7 +1920,7 @@ private struct AppleSlider: View {
                 trackHeight: trackHeight,
                 thumbDiameter: isDragging ? AppleSliderStyle.draggingThumbDiameter
                     : AppleSliderStyle.hoveringThumbDiameter,
-                showsThumb: isDragging || isHovering
+                showsThumb: alwaysShowThumb || isDragging || isHovering
             )
             .contentShape(Rectangle())
             .gesture(
@@ -1968,9 +1969,10 @@ private struct AppleSlider: View {
 }
 
 
-// Player page artwork styles, picked in Settings > Appearance.
-// Classic is the original square cover; the rest restyle only the
-// artwork area, title and controls stay the same tree.
+// Player page styles, picked in Settings > Appearance. Classic
+// is the original page; each other style restyles the whole page
+// (backdrop, artwork, title, scrubber, transport, utility row)
+// after its reference render.
 enum PlayerStyle: String, CaseIterable, Identifiable {
     case classic, fullscreen, poster, turntable, glass, vinyl
     var id: String { rawValue }
@@ -2026,6 +2028,9 @@ struct PlayerView: View {
     @State private var backdropDrift = false
     @AppStorage("soda.playerStyle") private var playerStyleRaw = PlayerStyle.classic.rawValue
     @State private var discAngle: Double = 0
+    @ObservedObject private var systemVolume = SystemVolume.shared
+    @State private var knobWriter = VolumeWriteBridge.Writer()
+    @State private var knobStartLevel: Float?
     @Environment(\.scenePhase) private var scenePhase
     private var playerStyle: PlayerStyle { PlayerStyle(rawValue: playerStyleRaw) ?? .classic }
 
@@ -2046,7 +2051,8 @@ struct PlayerView: View {
             ZStack {
                 backdrop(size: CGSize(
                     width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
-                    height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom))
+                    height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom),
+                    styled: panel == .lyrics && !showLyrics && playerStyle != .classic)
                     .offset(x: (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2,
                             y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
                 if let song = player.current {
@@ -2142,8 +2148,11 @@ struct PlayerView: View {
     // (radius 80) at full saturation, under a black gradient that is
     // light at the top (0.30), lightest mid-page (0.12) and deep at
     // the bottom (0.82). Crossfades on track change.
-    private func backdrop(size: CGSize) -> some View {
+    private func backdrop(size: CGSize, styled: Bool) -> some View {
         ZStack {
+            if styled {
+                styledBackdrop(size: size)
+            } else {
             Color.black
             if let song = player.current, song.cover != nil {
                 CoverImage(cover: song.cover)
@@ -2168,6 +2177,7 @@ struct PlayerView: View {
                     .init(color: .black.opacity(0.82), location: 1),
                 ],
                 startPoint: .top, endPoint: .bottom)
+            }
         }
         .frame(width: size.width, height: size.height)
         .clipped()
@@ -2229,6 +2239,7 @@ struct PlayerView: View {
         backdropSecondary = colors.1
     }
 
+    @ViewBuilder
     private func page(_ song: Song, size: CGSize, metrics: AppleControlMetrics) -> some View {
         let inset = min(24, max(16, size.width * 0.06))
         let width = max(0, min(size.width - inset * 2, 960))
@@ -2246,27 +2257,10 @@ struct PlayerView: View {
             availableHeight - metrics.controlsHeight - titleBlockHeight))
         let showsArtwork = panel == .lyrics && !showLyrics
         let showsFullControls = panel == .lyrics
-        return ZStack(alignment: .bottom) {
-            if playerStyle == .fullscreen && showsArtwork {
-                // Full-bleed cover behind title and controls, deep
-                // gradient at the bottom so white text stays readable.
-                ZStack {
-                    CoverImage(cover: song.cover, large: true)
-                        .frame(width: size.width, height: size.height)
-                        .clipped()
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black.opacity(0.18), location: 0),
-                            .init(color: .black.opacity(0.05), location: 0.45),
-                            .init(color: .black.opacity(0.78), location: 1),
-                        ],
-                        startPoint: .top, endPoint: .bottom)
-                }
-                .frame(width: size.width, height: size.height)
-                .offset(y: -(topPadding - bottomPadding) / 2)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
+        if showsArtwork && playerStyle != .classic {
+            styledPage(song, size: size, metrics: metrics)
+        } else {
+        ZStack(alignment: .bottom) {
             // Header + panel layer (lyrics / queue / comments). The
             // header slides away in the artwork state.
             VStack(spacing: 8) {
@@ -2317,17 +2311,10 @@ struct PlayerView: View {
             .animation(smoothAnim(showsArtwork ? 0.22 : 0.24)?.delay(showsArtwork ? 0.07 : 0),
                 value: showsArtwork)
 
-            if showsArtwork && playerStyle != .classic && playerStyle != .fullscreen {
-                styledArtwork(song, width: width, coverSize: coverSize,
-                              availableHeight: availableHeight,
-                              titleBlockHeight: titleBlockHeight,
-                              metrics: metrics)
-            } else if !(showsArtwork && playerStyle == .fullscreen) {
-                sharedArtwork(song, width: width, controlsWidth: controlsWidth,
-                              coverSize: coverSize, availableHeight: availableHeight,
-                              titleBlockHeight: titleBlockHeight,
-                              metrics: metrics, expanded: showsArtwork)
-            }
+            sharedArtwork(song, width: width, controlsWidth: controlsWidth,
+                          coverSize: coverSize, availableHeight: availableHeight,
+                          titleBlockHeight: titleBlockHeight,
+                          metrics: metrics, expanded: showsArtwork)
 
             // One controls tree for both presentations. Queue and
             // comments keep only the utility bar.
@@ -2353,6 +2340,7 @@ struct PlayerView: View {
         // indicator, and the cover floats far above the title.
         .frame(width: size.width, height: size.height)
         .foregroundStyle(.white)
+        }
     }
 
     private func dismissDrag(pageHeight: CGFloat = 0,
@@ -2740,214 +2728,1319 @@ struct PlayerView: View {
     }
 
 
-    // MARK: - Player styles (artwork area only)
+    // MARK: - Player styles (whole page, after the reference renders)
 
-    private func styledArtwork(_ song: Song, width: CGFloat, coverSize: CGFloat,
-                               availableHeight: CGFloat, titleBlockHeight: CGFloat,
-                               metrics: AppleControlMetrics) -> some View {
-        let areaHeight = max(0, availableHeight - metrics.controlsHeight - titleBlockHeight)
-        let centerY = max(0, (areaHeight - coverSize) * 0.58) + coverSize / 2
-        let side = max(0, min(width, areaHeight))
-        return Group {
+    private var cream: Color { Color(red: 0.96, green: 0.92, blue: 0.85) }
+    private var amber: Color { Color(red: 0.98, green: 0.62, blue: 0.25) }
+    private var gold: Color { Color(red: 0.85, green: 0.68, blue: 0.42) }
+
+    private func styledBackdrop(size: CGSize) -> some View {
+        Group {
             switch playerStyle {
             case .vinyl:
-                vinylArtwork(song, side: side * 0.96)
+                ZStack {
+                    Color(red: 0.035, green: 0.030, blue: 0.028)
+                    RadialGradient(colors: [amber.opacity(0.16), .clear],
+                                   center: UnitPoint(x: 0.18, y: 0.10),
+                                   startRadius: 0, endRadius: size.width * 0.85)
+                    RadialGradient(colors: [backdropPrimary.opacity(0.20), .clear],
+                                   center: UnitPoint(x: 0.5, y: 0.38),
+                                   startRadius: 0, endRadius: size.width * 0.75)
+                    RadialGradient(colors: [.clear, .black.opacity(0.55)],
+                                   center: .center,
+                                   startRadius: size.width * 0.42,
+                                   endRadius: size.height * 0.72)
+                }
             case .poster:
-                posterArtwork(song, width: width, areaHeight: areaHeight)
+                ZStack {
+                    Color(red: 0.02, green: 0.02, blue: 0.02)
+                    RadialGradient(colors: [Color(red: 0.45, green: 0.36, blue: 0.26).opacity(0.16), .clear],
+                                   center: UnitPoint(x: 0.5, y: 0.34),
+                                   startRadius: 0, endRadius: size.width * 0.8)
+                }
             case .turntable:
-                turntableArtwork(song, width: width, areaHeight: areaHeight)
+                woodBackground(size: size)
             case .glass:
-                glassArtwork(song, side: min(width * 0.94, areaHeight * 0.96))
-            case .classic, .fullscreen:
-                EmptyView()
+                bokehBackdrop(size: size)
+            case .fullscreen:
+                ZStack {
+                    Color.black
+                    if let song = player.current, song.cover != nil {
+                        CoverImage(cover: song.cover, large: true)
+                            .frame(width: size.width, height: size.height)
+                            .clipped()
+                            .id(song.id)
+                            .transition(.opacity)
+                    }
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.38), location: 0),
+                            .init(color: .black.opacity(0.04), location: 0.32),
+                            .init(color: .black.opacity(0.10), location: 0.62),
+                            .init(color: .black.opacity(0.62), location: 1),
+                        ],
+                        startPoint: .top, endPoint: .bottom)
+                }
+            case .classic:
+                Color.black
             }
         }
-        .position(x: width / 2, y: centerY)
-        .allowsHitTesting(false)
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .ignoresSafeArea()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3),
+                   value: player.current?.id)
         .accessibilityHidden(true)
+    }
+
+    // Walnut plinth: horizontal grain drawn once per size, warm
+    // browns with darker streaks and a soft top light.
+    private func woodBackground(size: CGSize) -> some View {
+        Canvas { context, canvasSize in
+            let rect = CGRect(origin: .zero, size: canvasSize)
+            context.fill(Path(rect), with: .linearGradient(
+                Gradient(colors: [
+                    Color(red: 0.40, green: 0.24, blue: 0.14),
+                    Color(red: 0.32, green: 0.18, blue: 0.10),
+                    Color(red: 0.26, green: 0.14, blue: 0.08),
+                ]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: canvasSize.width * 0.3, y: canvasSize.height)))
+            func rnd(_ i: Int) -> Double {
+                let v = sin(Double(i) * 127.1 + 311.7) * 43758.5453
+                return v - floor(v)
+            }
+            for i in 0..<120 {
+                let baseY = canvasSize.height * CGFloat(i) / 120
+                    + CGFloat(rnd(i)) * 6 - 3
+                let phase = rnd(i + 500) * 6.28
+                let amp = 1.5 + rnd(i + 900) * 3.5
+                var path = Path()
+                path.move(to: CGPoint(x: -12, y: baseY))
+                var x: CGFloat = -12
+                while x < canvasSize.width + 12 {
+                    x += 26
+                    let y = baseY + CGFloat(sin(Double(x) * 0.012 + phase)) * amp
+                        + CGFloat(sin(Double(x) * 0.003 + phase * 2)) * amp * 1.6
+                    path.addLine(to: CGPoint(x: x, y: y))
+                }
+                let dark = i % 3 != 0
+                context.stroke(path, with: .color(
+                    dark ? Color(red: 0.16, green: 0.08, blue: 0.04)
+                        .opacity(0.10 + rnd(i + 77) * 0.16)
+                        : Color(red: 0.62, green: 0.42, blue: 0.26)
+                        .opacity(0.06 + rnd(i + 31) * 0.08)),
+                    lineWidth: i % 9 == 0 ? 2.0 : 0.9)
+            }
+            // A few grain knots.
+            for i in 0..<5 {
+                let cx = canvasSize.width * CGFloat(0.15 + rnd(i + 41) * 0.7)
+                let cy = canvasSize.height * CGFloat(0.12 + rnd(i + 63) * 0.76)
+                for ring in 0..<4 {
+                    let w = CGFloat(26 + ring * 18)
+                    let h = w * 0.36
+                    context.stroke(
+                        Path(ellipseIn: CGRect(x: cx - w / 2, y: cy - h / 2,
+                                               width: w, height: h)),
+                        with: .color(Color(red: 0.15, green: 0.08, blue: 0.04)
+                            .opacity(0.16 - Double(ring) * 0.03)),
+                        lineWidth: 1.1)
+                }
+            }
+            context.fill(Path(rect), with: .linearGradient(
+                Gradient(colors: [.white.opacity(0.10), .clear, .black.opacity(0.28)]),
+                startPoint: .zero,
+                endPoint: CGPoint(x: 0, y: canvasSize.height)))
+        }
+    }
+
+    // Frosted cover with warm bokeh orbs, like the glass render.
+    private func bokehBackdrop(size: CGSize) -> some View {
+        let orbs: [(CGFloat, CGFloat, CGFloat, Double)] = [
+            (0.12, 0.16, 0.34, 0.20), (0.86, 0.10, 0.26, 0.16),
+            (0.78, 0.42, 0.40, 0.22), (0.08, 0.55, 0.30, 0.18),
+            (0.30, 0.78, 0.44, 0.24), (0.92, 0.82, 0.32, 0.18),
+            (0.55, 0.24, 0.22, 0.14), (0.18, 0.92, 0.28, 0.16),
+        ]
+        return ZStack {
+            Color(red: 0.10, green: 0.11, blue: 0.13)
+            if let song = player.current, song.cover != nil {
+                CoverImage(cover: song.cover)
+                    .frame(width: size.width / 4, height: size.height / 4)
+                    .clipped()
+                    .blur(radius: 18)
+                    .saturation(1.05)
+                    .scaleEffect(4 * 1.3)
+                    .frame(width: size.width, height: size.height)
+                    .id(song.id)
+                    .transition(.opacity)
+            }
+            ForEach(Array(orbs.enumerated()), id: \.offset) { _, orb in
+                Circle()
+                    .fill(RadialGradient(
+                        colors: [Color(red: 1.0, green: 0.82, blue: 0.62)
+                            .opacity(orb.3), .clear],
+                        center: .center, startRadius: 0,
+                        endRadius: size.width * orb.2 / 2))
+                    .frame(width: size.width * orb.2, height: size.width * orb.2)
+                    .position(x: size.width * orb.0, y: size.height * orb.1)
+                    .blur(radius: 12)
+            }
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.30), location: 0),
+                    .init(color: .clear, location: 0.30),
+                    .init(color: .black.opacity(0.18), location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
+        }
+    }
+
+    private func styledPage(_ song: Song, size: CGSize,
+                            metrics: AppleControlMetrics) -> some View {
+        Group {
+            switch playerStyle {
+            case .vinyl: vinylPage(song, size: size, metrics: metrics)
+            case .fullscreen: fullscreenPage(song, size: size, metrics: metrics)
+            case .poster: posterPage(song, size: size, metrics: metrics)
+            case .turntable: turntablePage(song, size: size, metrics: metrics)
+            case .glass: glassPage(song, size: size, metrics: metrics)
+            case .classic: EmptyView()
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .foregroundStyle(.white)
+        .onAppear { SystemVolume.shared.refresh() }
         .task(id: "\(playerStyle.rawValue)-\(player.isPlaying)") {
             guard player.isPlaying, !reduceMotion,
                   playerStyle == .vinyl || playerStyle == .turntable else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
-                discAngle += 2
+                discAngle += 2.25
             }
         }
     }
 
-    private func discLabel(_ song: Song, side: CGFloat) -> some View {
-        ZStack {
-            CoverImage(cover: song.cover, large: true)
-                .frame(width: side, height: side)
-                .clipped()
-            Circle().fill(.black.opacity(0.85)).frame(width: side * 0.07, height: side * 0.07)
-            Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5)
+    private func showLyricsFromArtwork() {
+        registerControlsActivity()
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+            showLyrics = true
         }
-        .frame(width: side, height: side)
-        .clipShape(Circle())
     }
 
-    private func vinylDisc(_ song: Song, side: CGFloat) -> some View {
-        ZStack {
-            Circle().fill(LinearGradient(
-                colors: [Color(white: 0.16), .black, Color(white: 0.10)],
-                startPoint: .topLeading, endPoint: .bottomTrailing))
-            ForEach(0..<7, id: \.self) { i in
-                Circle()
-                    .strokeBorder(.white.opacity(0.055), lineWidth: 1)
-                    .padding(side * (0.035 + CGFloat(i) * 0.038))
+    private func styledTopBar<Center: View>(
+        _ song: Song, glassCircles: Bool = false,
+        @ViewBuilder center: () -> Center
+    ) -> some View {
+        HStack(spacing: 0) {
+            Button { dismiss() } label: {
+                ZStack {
+                    if glassCircles {
+                        Circle().fill(.ultraThinMaterial).frame(width: 42, height: 42)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                    }
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 16, weight: .medium))
+                }
+                .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            // Light sweep so the grooves read as a real record.
-            Circle().fill(AngularGradient(
-                colors: [.clear, .white.opacity(0.10), .clear, .white.opacity(0.06), .clear],
-                center: .center))
-            discLabel(song, side: side * 0.44)
-        }
-        .frame(width: side, height: side)
-        .rotationEffect(.degrees(discAngle))
-        .shadow(color: .black.opacity(0.45), radius: 24, y: 14)
-    }
-
-    private func tonearm(length: CGFloat) -> some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Circle().fill(LinearGradient(colors: [Color(white: 0.75), Color(white: 0.35)],
-                                             startPoint: .top, endPoint: .bottom))
-                    .frame(width: 30, height: 30)
-                Circle().fill(Color(white: 0.15)).frame(width: 12, height: 12)
+            .buttonStyle(.plain)
+            .accessibilityLabel("收起播放页")
+            Spacer(minLength: 8)
+            center()
+            Spacer(minLength: 8)
+            Menu {
+                moreMenuItems(song, includeAddPlaylist: true)
+            } label: {
+                ZStack {
+                    if glassCircles {
+                        Circle().fill(.ultraThinMaterial).frame(width: 42, height: 42)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                    }
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .medium))
+                }
+                .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            Capsule()
-                .fill(LinearGradient(colors: [Color(white: 0.85), Color(white: 0.45)],
-                                     startPoint: .leading, endPoint: .trailing))
-                .frame(width: 5, height: length)
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(Color(white: 0.2))
-                .frame(width: 14, height: 22)
-                .offset(x: 4)
+            .accessibilityLabel("更多")
         }
-        .rotationEffect(.degrees(player.isPlaying ? 24 : 6), anchor: .top)
-        .animation(smoothAnim(0.5), value: player.isPlaying)
-        .shadow(color: .black.opacity(0.4), radius: 6, y: 4)
+        .frame(height: 48)
     }
 
-    private func vinylArtwork(_ song: Song, side: CGFloat) -> some View {
-        ZStack(alignment: .topTrailing) {
-            vinylDisc(song, side: side)
-            tonearm(length: side * 0.40)
-                .offset(x: -side * 0.02, y: -side * 0.03)
-        }
-        .frame(width: side, height: side)
-    }
-
-    private func posterArtwork(_ song: Song, width: CGFloat, areaHeight: CGFloat) -> some View {
-        let height = max(0, min(areaHeight * 0.99, width * 1.28))
-        let posterWidth = height * 0.75
-        return ZStack(alignment: .bottomLeading) {
-            CoverImage(cover: song.cover, large: true)
-                .frame(width: posterWidth, height: height)
-                .clipped()
-            LinearGradient(colors: [.clear, .black.opacity(0.55)],
-                           startPoint: .center, endPoint: .bottom)
-                .frame(width: posterWidth, height: height)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(song.artist.uppercased())
-                    .font(.system(size: 11, weight: .semibold)).tracking(2.2)
-                    .foregroundStyle(.white.opacity(0.85)).lineLimit(1)
-                Text(song.name)
-                    .font(.system(size: 26, weight: .bold)).tracking(-0.4)
-                    .foregroundStyle(.white).lineLimit(2)
+    private func qualityPill(border: Color, text: Color) -> some View {
+        Menu {
+            ForEach(Quality.allCases) { q in
+                Button { player.setQuality(q) } label: {
+                    if player.quality == q {
+                        Label("\(q.name) · \(q.detail)", systemImage: "checkmark")
+                    } else { Text("\(q.name) · \(q.detail)") }
+                }
             }
-            .padding(16)
-            .frame(width: posterWidth, alignment: .leading)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "waveform").font(.system(size: 11, weight: .medium))
+                Text("\(player.quality.name) · \(player.quality.detail)")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(text)
+            .padding(.horizontal, 13).padding(.vertical, 6)
+            .background(.black.opacity(0.22), in: Capsule())
+            .overlay(Capsule().strokeBorder(border, lineWidth: 0.6))
         }
-        .frame(width: posterWidth, height: height)
-        .overlay(alignment: .trailing) {
-            Text(song.name)
-                .font(.system(size: 12, weight: .semibold)).tracking(3)
-                .foregroundStyle(.white.opacity(0.9)).lineLimit(1)
-                .fixedSize()
-                .rotationEffect(.degrees(90))
-                .offset(x: 24)
-        }
-        .padding(9)
-        .background(Color(white: 0.96))
-        .shadow(color: .black.opacity(0.45), radius: 26, y: 16)
+        .accessibilityLabel("选择音质，当前\(player.quality.name)")
     }
 
-    private func turntableArtwork(_ song: Song, width: CGFloat, areaHeight: CGFloat) -> some View {
-        let baseWidth = max(0, min(width, areaHeight * 1.18))
-        let baseHeight = baseWidth * 0.84
-        let platter = baseHeight * 0.88
-        return ZStack(alignment: .topTrailing) {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [Color(red: 0.42, green: 0.27, blue: 0.16),
-                             Color(red: 0.26, green: 0.16, blue: 0.09)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
-            HStack(spacing: 0) {
-                vinylDisc(song, side: platter)
-                    .padding(.leading, baseWidth * 0.045)
-                Spacer()
+    private func styledScrubber(metrics: AppleControlMetrics, fill: Color,
+                                thin: Bool = true) -> some View {
+        PlayerScrubber(clock: player.clock, metrics: metrics,
+                       scrubbing: $scrubbing,
+                       onActivity: registerControlsActivity,
+                       onScrubbingChanged: noteScrubGesture,
+                       fillColor: fill,
+                       trackHeightOverride: thin ? 3 : 5,
+                       badgeCenter: false, rightTotal: true,
+                       alwaysThumb: true)
+    }
+
+    private func styledTransport(s: CGFloat, icon: Color, playFill: Color,
+                                 playGlyph: Color, accent: Color) -> some View {
+        HStack(spacing: 0) {
+            Button {
+                registerControlsActivity(); player.shuffle.toggle()
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 19 * s, weight: .medium))
+                    Circle().fill(player.shuffle ? accent : .clear)
+                        .frame(width: 4, height: 4)
+                }
+                .foregroundStyle(icon.opacity(player.shuffle ? 1 : 0.85))
+                .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
             }
-            .frame(width: baseWidth, height: baseHeight)
-            VStack(alignment: .trailing, spacing: 10) {
-                tonearm(length: platter * 0.38)
-                Spacer()
-                HStack(spacing: 12) {
-                    Circle().fill(player.isPlaying ? Color.green : Color.white.opacity(0.3))
-                        .frame(width: 7, height: 7)
-                    ZStack {
-                        Circle().fill(LinearGradient(colors: [Color(white: 0.8), Color(white: 0.4)],
-                                                     startPoint: .top, endPoint: .bottom))
-                            .frame(width: 34, height: 34)
-                        Capsule().fill(Color(white: 0.2)).frame(width: 3, height: 12)
-                            .offset(y: -8)
-                            .rotationEffect(.degrees(-40))
+            .buttonStyle(TransportButtonStyle(diameter: 52 * s))
+            .accessibilityLabel("随机播放")
+            .accessibilityValue(player.shuffle ? "已开启" : "")
+            Button {
+                registerControlsActivity(); player.previous()
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 30 * s, weight: .medium))
+                    .foregroundStyle(icon)
+                    .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
+            }
+            .buttonStyle(TransportButtonStyle(diameter: 56 * s))
+            .accessibilityLabel("上一首")
+            Button {
+                registerControlsActivity(); player.toggle()
+            } label: {
+                ZStack {
+                    Circle().fill(playFill)
+                        .frame(width: 68 * s, height: 68 * s)
+                        .shadow(color: playFill.opacity(0.35), radius: 18, y: 6)
+                    if player.isLoading {
+                        ProgressView().tint(playGlyph).scaleEffect(1.3)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 26 * s, weight: .semibold))
+                            .foregroundStyle(playGlyph)
+                            .offset(x: player.isPlaying ? 0 : 2)
                     }
                 }
-                Text("SODA")
-                    .font(.system(size: 10, weight: .bold)).tracking(3)
-                    .foregroundStyle(.white.opacity(0.55))
+                .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
             }
-            .padding(14)
-            .frame(width: baseWidth, height: baseHeight, alignment: .trailing)
+            .buttonStyle(TransportButtonStyle(diameter: 68 * s))
+            .accessibilityLabel(player.isLoading ? "正在加载" : (player.isPlaying ? "暂停" : "播放"))
+            Button {
+                registerControlsActivity(); player.next()
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 30 * s, weight: .medium))
+                    .foregroundStyle(icon)
+                    .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
+            }
+            .buttonStyle(TransportButtonStyle(diameter: 56 * s))
+            .accessibilityLabel("下一首")
+            Button {
+                registerControlsActivity(); player.repeatOne.toggle()
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "repeat")
+                        .font(.system(size: 19 * s, weight: .medium))
+                        .overlay(alignment: .bottomTrailing) {
+                            if player.repeatOne {
+                                Text("1")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(.black)
+                                    .frame(width: 13, height: 13)
+                                    .background(Circle().fill(icon))
+                                    .offset(x: 7, y: 5)
+                            }
+                        }
+                    Circle().fill(player.repeatOne ? accent : .clear)
+                        .frame(width: 4, height: 4)
+                }
+                .foregroundStyle(icon.opacity(player.repeatOne ? 1 : 0.85))
+                .frame(maxWidth: .infinity, height: 76 * s).contentShape(Rectangle())
+            }
+            .buttonStyle(TransportButtonStyle(diameter: 52 * s))
+            .accessibilityLabel("单曲循环")
+            .accessibilityValue(player.repeatOne ? "已开启" : "")
         }
-        .frame(width: baseWidth, height: baseHeight)
-        .shadow(color: .black.opacity(0.45), radius: 26, y: 16)
     }
 
-    private func glassArtwork(_ song: Song, side: CGFloat) -> some View {
-        let coverSide = max(0, side - 74)
-        return VStack(spacing: 14) {
-            CoverImage(cover: song.cover, large: true)
-                .frame(width: coverSide, height: coverSide)
-                .clipped()
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(glassRim, lineWidth: 0.5))
-            HStack(spacing: 5) {
-                ForEach(0..<5, id: \.self) { i in
-                    Capsule()
-                        .fill(.white.opacity(player.isPlaying ? 0.85 : 0.35))
-                        .frame(width: 4, height: player.isPlaying ? [CGFloat(10), 18, 13, 20, 9][i] : 6)
+    private func styledUtilityButton(icon: String, label: String, color: Color,
+                                     s: CGFloat, glassCircle: Bool = false,
+                                     action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                ZStack {
+                    if glassCircle {
+                        Circle().fill(.ultraThinMaterial)
+                            .frame(width: 56 * s, height: 56 * s)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                    }
+                    Image(systemName: icon)
+                        .font(.system(size: 20 * s, weight: .medium))
+                }
+                .frame(height: glassCircle ? 56 * s : 30 * s)
+                if !label.isEmpty {
+                    Text(label).font(.system(size: 11 * s))
                 }
             }
-            .animation(smoothAnim(0.4), value: player.isPlaying)
-            .frame(height: 20)
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
-        .padding(20)
-        .background(.ultraThinMaterial,
-                    in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 30, style: .continuous)
-            .strokeBorder(glassRim, lineWidth: 0.5))
-        .overlay {
-            LinearGradient(colors: [.white.opacity(0.16), .clear],
-                           startPoint: .topLeading, endPoint: .center)
-                .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .buttonStyle(.plain)
+        .accessibilityLabel(label.isEmpty ? icon : label)
+    }
+
+    private func airplayUtility(label: String, color: Color, s: CGFloat,
+                                glassCircle: Bool = false) -> some View {
+        VStack(spacing: 6) {
+            ZStack {
+                if glassCircle {
+                    Circle().fill(.ultraThinMaterial)
+                        .frame(width: 56 * s, height: 56 * s)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                }
+                RoutePicker().frame(width: 36, height: 36)
+            }
+            .frame(height: glassCircle ? 56 * s : 30 * s)
+            if !label.isEmpty {
+                Text(label).font(.system(size: 11 * s))
+            }
         }
-        .shadow(color: .black.opacity(0.35), radius: 28, y: 16)
+        .foregroundStyle(color)
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel("隔空播放")
+    }
+
+    private func likeButton(_ song: Song, color: Color, filled: Color,
+                            size: CGFloat, glassCircle: Bool = false) -> some View {
+        Button { library.toggleLike(song) } label: {
+            ZStack {
+                if glassCircle {
+                    Circle().fill(.ultraThinMaterial)
+                        .frame(width: 52, height: 52)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.4), lineWidth: 0.5))
+                }
+                Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
+                    .font(.system(size: size, weight: .medium))
+                    .foregroundStyle(library.isLiked(song) ? filled : color)
+            }
+            .frame(width: 48, height: 48).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(library.isLiked(song) ? "取消喜欢" : "我喜欢")
+    }
+
+    // Current lyric line, observing the playback clock directly so
+    // it advances without republishing the whole player.
+    private struct StyledLyricLine: View {
+        @ObservedObject var clock: PlaybackClock
+        let lyrics: SodaLyrics
+        var font: Font = .system(size: 14)
+        var color: Color = .white.opacity(0.75)
+        var body: some View {
+            Text(currentText)
+                .font(font).foregroundStyle(color)
+                .lineLimit(1).minimumScaleFactor(0.7)
+        }
+        private var currentText: String {
+            guard let i = clock.activeLyricIndex,
+                  lyrics.lines.indices.contains(i) else { return "" }
+            return lyrics.lines[i].text
+        }
+    }
+
+    // A real record: grooved black disc, printed label from the
+    // cover, rim lettering, fixed light sheen, metal spindle.
+    // Grooves and label rotate; the sheen stays with the room.
+    private func discView(_ song: Song, side: CGFloat,
+                          creamLabel: Bool) -> some View {
+        let labelSide = side * 0.37
+        return ZStack {
+            ZStack {
+                Circle().fill(RadialGradient(
+                    colors: [Color(white: 0.17), Color(white: 0.05), .black],
+                    center: .center, startRadius: 0, endRadius: side / 2))
+                ForEach(0..<30, id: \.self) { i in
+                    Circle()
+                        .strokeBorder(.white.opacity(i % 5 == 0 ? 0.09 : 0.038),
+                                      lineWidth: i % 5 == 0 ? 1.4 : 0.7)
+                        .padding(side * (0.018 + CGFloat(i) * 0.0092))
+                }
+                ZStack {
+                    CoverImage(cover: song.cover, large: true)
+                        .frame(width: labelSide, height: labelSide)
+                        .clipped()
+                    (creamLabel
+                        ? Color(red: 0.93, green: 0.85, blue: 0.70).opacity(0.52)
+                        : Color(red: 0.55, green: 0.30, blue: 0.14).opacity(0.38))
+                        .frame(width: labelSide, height: labelSide)
+                    LinearGradient(colors: [.black.opacity(0.22), .clear, .black.opacity(0.30)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(width: labelSide, height: labelSide)
+                    if creamLabel {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(song.artist)
+                                .font(.system(size: max(9, side * 0.030), design: .serif))
+                            Text(song.name)
+                                .font(.system(size: max(9, side * 0.030), design: .serif))
+                        }
+                        .foregroundStyle(Color(red: 0.30, green: 0.20, blue: 0.12))
+                        .lineLimit(1)
+                        .frame(width: labelSide * 0.72, alignment: .leading)
+                        .offset(x: -labelSide * 0.06, y: -labelSide * 0.24)
+                        Text("SIDE A 33⅓ RPM STEREO")
+                            .font(.system(size: max(6, side * 0.017)))
+                            .tracking(1)
+                            .foregroundStyle(Color(red: 0.35, green: 0.24, blue: 0.15).opacity(0.85))
+                            .offset(y: labelSide * 0.34)
+                    } else {
+                        VStack(spacing: 2) {
+                            Text(song.name)
+                                .font(.system(size: max(10, side * 0.034), weight: .medium, design: .serif))
+                            Text(song.artist)
+                                .font(.system(size: max(8, side * 0.026), design: .serif).italic())
+                                .opacity(0.85)
+                        }
+                        .foregroundStyle(cream)
+                        .lineLimit(1)
+                        .frame(width: labelSide * 0.8)
+                        .offset(y: -labelSide * 0.26)
+                    }
+                    Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.6)
+                        .padding(labelSide * 0.045)
+                        .frame(width: labelSide, height: labelSide)
+                }
+                .frame(width: labelSide, height: labelSide)
+                .clipShape(Circle())
+                Text("STEREO 33⅓ RPM · SIDE A")
+                    .font(.system(size: max(7, side * 0.021)))
+                    .tracking(2)
+                    .foregroundStyle(.white.opacity(0.38))
+                    .rotationEffect(.degrees(90))
+                    .offset(x: side * 0.435)
+                Text("SODA RECORDS")
+                    .font(.system(size: max(6, side * 0.018)))
+                    .tracking(1.6)
+                    .foregroundStyle(.white.opacity(0.30))
+                    .rotationEffect(.degrees(-38))
+                    .offset(x: -side * 0.335, y: side * 0.335)
+            }
+            .frame(width: side, height: side)
+            .rotationEffect(.degrees(discAngle))
+            Circle().fill(AngularGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .white.opacity(0.05), location: 0.16),
+                    .init(color: .clear, location: 0.30),
+                    .init(color: .clear, location: 0.58),
+                    .init(color: .white.opacity(0.13), location: 0.74),
+                    .init(color: .clear, location: 0.88),
+                    .init(color: .clear, location: 1),
+                ],
+                center: .center))
+                .frame(width: side, height: side)
+            Circle().strokeBorder(.white.opacity(0.20), lineWidth: 1)
+                .frame(width: side, height: side)
+            ZStack {
+                Circle().fill(RadialGradient(
+                    colors: [Color(white: 0.92), Color(white: 0.38)],
+                    center: UnitPoint(x: 0.38, y: 0.36),
+                    startRadius: 0, endRadius: side * 0.028))
+                    .frame(width: side * 0.045, height: side * 0.045)
+                    .overlay(Circle().strokeBorder(.black.opacity(0.45), lineWidth: 0.6))
+                Circle().fill(Color(white: 0.06))
+                    .frame(width: side * 0.016, height: side * 0.016)
+            }
+        }
+        .frame(width: side, height: side)
+        .shadow(color: .black.opacity(0.55), radius: 30, y: 18)
+    }
+
+    // Tonearm with pivot base, counterweight, metal tube and
+    // headshell; parked outward when paused, on the record when
+    // playing.
+    private func tonearmView(pivot: CGPoint, needle: CGPoint, frame: CGSize,
+                             s: CGFloat, bigBase: Bool) -> some View {
+        let dx = needle.x - pivot.x
+        let dy = needle.y - pivot.y
+        let length = max(hypot(dx, dy), 1)
+        let angle = atan2(dx, dy) * 180 / Double.pi
+        let dirX = dx / length
+        let dirY = dy / length
+        let baseSide = (bigBase ? 94 : 66) * s
+        return ZStack(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) {
+                Capsule()
+                    .fill(LinearGradient(colors: [Color(white: 0.30), Color(white: 0.08)],
+                                         startPoint: .leading, endPoint: .trailing))
+                    .frame(width: 23 * s, height: 42 * s)
+                    .rotationEffect(.degrees(Double(angle)))
+                    .position(x: pivot.x - dirX * 32 * s,
+                              y: pivot.y - dirY * 32 * s)
+                Capsule()
+                    .fill(LinearGradient(
+                        colors: [Color(white: 0.84), Color(white: 0.38), Color(white: 0.66)],
+                        startPoint: .leading, endPoint: .trailing))
+                    .frame(width: 6 * s, height: length)
+                    .rotationEffect(.degrees(Double(angle)))
+                    .position(x: pivot.x + dx / 2, y: pivot.y + dy / 2)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color(white: 0.13))
+                        .frame(width: 17 * s, height: 34 * s)
+                        .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                    Circle().fill(.white.opacity(0.75))
+                        .frame(width: 3.5 * s, height: 3.5 * s)
+                        .offset(x: -4 * s, y: -9 * s)
+                    Circle().fill(.white.opacity(0.75))
+                        .frame(width: 3.5 * s, height: 3.5 * s)
+                        .offset(x: 4 * s, y: -9 * s)
+                    Circle().fill(Color(red: 0.98, green: 0.55, blue: 0.18))
+                        .frame(width: 5 * s, height: 5 * s)
+                        .offset(y: 19 * s)
+                }
+                .rotationEffect(.degrees(Double(angle) + 16))
+                .position(x: needle.x + dirX * 8 * s,
+                          y: needle.y + dirY * 8 * s)
+            }
+            .frame(width: frame.width, height: frame.height)
+            .rotationEffect(.degrees(player.isPlaying ? 0 : 9),
+                            anchor: UnitPoint(x: pivot.x / frame.width,
+                                              y: pivot.y / frame.height))
+            .animation(smoothAnim(0.55), value: player.isPlaying)
+            ZStack {
+                Circle().fill(RadialGradient(
+                    colors: [Color(white: 0.34), Color(white: 0.10)],
+                    center: .center, startRadius: 0, endRadius: baseSide / 2))
+                    .frame(width: baseSide, height: baseSide)
+                Circle().strokeBorder(.white.opacity(0.16), lineWidth: 1)
+                    .frame(width: baseSide, height: baseSide)
+                Circle().fill(AngularGradient(
+                    colors: [Color(white: 0.78), Color(white: 0.36),
+                             Color(white: 0.72), Color(white: 0.32),
+                             Color(white: 0.78)],
+                    center: .center))
+                    .frame(width: baseSide * 0.62, height: baseSide * 0.62)
+                Circle().fill(RadialGradient(
+                    colors: [Color(white: 0.58), Color(white: 0.18)],
+                    center: UnitPoint(x: 0.4, y: 0.38),
+                    startRadius: 0, endRadius: baseSide * 0.2))
+                    .frame(width: baseSide * 0.38, height: baseSide * 0.38)
+                Circle().fill(Color(white: 0.08))
+                    .frame(width: 8 * s, height: 8 * s)
+                if bigBase {
+                    Text("TONEARM")
+                        .font(.system(size: 7 * s)).tracking(1.2)
+                        .foregroundStyle(.white.opacity(0.5))
+                        .offset(y: -baseSide * 0.40)
+                    Text("AUTO")
+                        .font(.system(size: 7 * s)).tracking(1.2)
+                        .foregroundStyle(.white.opacity(0.5))
+                        .offset(x: baseSide * 0.36, y: baseSide * 0.22)
+                }
+            }
+            .position(pivot)
+        }
+        .frame(width: frame.width, height: frame.height)
+        .shadow(color: .black.opacity(0.45), radius: 8, y: 5)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func vinylPage(_ song: Song, size: CGSize,
+                           metrics: AppleControlMetrics) -> some View {
+        let s = metrics.scale
+        let discSide = min(size.width * 0.95, size.height * 0.405)
+        let artHeight = discSide + 18
+        return VStack(spacing: 0) {
+            styledTopBar(song) {
+                VStack(spacing: 2) {
+                    Text("正在播放")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(cream)
+                    Text("黑胶唱片 · \(player.quality.name)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+            }
+            .padding(.horizontal, 18)
+            Spacer(minLength: 4)
+            ZStack(alignment: .topLeading) {
+                discView(song, side: discSide, creamLabel: false)
+                    .position(x: size.width / 2, y: artHeight / 2)
+                tonearmView(
+                    pivot: CGPoint(x: size.width * 0.965, y: 30),
+                    needle: CGPoint(x: size.width / 2 + discSide * 0.295,
+                                    y: artHeight / 2 - discSide * 0.20),
+                    frame: CGSize(width: size.width, height: artHeight),
+                    s: s, bigBase: false)
+            }
+            .frame(width: size.width, height: artHeight)
+            .contentShape(Rectangle())
+            .onTapGesture { showLyricsFromArtwork() }
+            .accessibilityLabel("显示歌词")
+            Spacer(minLength: 8)
+            VStack(spacing: 7) {
+                Text(song.name)
+                    .font(.system(size: 33 * s, weight: .medium, design: .serif))
+                    .foregroundStyle(cream)
+                    .lineLimit(1).minimumScaleFactor(0.6)
+                HStack(spacing: 0) {
+                    Spacer()
+                    artistButton(song,
+                                 font: .system(size: 17 * s, design: .serif).italic(),
+                                 color: cream.opacity(0.82))
+                    Spacer()
+                }
+                qualityPill(border: .white.opacity(0.28), text: cream.opacity(0.9))
+                    .padding(.top, 3)
+            }
+            .padding(.horizontal, 28)
+            HStack(spacing: 14) {
+                Rectangle().fill(.white.opacity(0.22)).frame(height: 0.6)
+                StyledLyricLine(clock: player.clock, lyrics: player.lyrics,
+                                font: .system(size: 14),
+                                color: .white.opacity(0.72))
+                    .layoutPriority(1)
+                Rectangle().fill(.white.opacity(0.22)).frame(height: 0.6)
+            }
+            .frame(height: 34 * s)
+            .padding(.horizontal, 34)
+            .padding(.top, 10 * s)
+            styledScrubber(metrics: metrics, fill: amber)
+                .padding(.horizontal, 24)
+            styledTransport(s: s, icon: cream, playFill: cream,
+                            playGlyph: Color(red: 0.10, green: 0.08, blue: 0.06),
+                            accent: amber)
+                .padding(.horizontal, 14)
+            HStack(spacing: 0) {
+                likeButton(song, color: cream, filled: amber, size: 21)
+                    .frame(maxWidth: .infinity)
+                styledUtilityButton(icon: "quote.bubble", label: "", color: cream, s: s) {
+                    showLyricsFromArtwork()
+                }
+                airplayUtility(label: "", color: cream, s: s)
+                styledUtilityButton(icon: "list.bullet", label: "", color: cream, s: s) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .queue
+                    }
+                }
+                styledUtilityButton(icon: "square.and.arrow.up", label: "", color: cream, s: s) {
+                    showPoster = true
+                }
+            }
+            .frame(height: 54 * s)
+            .padding(.horizontal, 22)
+        }
+        .padding(.bottom, 10)
+    }
+
+    private func fullscreenPage(_ song: Song, size: CGSize,
+                                metrics: AppleControlMetrics) -> some View {
+        let s = metrics.scale
+        return VStack(spacing: 0) {
+            styledTopBar(song) {
+                VStack(spacing: 2) {
+                    Text("正在播放")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text(song.album.isEmpty ? song.artist : "\(song.name) · \(song.album)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                }
+                .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+            }
+            .padding(.horizontal, 18)
+            Spacer(minLength: 0)
+                .contentShape(Rectangle())
+                .onTapGesture { showLyricsFromArtwork() }
+            HStack(alignment: .bottom, spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(song.name)
+                        .font(.system(size: 34 * s, weight: .semibold, design: .serif))
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                    artistButton(song,
+                                 font: .system(size: 17 * s, design: .serif).italic(),
+                                 color: .white.opacity(0.88))
+                }
+                .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
+                Spacer(minLength: 8)
+                likeButton(song, color: .white, filled: sodaColor, size: 22)
+                Button { showPoster = true } label: {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 20, weight: .medium))
+                        .frame(width: 48, height: 48).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("分享")
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 30 * s)
+            ZStack(alignment: .top) {
+                VStack(spacing: 0) {
+                    styledTransport(s: s, icon: .white, playFill: .white,
+                                    playGlyph: .black, accent: .white)
+                        .padding(.horizontal, 8)
+                    HStack(spacing: 0) {
+                        styledUtilityButton(icon: "quote.bubble", label: "歌词",
+                                            color: .white, s: s) {
+                            showLyricsFromArtwork()
+                        }
+                        styledUtilityButton(icon: "list.bullet", label: "播放队列",
+                                            color: .white, s: s) {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                                panel = .queue
+                            }
+                        }
+                        airplayUtility(label: "AirPlay", color: .white, s: s)
+                        Menu {
+                            ForEach(EQPreset.allCases) { preset in
+                                Button { player.eqPreset = preset } label: {
+                                    if player.eqPreset == preset {
+                                        Label(preset.name, systemImage: "checkmark")
+                                    } else { Text(preset.name) }
+                                }
+                            }
+                        } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 20 * s, weight: .medium))
+                                    .frame(height: 30 * s)
+                                Text("音效").font(.system(size: 11 * s))
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("音效")
+                        styledUtilityButton(icon: "text.bubble", label: "评论",
+                                            color: .white, s: s) {
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                                panel = .comments
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                }
+                .padding(.top, 42 * s)
+                .padding(.bottom, 16 * s)
+                .background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .overlay {
+                    LinearGradient(colors: [.white.opacity(0.14), .clear],
+                                   startPoint: .topLeading, endPoint: .center)
+                        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+                }
+                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(.white.opacity(0.38), lineWidth: 0.6))
+                .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+                styledScrubber(metrics: metrics, fill: .white)
+                    .padding(.horizontal, 20)
+                    .offset(y: -13)
+            }
+            .padding(.horizontal, 16)
+        }
+        .padding(.bottom, 12)
+    }
+
+    private func posterPage(_ song: Song, size: CGSize,
+                            metrics: AppleControlMetrics) -> some View {
+        let s = metrics.scale
+        let posterHeight = min(size.height * 0.565, (size.width - 36) / 0.74)
+        let posterWidth = posterHeight * 0.74
+        let titleChars = Array(song.name.prefix(8))
+        let verticalSize = min(46, max(24, posterHeight * 0.44
+            / CGFloat(max(titleChars.count, 1))))
+        let trackNumber = (player.queue.firstIndex { $0.id == song.id } ?? 0) + 1
+        return VStack(spacing: 0) {
+            styledTopBar(song) {
+                VStack(spacing: 6) {
+                    Text("NOW PLAYING")
+                        .font(.system(size: 13, weight: .medium)).tracking(5)
+                        .foregroundStyle(cream.opacity(0.92))
+                    Rectangle().fill(cream.opacity(0.5))
+                        .frame(width: 30, height: 1)
+                }
+            }
+            .padding(.horizontal, 18)
+            Spacer(minLength: 6)
+            ZStack {
+                CoverImage(cover: song.cover, large: true)
+                    .frame(width: posterWidth, height: posterHeight)
+                    .clipped()
+                    .saturation(0.72)
+                    .scaleEffect(player.dynamicCover && player.isPlaying && !reduceMotion ? breathScale : 1)
+                    .task(id: player.isPlaying && player.dynamicCover && !reduceMotion) {
+                        await breathe()
+                    }
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(red: 0.36, green: 0.30, blue: 0.24).opacity(0.20), location: 0),
+                        .init(color: .clear, location: 0.45),
+                        .init(color: .black.opacity(0.62), location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+                    .frame(width: posterWidth, height: posterHeight)
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("A SILENT FILM FOR LISTENING")
+                        .font(.system(size: 9, weight: .medium)).tracking(2.2)
+                    Rectangle().fill(cream.opacity(0.65)).frame(width: 26, height: 1)
+                    Text("一张关于沉默的电影原声")
+                        .font(.system(size: 11, design: .serif))
+                }
+                .foregroundStyle(cream.opacity(0.9))
+                .frame(width: posterWidth, height: posterHeight,
+                       alignment: .topLeading)
+                .padding(18)
+                VStack(alignment: .leading, spacing: 9) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("MUSIC BY").font(.system(size: 8)).tracking(1.6)
+                            .opacity(0.75)
+                        Text(song.artist).font(.system(size: 12, design: .serif))
+                    }
+                    if !song.album.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("ALBUM").font(.system(size: 8)).tracking(1.6)
+                                .opacity(0.75)
+                            Text(song.album).font(.system(size: 12, design: .serif))
+                                .lineLimit(1)
+                        }
+                    }
+                    Text("SODA · ORIGINAL SOUNDTRACK")
+                        .font(.system(size: 8)).tracking(1.4).opacity(0.8)
+                }
+                .foregroundStyle(cream.opacity(0.92))
+                .frame(width: posterWidth, height: posterHeight,
+                       alignment: .bottomLeading)
+                .padding(18)
+                VStack(spacing: 10) {
+                    VStack(spacing: 3) {
+                        ForEach(Array(titleChars.enumerated()), id: \.offset) { _, ch in
+                            Text(String(ch))
+                                .font(.system(size: verticalSize, weight: .medium, design: .serif))
+                        }
+                    }
+                    .foregroundStyle(cream)
+                    .shadow(color: .black.opacity(0.5), radius: 6, y: 2)
+                    Rectangle().fill(cream.opacity(0.6)).frame(width: 1, height: 54)
+                    Text("IN THE SILENCE")
+                        .font(.system(size: 9)).tracking(3)
+                        .foregroundStyle(cream.opacity(0.85))
+                        .fixedSize()
+                        .rotationEffect(.degrees(90))
+                        .frame(width: 14, height: 118)
+                    Rectangle().fill(cream.opacity(0.6)).frame(width: 1, height: 40)
+                    VStack(spacing: 1) {
+                        Text("NO.").font(.system(size: 8)).tracking(1.4)
+                        Text(String(format: "%02d", trackNumber))
+                            .font(.system(size: 15, design: .serif))
+                    }
+                    .foregroundStyle(cream.opacity(0.92))
+                    Text("✦ OFFICIAL SELECTION")
+                        .font(.system(size: 7.5)).tracking(1.2)
+                        .foregroundStyle(cream.opacity(0.8))
+                        .fixedSize()
+                }
+                .frame(width: posterWidth, height: posterHeight,
+                       alignment: .topTrailing)
+                .padding(.top, 20)
+                .padding(.trailing, 16)
+            }
+            .frame(width: posterWidth, height: posterHeight)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.white.opacity(0.14), lineWidth: 0.6))
+            .shadow(color: .black.opacity(0.55), radius: 28, y: 16)
+            .contentShape(Rectangle())
+            .onTapGesture { showLyricsFromArtwork() }
+            .accessibilityLabel("显示歌词")
+            Spacer(minLength: 8)
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(song.name)
+                        .font(.system(size: 23 * s, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.65)
+                    Text(song.album.isEmpty ? song.artist
+                         : "\(song.artist) — \(song.album)")
+                        .font(.system(size: 15 * s))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                    if !song.album.isEmpty {
+                        Text("\(song.album) · \(player.quality.name)")
+                            .font(.system(size: 13 * s))
+                            .foregroundStyle(.white.opacity(0.5))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                likeButton(song, color: cream, filled: sodaColor, size: 22)
+            }
+            .padding(.horizontal, 26)
+            .padding(.bottom, 8 * s)
+            styledScrubber(metrics: metrics, fill: cream)
+                .padding(.horizontal, 26)
+            styledTransport(s: s, icon: cream, playFill: cream,
+                            playGlyph: .black, accent: cream)
+                .padding(.horizontal, 14)
+            HStack(spacing: 0) {
+                styledUtilityButton(icon: "mic", label: "歌词", color: cream, s: s) {
+                    showLyricsFromArtwork()
+                }
+                airplayUtility(label: "隔空播放", color: cream, s: s)
+                styledUtilityButton(icon: "list.bullet", label: "播放队列",
+                                    color: cream, s: s) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .queue
+                    }
+                }
+                styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
+                                    color: cream, s: s) {
+                    showPoster = true
+                }
+            }
+            .padding(.horizontal, 26)
+        }
+        .padding(.bottom, 10)
+    }
+
+    private func turntablePage(_ song: Song, size: CGSize,
+                               metrics: AppleControlMetrics) -> some View {
+        let s = metrics.scale
+        let platter = min(size.width * 0.98, size.height * 0.42)
+        let artHeight = platter + 12
+        return VStack(spacing: 0) {
+            styledTopBar(song) {
+                qualityPill(border: cream.opacity(0.45), text: cream)
+            }
+            .padding(.horizontal, 18)
+            ZStack(alignment: .topLeading) {
+                discView(song, side: platter, creamLabel: true)
+                    .position(x: size.width * 0.38, y: artHeight / 2)
+                tonearmView(
+                    pivot: CGPoint(x: size.width * 0.875, y: platter * 0.30),
+                    needle: CGPoint(x: size.width * 0.38 + platter * 0.335,
+                                    y: platter * 0.64),
+                    frame: CGSize(width: size.width, height: artHeight),
+                    s: s, bigBase: true)
+            }
+            .frame(width: size.width, height: artHeight)
+            .contentShape(Rectangle())
+            .onTapGesture { showLyricsFromArtwork() }
+            .accessibilityLabel("显示歌词")
+            HStack(alignment: .top, spacing: 0) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(player.isPlaying
+                                  ? Color(red: 1.0, green: 0.82, blue: 0.45)
+                                  : cream.opacity(0.35))
+                            .frame(width: 7, height: 7)
+                            .shadow(color: amber.opacity(player.isPlaying ? 0.9 : 0),
+                                    radius: 6)
+                        Text("POWER")
+                            .font(.system(size: 10)).tracking(2)
+                    }
+                    Text("WALNUT\nTURNTABLE")
+                        .font(.system(size: 13, weight: .medium)).tracking(2.4)
+                        .lineSpacing(3)
+                    Rectangle().fill(cream.opacity(0.45))
+                        .frame(width: 118, height: 0.7)
+                    Text("Model T-01\n33⅓ RPM")
+                        .font(.system(size: 11)).lineSpacing(3)
+                        .opacity(0.85)
+                }
+                .foregroundStyle(cream.opacity(0.92))
+                .padding(.top, 8)
+                Spacer(minLength: 8)
+                volumeKnob(s: s)
+            }
+            .frame(height: 124 * s)
+            .padding(.horizontal, 28)
+            ZStack {
+                VStack(spacing: 5) {
+                    Text(song.name)
+                        .font(.system(size: 30 * s, weight: .medium, design: .serif))
+                        .foregroundStyle(cream)
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                    Text(song.artist)
+                        .font(.system(size: 16 * s))
+                        .foregroundStyle(cream.opacity(0.85))
+                        .lineLimit(1)
+                    Text(song.album.isEmpty ? player.quality.name
+                         : "《\(song.album)》 · \(player.quality.name)")
+                        .font(.system(size: 13 * s))
+                        .foregroundStyle(cream.opacity(0.65))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 64)
+                HStack(spacing: 0) {
+                    Spacer()
+                    likeButton(song, color: cream, filled: amber, size: 21)
+                }
+                .padding(.trailing, 24)
+            }
+            .padding(.bottom, 6 * s)
+            styledScrubber(metrics: metrics, fill: gold)
+                .padding(.horizontal, 28)
+            styledTransport(s: s, icon: cream, playFill: cream,
+                            playGlyph: Color(red: 0.16, green: 0.10, blue: 0.05),
+                            accent: gold)
+                .padding(.horizontal, 14)
+            HStack(spacing: 0) {
+                styledUtilityButton(icon: "music.note.list", label: "歌词",
+                                    color: cream, s: s) {
+                    showLyricsFromArtwork()
+                }
+                airplayUtility(label: "AirPlay", color: cream, s: s)
+                styledUtilityButton(icon: "list.bullet", label: "播放列表",
+                                    color: cream, s: s) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .queue
+                    }
+                }
+                styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
+                                    color: cream, s: s) {
+                    showPoster = true
+                }
+            }
+            .padding(.horizontal, 28)
+        }
+        .padding(.bottom, 10)
+        .background {
+            VolumeWriteBridge(writer: knobWriter)
+                .frame(width: 120, height: 32)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    // Brass-ringed volume knob: drag vertically to turn it, the
+    // indicator and arc follow the real system volume.
+    private func volumeKnob(s: CGFloat) -> some View {
+        let level = Double(systemVolume.value)
+        let angle = level * 270 - 135
+        return VStack(spacing: 4) {
+            ZStack {
+                Circle()
+                    .trim(from: 0, to: 0.75)
+                    .stroke(gold.opacity(0.75),
+                            style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                    .frame(width: 98 * s, height: 98 * s)
+                    .rotationEffect(.degrees(135))
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.system(size: 12 * s))
+                    .foregroundStyle(cream.opacity(0.85))
+                    .offset(x: 52 * s, y: -34 * s)
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 10 * s))
+                    .foregroundStyle(cream.opacity(0.7))
+                    .offset(x: -46 * s, y: 38 * s)
+                ZStack {
+                    Circle().fill(RadialGradient(
+                        colors: [Color(white: 0.30), Color(white: 0.07)],
+                        center: UnitPoint(x: 0.42, y: 0.38),
+                        startRadius: 0, endRadius: 40 * s))
+                    Circle().strokeBorder(
+                        LinearGradient(colors: [gold, gold.opacity(0.45), gold],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 2.6)
+                    Capsule().fill(cream)
+                        .frame(width: 2.6, height: 13 * s)
+                        .offset(y: -27 * s)
+                        .rotationEffect(.degrees(angle))
+                }
+                .frame(width: 76 * s, height: 76 * s)
+                .shadow(color: .black.opacity(0.5), radius: 10, y: 6)
+            }
+            .frame(width: 112 * s, height: 104 * s)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        if knobStartLevel == nil {
+                            knobStartLevel = SystemVolume.shared.value
+                            noteScrubGesture(active: true)
+                        }
+                        let start = knobStartLevel ?? 0.5
+                        let next = min(max(start - Float(value.translation.height / 160), 0), 1)
+                        SystemVolume.shared.show(next)
+                        knobWriter.set(next)
+                    }
+                    .onEnded { _ in
+                        knobStartLevel = nil
+                        noteScrubGesture(active: false)
+                        SystemVolume.shared.refresh()
+                    }
+            )
+            .accessibilityLabel("音量")
+            .accessibilityValue("\(Int(level * 100))%")
+            VStack(spacing: 1) {
+                Text("音量").font(.system(size: 12 * s))
+                Text("VOLUME").font(.system(size: 8 * s)).tracking(2).opacity(0.75)
+            }
+            .foregroundStyle(cream.opacity(0.92))
+        }
+    }
+
+    private func glassPage(_ song: Song, size: CGSize,
+                           metrics: AppleControlMetrics) -> some View {
+        let s = metrics.scale
+        let coverSide = min(size.width * 0.60, size.height * 0.29)
+        return VStack(spacing: 0) {
+            styledTopBar(song, glassCircles: true) {
+                VStack(spacing: 6) {
+                    Text("NOW PLAYING")
+                        .font(.system(size: 14, weight: .medium)).tracking(4)
+                        .foregroundStyle(.white.opacity(0.92))
+                    Rectangle().fill(.white.opacity(0.55))
+                        .frame(width: 34, height: 1.4)
+                }
+            }
+            .padding(.horizontal, 18)
+            Spacer(minLength: 6)
+            ZStack(alignment: .bottomLeading) {
+                CoverImage(cover: song.cover, large: true)
+                    .frame(width: coverSide, height: coverSide)
+                    .clipped()
+                    .scaleEffect(player.dynamicCover && player.isPlaying && !reduceMotion ? breathScale : 1)
+                    .task(id: player.isPlaying && player.dynamicCover && !reduceMotion) {
+                        await breathe()
+                    }
+                LinearGradient(colors: [.clear, .black.opacity(0.42)],
+                               startPoint: .center, endPoint: .bottom)
+                    .frame(width: coverSide, height: coverSide)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.name)
+                        .font(.system(size: 21, weight: .medium, design: .serif))
+                    Text(song.artist.uppercased())
+                        .font(.system(size: 9)).tracking(2.4).opacity(0.9)
+                }
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(16)
+            }
+            .frame(width: coverSide, height: coverSide)
+            .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(.white.opacity(0.30), lineWidth: 0.6))
+            .shadow(color: .black.opacity(0.38), radius: 30, y: 18)
+            .contentShape(Rectangle())
+            .onTapGesture { showLyricsFromArtwork() }
+            .accessibilityLabel("显示歌词")
+            Spacer(minLength: 8)
+            ZStack {
+                VStack(spacing: 6) {
+                    Text(song.name)
+                        .font(.system(size: 32 * s, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.6)
+                    Text(song.artist)
+                        .font(.system(size: 17 * s))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .lineLimit(1)
+                    qualityPill(border: .white.opacity(0.45), text: .white)
+                        .padding(.top, 3)
+                }
+                .padding(.horizontal, 76)
+                HStack(spacing: 0) {
+                    Spacer()
+                    likeButton(song, color: .white, filled: sodaColor,
+                               size: 22, glassCircle: true)
+                }
+                .padding(.trailing, 24)
+            }
+            .padding(.bottom, 10 * s)
+            styledScrubber(metrics: metrics, fill: .white, thin: false)
+                .padding(.horizontal, 26)
+            styledTransport(s: s, icon: .white, playFill: .white,
+                            playGlyph: .black, accent: .white)
+                .padding(.horizontal, 12)
+                .frame(height: 88 * s)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay {
+                    LinearGradient(colors: [.white.opacity(0.16), .clear],
+                                   startPoint: .topLeading, endPoint: .center)
+                        .clipShape(Capsule())
+                }
+                .overlay(Capsule().strokeBorder(.white.opacity(0.42), lineWidth: 0.7))
+                .shadow(color: .black.opacity(0.28), radius: 22, y: 12)
+                .padding(.horizontal, 20)
+                .padding(.top, 6 * s)
+            HStack(spacing: 0) {
+                styledUtilityButton(icon: "music.note.list", label: "歌词",
+                                    color: .white, s: s, glassCircle: true) {
+                    showLyricsFromArtwork()
+                }
+                styledUtilityButton(icon: "list.bullet", label: "播放队列",
+                                    color: .white, s: s, glassCircle: true) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .queue
+                    }
+                }
+                styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
+                                    color: .white, s: s, glassCircle: true) {
+                    showPoster = true
+                }
+                airplayUtility(label: "隔空播放", color: .white, s: s,
+                               glassCircle: true)
+            }
+            .padding(.horizontal, 26)
+            .padding(.top, 16 * s)
+            HStack(spacing: 14) {
+                Image(systemName: "speaker.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.85))
+                SystemVolumeSlider(trackHeight: 5)
+                    .frame(maxWidth: .infinity).frame(height: 32)
+                    .accessibilityLabel("音量")
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            .padding(.horizontal, 22)
+            .frame(width: size.width * 0.76, height: 54 * s)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.40), lineWidth: 0.6))
+            .padding(.top, 16 * s)
+            HStack(spacing: 10) {
+                StyledLyricLine(clock: player.clock, lyrics: player.lyrics,
+                                font: .system(size: 15),
+                                color: .white.opacity(0.92))
+                Image(systemName: "waveform")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(player.isPlaying ? 0.9 : 0.45))
+            }
+            .frame(height: 36 * s)
+            .padding(.horizontal, 30)
+            .padding(.top, 8 * s)
+        }
+        .padding(.bottom, 10)
     }
 
     private func artistNames(_ artist: String) -> [String] {
@@ -2961,12 +4054,14 @@ struct PlayerView: View {
     }
 
     @ViewBuilder
-    private func artistButton(_ song: Song) -> some View {
+    private func artistButton(_ song: Song,
+                              font: Font = .subheadline.weight(.medium),
+                              color: Color = .white.opacity(0.6)) -> some View {
         let names = artistNames(song.artist)
         let label = HStack(spacing: 5) {
             Text(song.artist)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                .font(font)
+                .foregroundStyle(color).lineLimit(1)
             if resolvingArtist {
                 ProgressView().tint(.white).scaleEffect(0.65)
             }
@@ -3000,6 +4095,88 @@ struct PlayerView: View {
             if let hit { artistHit = hit }
             else { artistMessage = "没找到歌手「\(name)」" }
         }
+    }
+
+    // Every player action in one menu: the classic title row and
+    // the styled top bars share it, so no style loses a feature.
+    @ViewBuilder
+    private func moreMenuItems(_ song: Song, includeAddPlaylist: Bool) -> some View {
+        if includeAddPlaylist {
+            Menu {
+                ForEach(library.playlists) { playlist in
+                    Button { library.addToPlaylist(playlist.id, song: song) } label: {
+                        Label("加入「\(playlist.name)」", systemImage: "plus")
+                    }
+                }
+                if library.playlists.isEmpty {
+                    Text("还没有歌单")
+                }
+            } label: { Label("添加到歌单", systemImage: "text.badge.plus") }
+        }
+            Button { library.toggleLike(song) } label: {
+                Label(library.isLiked(song) ? "取消喜欢" : "我喜欢", systemImage: "heart")
+            }
+            Menu {
+                ForEach(Quality.allCases) { q in
+                    Button { player.setQuality(q) } label: {
+                        if player.quality == q {
+                            Label("\(q.name) · \(q.detail)", systemImage: "checkmark")
+                        } else { Text("\(q.name) · \(q.detail)") }
+                    }
+                }
+            } label: { Label("音质", systemImage: "waveform") }
+            Menu {
+                ForEach(EQPreset.allCases) { preset in
+                    Button { player.eqPreset = preset } label: {
+                        if player.eqPreset == preset {
+                            Label(preset.name, systemImage: "checkmark")
+                        } else { Text(preset.name) }
+                    }
+                }
+            } label: { Label("音效", systemImage: "slider.horizontal.3") }
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                    panel = .comments
+                }
+            } label: {
+                Label("歌曲评论", systemImage: "text.bubble")
+            }
+            Menu {
+                Button("15 分钟") { player.setSleep(minutes: 15) }
+                Button("30 分钟") { player.setSleep(minutes: 30) }
+                Button("60 分钟") { player.setSleep(minutes: 60) }
+                Button("播完这首停") { player.setSleepAfterCurrent() }
+                if player.sleepLabel != nil {
+                    Button("取消定时", role: .destructive) { player.clearSleep() }
+                }
+            } label: {
+                Label(player.sleepLabel.map { "睡眠定时 · " + $0 } ?? "睡眠定时",
+                      systemImage: "moon.zzz")
+            }
+            Button { player.switchSource() } label: {
+                Label("一键换源", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Button { showPoster = true } label: {
+                Label("歌词海报", systemImage: "photo.on.rectangle")
+            }
+            Button { showCarMode = true } label: {
+                Label("车载模式", systemImage: "car.fill")
+            }
+            Button { showRingtone = true } label: {
+                Label("截取铃声…", systemImage: "bell.fill")
+            }
+            if song.localFile == nil {
+                Button {
+                    Task {
+                        do {
+                            library.addDownload(try await player.download(song))
+                            artistMessage = "已下载"
+                        } catch {
+                            artistMessage = error.localizedDescription
+                        }
+                    }
+                } label: { Label("下载", systemImage: "arrow.down.circle") }
+            }
     }
 
     private func titleRow(_ song: Song) -> some View {
@@ -3039,70 +4216,7 @@ struct PlayerView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("我喜欢")
             Menu {
-                Button { library.toggleLike(song) } label: {
-                    Label(library.isLiked(song) ? "取消喜欢" : "我喜欢", systemImage: "heart")
-                }
-                Menu {
-                    ForEach(Quality.allCases) { q in
-                        Button { player.setQuality(q) } label: {
-                            if player.quality == q {
-                                Label("\(q.name) · \(q.detail)", systemImage: "checkmark")
-                            } else { Text("\(q.name) · \(q.detail)") }
-                        }
-                    }
-                } label: { Label("音质", systemImage: "waveform") }
-                Menu {
-                    ForEach(EQPreset.allCases) { preset in
-                        Button { player.eqPreset = preset } label: {
-                            if player.eqPreset == preset {
-                                Label(preset.name, systemImage: "checkmark")
-                            } else { Text(preset.name) }
-                        }
-                    }
-                } label: { Label("音效", systemImage: "slider.horizontal.3") }
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
-                        panel = .comments
-                    }
-                } label: {
-                    Label("歌曲评论", systemImage: "text.bubble")
-                }
-                Menu {
-                    Button("15 分钟") { player.setSleep(minutes: 15) }
-                    Button("30 分钟") { player.setSleep(minutes: 30) }
-                    Button("60 分钟") { player.setSleep(minutes: 60) }
-                    Button("播完这首停") { player.setSleepAfterCurrent() }
-                    if player.sleepLabel != nil {
-                        Button("取消定时", role: .destructive) { player.clearSleep() }
-                    }
-                } label: {
-                    Label(player.sleepLabel.map { "睡眠定时 · " + $0 } ?? "睡眠定时",
-                          systemImage: "moon.zzz")
-                }
-                Button { player.switchSource() } label: {
-                    Label("一键换源", systemImage: "arrow.triangle.2.circlepath")
-                }
-                Button { showPoster = true } label: {
-                    Label("歌词海报", systemImage: "photo.on.rectangle")
-                }
-                Button { showCarMode = true } label: {
-                    Label("车载模式", systemImage: "car.fill")
-                }
-                Button { showRingtone = true } label: {
-                    Label("截取铃声…", systemImage: "bell.fill")
-                }
-                if song.localFile == nil {
-                    Button {
-                        Task {
-                            do {
-                                library.addDownload(try await player.download(song))
-                                artistMessage = "已下载"
-                            } catch {
-                                artistMessage = error.localizedDescription
-                            }
-                        }
-                    } label: { Label("下载", systemImage: "arrow.down.circle") }
-                }
+                moreMenuItems(song, includeAddPlaylist: false)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 20, weight: .medium))
@@ -3165,6 +4279,11 @@ private struct PlayerScrubber: View {
     @Binding var scrubbing: Double?
     let onActivity: () -> Void
     let onScrubbingChanged: (Bool) -> Void
+    var fillColor: Color = .white
+    var trackHeightOverride: CGFloat? = nil
+    var badgeCenter = true
+    var rightTotal = false
+    var alwaysThumb = false
     private var glassRim: LinearGradient {
         LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.06), .primary.opacity(0.05)],
                        startPoint: .top, endPoint: .bottom)
@@ -3180,9 +4299,10 @@ private struct PlayerScrubber: View {
             let value = scrubbing ?? interpolated
             let fraction = min(max(value / total, 0), 1)
             VStack(spacing: 5) {
-                AppleSlider(fraction: fraction, fillColor: .white,
+                AppleSlider(fraction: fraction, fillColor: fillColor,
                            trackColor: .white.opacity(AppleSliderStyle.trackOpacity),
-                           trackHeight: metrics.trackHeight, onChanged: { value in
+                           trackHeight: trackHeightOverride ?? metrics.trackHeight,
+                           alwaysShowThumb: alwaysThumb, onChanged: { value in
                     onScrubbingChanged(true)
                     onActivity()
                     scrubbing = value * total
@@ -3199,9 +4319,12 @@ private struct PlayerScrubber: View {
                 HStack {
                     Text(Self.timeText(value))
                     Spacer()
-                    qualityBadge
-                    Spacer()
-                    Text("−" + Self.timeText(max(player.duration - value, 0)))
+                    if badgeCenter {
+                        qualityBadge
+                        Spacer()
+                    }
+                    Text(rightTotal ? Self.timeText(player.duration)
+                         : "−" + Self.timeText(max(player.duration - value, 0)))
                 }
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.55))

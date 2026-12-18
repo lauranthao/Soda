@@ -258,24 +258,153 @@ final class Player: ObservableObject {
     private var starting = false
     private let resolver = NativeSourceProvider()
     private var artworkCache: [String: MPMediaItemArtwork] = [:]
+    /// Now Playing session bound to the playing AVPlayer: the
+    /// system surfaces (lock screen, Dynamic Island, animated
+    /// artwork) associate with the app through it. Metadata and
+    /// remote commands publish on the session's own centers;
+    /// before a player exists (or if activation keeps failing on
+    /// a re-signed install) the shared centers take over.
+    private var nowPlayingSession: MPNowPlayingSession?
+    private weak var boundAVPlayer: AVPlayer?
+    private var sessionActivationInFlight = false
+    private var lastSessionActivationAttempt = Date.distantPast
+    private var infoCenter: MPNowPlayingInfoCenter {
+        nowPlayingSession?.nowPlayingInfoCenter ?? .default()
+    }
+    private var commandCenter: MPRemoteCommandCenter {
+        nowPlayingSession?.remoteCommandCenter ?? .shared()
+    }
+    private func attachSession(to player: AVPlayer) {
+        if nowPlayingSession != nil, boundAVPlayer === player { return }
+        removeRemoteTargets(from: commandCenter)
+        let session = MPNowPlayingSession(players: [player])
+        // We publish the full dictionary ourselves (elapsed,
+        // artwork, animated artwork); the automatic publisher
+        // would omit those.
+        session.automaticallyPublishesNowPlayingInfo = false
+        nowPlayingSession = session
+        boundAVPlayer = player
+        setupRemote()
+        session.becomeActiveIfPossible { [weak self] success in
+            Task { @MainActor in
+                guard let self, !success, self.isPlaying else { return }
+                self.reclaimSessionIfNeeded(whilePlaying: true)
+            }
+        }
+        updateNowPlaying()
+    }
+    private func reclaimSessionIfNeeded(whilePlaying playing: Bool) {
+        guard let session = nowPlayingSession, !session.isActive,
+              !sessionActivationInFlight,
+              Date().timeIntervalSince(lastSessionActivationAttempt) >= 2
+        else { return }
+        sessionActivationInFlight = true
+        lastSessionActivationAttempt = Date()
+        session.becomeActiveIfPossible { [weak self] success in
+            Task { @MainActor in
+                guard let self else { return }
+                self.sessionActivationInFlight = false
+                if !success, playing { self.fallBackToSharedCenters() }
+            }
+        }
+    }
+    private func fallBackToSharedCenters() {
+        guard nowPlayingSession != nil else { return }
+        removeRemoteTargets(from: commandCenter)
+        nowPlayingSession = nil
+        boundAVPlayer = nil
+        setupRemote()
+        updateNowPlaying()
+    }
+    private func removeRemoteTargets(from center: MPRemoteCommandCenter) {
+        for command in [
+            center.playCommand, center.pauseCommand,
+            center.togglePlayPauseCommand, center.stopCommand,
+            center.nextTrackCommand, center.previousTrackCommand,
+            center.seekForwardCommand, center.seekBackwardCommand,
+            center.changePlaybackPositionCommand,
+            center.changePlaybackRateCommand,
+            center.changeShuffleModeCommand,
+            center.changeRepeatModeCommand, center.likeCommand,
+        ] as [MPRemoteCommand] {
+            command.removeTarget(nil)
+        }
+    }
     /// Animated-artwork entries per song, kept so every now-playing
     /// write carries the dynamic cover synchronously. Writing a
     /// fresh info dictionary without the animated keys first (then
     /// merging them back async) makes the system drop the dynamic
     /// cover and not pick it up again.
     private var animatedCache: [String: [String: Any]] = [:]
-    private func animatedEntries(for song: Song, cover: UIImage) -> [String: Any] {
-        if let cached = animatedCache[song.id] { return cached }
-        guard dynamicCover, #available(iOS 26.0, *), DynamicCover.isSupported else { return [:] }
+    /// Cover size the cached local entries were built from: a
+    /// small peek must not pin a soft preview/video once the
+    /// large cover lands.
+    private var animatedCoverSide: [String: CGFloat] = [:]
+    /// Real motion-cover entries per song, kept apart so a local
+    /// rebuild never drops the matched video.
+    private var motionCache: [String: [String: Any]] = [:]
+    private var motionTask: Task<Void, Never>?
+    private var motionLookupSongID: String?
+    private func animatedID(for song: Song) -> String {
         let safeID = song.id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
-        let entries = DynamicCover.shared.entries(id: String(safeID), cover: cover)
-        if animatedCache.count > 8 { animatedCache.removeAll() }
+        // The cover itself is part of the identity: a song whose
+        // cover was filled in later must not keep the old video.
+        var hash: UInt64 = 5381
+        for byte in (song.cover ?? "").utf8 { hash = hash &* 33 &+ UInt64(byte) }
+        return String(safeID) + "-" + String(hash, radix: 16)
+    }
+    private func animatedEntries(for song: Song, cover: UIImage) -> [String: Any] {
+        let side = max(cover.size.width, cover.size.height)
+        if let cached = animatedCache[song.id],
+           (animatedCoverSide[song.id] ?? 0) >= side * 0.9 { return cached }
+        guard dynamicCover, #available(iOS 26.0, *), DynamicCover.isSupported else { return [:] }
+        let id = animatedID(for: song)
+        let entries = DynamicCover.shared.entries(id: id, cover: cover)
+        if animatedCache.count > 8 { animatedCache.removeAll(); animatedCoverSide.removeAll() }
         animatedCache[song.id] = entries
+        animatedCoverSide[song.id] = side
         // Render both loop videos now, in the background, so the
         // system's video request hits a finished file instead of
         // waiting on (or timing out) a first-time render.
-        DynamicCover.shared.prepare(id: String(safeID), cover: cover)
+        DynamicCover.shared.prepare(id: id, cover: cover)
         return entries
+    }
+    /// Matches the real motion cover in the background and swaps
+    /// it into the animated-artwork slot when found; the local
+    /// slow-push stays until then and on every failure.
+    private func startMotionLookup(for song: Song, cover: UIImage) {
+        guard dynamicCover, #available(iOS 26.0, *),
+              DynamicCover.isSupported,
+              motionLookupSongID != song.id,
+              !song.album.isEmpty, !song.artist.isEmpty else { return }
+        motionLookupSongID = song.id
+        motionTask?.cancel()
+        motionTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let store = MotionCoverStore.shared
+            let found: URL?
+            if let cached = store.cached(for: song) {
+                found = cached
+            } else {
+                found = await store.video(for: song)
+            }
+            guard let found,
+                  let prepared = await DynamicCover.shared.prepareMotionVideo(found)
+            else { return }
+            let preview = await DynamicCover.shared.previewImage(forVideo: prepared.url)
+                ?? DynamicCover.cropped(cover, aspect: prepared.variant.aspect)
+            guard !Task.isCancelled, self.current?.id == song.id,
+                  self.dynamicCover,
+                  let entry = DynamicCover.shared.motionEntry(
+                    id: self.animatedID(for: song), preview: preview,
+                    videoURL: prepared.url, variant: prepared.variant)
+            else { return }
+            if self.motionCache.count > 8 { self.motionCache.removeAll() }
+            self.motionCache[song.id] = [prepared.variant.infoKey: entry]
+            guard var info = self.infoCenter.nowPlayingInfo, !info.isEmpty else { return }
+            info[prepared.variant.infoKey] = entry
+            self.infoCenter.nowPlayingInfo = info
+        }
     }
     private var publishedLyric: String?
     private var positionStamp = Date()
@@ -386,7 +515,7 @@ final class Player: ObservableObject {
         let line = currentLyricLine()
         guard line != publishedLyric else { return }
         publishedLyric = line
-        guard let current, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo, !info.isEmpty else {
+        guard let current, var info = infoCenter.nowPlayingInfo, !info.isEmpty else {
             return
         }
         // Only title/artist are rewritten; elapsed, rate, artwork
@@ -398,8 +527,8 @@ final class Player: ObservableObject {
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, duration > 0 ? min(position, duration) : position)
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? playbackRate : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = playbackRate
-        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        infoCenter.playbackState = isPlaying ? .playing : .paused
+        infoCenter.nowPlayingInfo = info
     }
 
     init() {
@@ -613,6 +742,7 @@ final class Player: ObservableObject {
                 cleanupStagedFiles()
                 av?.pause()
                 av = preparedPlayer
+                attachSession(to: preparedPlayer)
                 configure(preparedPlayer)
                 if autoplay { playAtRate() }
                 isPlaying = autoplay; isLoading = preparedItem.status != .readyToPlay; starting = false
@@ -649,7 +779,7 @@ final class Player: ObservableObject {
                 }
             }
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
-            if let av { configure(av) }
+            if let av { attachSession(to: av); configure(av) }
             if resumeAt > 0 {
                 await seekPrecise(item: item, to: resumeAt)
                 position = resumeAt
@@ -1111,6 +1241,7 @@ final class Player: ObservableObject {
             guard !Task.isCancelled, generation == mixGeneration, mixing else { return }
             old.pause()
             av = incoming
+            attachSession(to: incoming)
             fadePlayer = nil
             activeStagedFileURL = stagedFile
             cleanupStagedFiles()
@@ -1267,6 +1398,8 @@ final class Player: ObservableObject {
     }
     private func updateNowPlaying() {
         guard let current else { return }
+        reclaimSessionIfNeeded(whilePlaying: isPlaying)
+        commandCenter.likeCommand.isActive = Library.shared.isLiked(current)
         let formatted = nowPlayingTitleArtist()
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: formatted.title,
@@ -1302,16 +1435,19 @@ final class Player: ObservableObject {
                     info[key] = value
                 }
             }
+            if let motion = motionCache[current.id] {
+                for (key, value) in motion { info[key] = value }
+            }
         }
-        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        infoCenter.playbackState = isPlaying ? .playing : .paused
+        infoCenter.nowPlayingInfo = info
         // Cover + lock-screen dynamic cover, filled in async so
         // playback never waits on artwork.
         let song = current
         Task { @MainActor [weak self] in
             guard let self, let image = await CoverCache.shared.image(for: song.cover, large: true),
                   self.current?.id == song.id else { return }
-            var merged = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? info
+            var merged = infoCenter.nowPlayingInfo ?? info
             let art = Self.makeArtwork(image)
             if self.artworkCache.count > 24 { self.artworkCache.removeAll() }
             self.artworkCache[song.id] = art; merged[MPMediaItemPropertyArtwork] = art
@@ -1319,6 +1455,10 @@ final class Player: ObservableObject {
                 for (key, value) in self.animatedEntries(for: song, cover: image) {
                     merged[key] = value
                 }
+                if let motion = self.motionCache[song.id] {
+                    for (key, value) in motion { merged[key] = value }
+                }
+                self.startMotionLookup(for: song, cover: image)
             }
             // Refresh the lyric title at merge time so a line that
             // changed while the cover loaded is not written back.
@@ -1332,7 +1472,7 @@ final class Player: ObservableObject {
             merged[MPNowPlayingInfoPropertyDefaultPlaybackRate] = playbackRate
             if self.duration > 0 { merged[MPMediaItemPropertyPlaybackDuration] = self.duration }
             guard self.current?.id == song.id else { return }
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = merged
+            infoCenter.nowPlayingInfo = merged
         }
     }
     private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
@@ -1354,15 +1494,16 @@ final class Player: ObservableObject {
     /// only runs when duration lands, play state flips, or on seek.
     private func publishProgress() {
         guard current != nil else { return }
-        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo, !info.isEmpty else {
+        if isPlaying { reclaimSessionIfNeeded(whilePlaying: true) }
+        guard var info = infoCenter.nowPlayingInfo, !info.isEmpty else {
             updateNowPlaying(); return
         }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, duration > 0 ? min(position, duration) : position)
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? playbackRate : 0.0
         info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = playbackRate
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
-        MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        infoCenter.playbackState = isPlaying ? .playing : .paused
+        infoCenter.nowPlayingInfo = info
         publishedDuration = duration; publishedPlaying = isPlaying
     }
     private func playAtRate() { av?.rate = Float(playbackRate) }
@@ -1373,7 +1514,7 @@ final class Player: ObservableObject {
     /// and press-and-hold to seek; every command the system
     /// offers is wired so no press lands nowhere.
     private func setupRemote() {
-        let c = MPRemoteCommandCenter.shared()
+        let c = commandCenter
         c.playCommand.isEnabled = true
         c.playCommand.addTarget { [weak self] _ in Task { @MainActor in if self?.isPlaying == false { self?.toggle() } }; return .success }
         c.pauseCommand.isEnabled = true
@@ -1451,7 +1592,7 @@ final class Player: ObservableObject {
                 } else if !liked {
                     Library.shared.toggleLike(current)
                 }
-                c.likeCommand.isActive = Library.shared.isLiked(current)
+                self.commandCenter.likeCommand.isActive = Library.shared.isLiked(current)
             }
             return .success
         }
