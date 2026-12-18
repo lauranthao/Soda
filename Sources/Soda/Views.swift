@@ -141,7 +141,6 @@ struct ContentView: View {
     @EnvironmentObject var player: Player
     @ObservedObject private var network = NetworkMonitor.shared
     @AppStorage("offlineMode") private var offlineMode = false
-    @AppStorage("soda.weeklyReport") private var weeklyReport = false
     private var offline: Bool { offlineMode || network.isOffline }
     @State private var showPlayer = false
     @State private var selectedTab = 0
@@ -2459,6 +2458,7 @@ struct SettingsView: View {
     @AppStorage("showTranslation") private var showTranslation = true
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("offlineMode") private var offlineMode = false
+    @AppStorage("soda.weeklyReport") private var weeklyReport = false
     private func sectionBinding(_ name: String) -> Binding<Bool> {
         Binding(get: { expandedSections.contains(name) },
                 set: { if $0 { expandedSections.insert(name) } else { expandedSections.remove(name) } })
