@@ -1437,6 +1437,7 @@ struct PlayerView: View {
     @State private var artistHit: ArtistHit?
     @State private var showCarMode = false
     @State private var showPoster = false
+    @State private var showRingtone = false
     @State private var editingQueue = false
     @State private var resolvingArtist = false
     @State private var artistMessage: String?
@@ -1483,6 +1484,9 @@ struct PlayerView: View {
         }
         .sheet(isPresented: $showPoster) {
             LyricPosterView().environmentObject(player)
+        }
+        .sheet(isPresented: $showRingtone) {
+            RingtoneView().environmentObject(player).environmentObject(library)
         }
         .sheet(item: $artistHit) { artist in
             NavigationStack {
@@ -2253,6 +2257,9 @@ struct PlayerView: View {
                 }
                 Button { showCarMode = true } label: {
                     Label("车载模式", systemImage: "car.fill")
+                }
+                Button { showRingtone = true } label: {
+                    Label("做铃声", systemImage: "bell.badge")
                 }
                 if song.localFile == nil {
                     Button {
