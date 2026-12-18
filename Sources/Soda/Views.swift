@@ -2682,7 +2682,7 @@ struct PlayerView: View {
                     Label("车载模式", systemImage: "car.fill")
                 }
                 Button { showRingtone = true } label: {
-                    Label("做铃声", systemImage: "bell.badge")
+                    Label("截取铃声…", systemImage: "bell.fill")
                 }
                 if song.localFile == nil {
                     Button {

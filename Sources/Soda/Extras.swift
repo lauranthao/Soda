@@ -492,22 +492,45 @@ struct OfflineView: View {
     }
 }
 
-/// Ringtone maker: trim a clip (max 40s) and export .m4r.
-/// iOS does not let apps set a ringtone directly, so the file is
-/// shared out with the steps to finish in GarageBand / Files.
+/// Ringtone trim ranges: a clip is 5-40 seconds (the system
+/// ringtone ceiling), always inside the song.
+enum RingtoneTrim {
+    static let lengthRange: ClosedRange<Double> = 5...40
+    static func clamped(start: Double, length: Double,
+                        duration: Double) -> (start: Double, length: Double) {
+        let safeDuration = duration.isFinite ? max(duration, 0) : 0
+        let safeLength = min(
+            max(length.isFinite ? length : lengthRange.lowerBound,
+                lengthRange.lowerBound),
+            min(lengthRange.upperBound, max(safeDuration, lengthRange.lowerBound)))
+        let maxStart = max(safeDuration - safeLength, 0)
+        let safeStart = min(max(start.isFinite ? start : 0, 0), maxStart)
+        return (safeStart, safeLength)
+    }
+}
+
+/// Trim a ringtone from the song's local file, preview the clip,
+/// and export it as an .m4r into Documents/铃声 (visible in the
+/// Files app) with a share sheet. iOS gives no app a way to set
+/// the system ringtone directly, so the sheet says plainly that
+/// the file goes through GarageBand or a computer.
 struct RingtoneView: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss
+    @State private var sourceURL: URL?
+    @State private var duration: Double = 0
     @State private var start: Double = 0
     @State private var length: Double = 30
-    @State private var busy = false
-    @State private var stage = ""
-    @State private var previewing = false
+    @State private var isLoading = true
+    @State private var isDownloading = false
+    @State private var isExporting = false
+    @State private var exportedURL: URL?
+    @State private var failureMessage: String?
+    @State private var previewPlayer: AVAudioPlayer?
     @State private var previewTask: Task<Void, Never>?
-    @State private var exported: URL?
-    @State private var message: String?
-    private var total: Double { max(player.duration, 1) }
+    @State private var previewing = false
+
     var body: some View {
         NavigationStack {
             Form {
@@ -525,156 +548,265 @@ struct RingtoneView: View {
                         }
                     }
                 }
-                Section("截取片段") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("开始").foregroundStyle(.secondary)
-                            Spacer()
-                            Text(Self.timeText(start)).monospacedDigit()
+                .ambientCardRow()
+
+                if isLoading {
+                    Section {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在找这首歌的本地文件…")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
-                        Slider(value: $start, in: 0...max(total - 5, 1), step: 1)
-                        HStack {
-                            Text("长度").foregroundStyle(.secondary)
-                            Spacer()
-                            Text("\(Int(length)) 秒").monospacedDigit()
-                        }
-                        Picker("长度", selection: $length) {
-                            Text("15 秒").tag(15.0)
-                            Text("20 秒").tag(20.0)
-                            Text("30 秒").tag(30.0)
-                            Text("40 秒").tag(40.0)
-                        }
-                        .pickerStyle(.segmented)
-                        Text("铃声最长 40 秒，片段 \(Self.timeText(start)) – \(Self.timeText(min(start + length, total)))")
-                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                }
-                Section {
-                    Button {
-                        if previewing { stopPreview() } else { preview() }
-                    } label: {
-                        Label(previewing ? "停止试听" : "试听片段",
-                              systemImage: previewing ? "stop.circle" : "play.circle")
+                    .ambientCardRow()
+                } else if sourceURL == nil {
+                    Section {
+                        Label("这首歌还没有下载到本地，先下载再截取铃声。",
+                              systemImage: "arrow.down.circle")
+                        Button {
+                            Task { await downloadSource() }
+                        } label: {
+                            if isDownloading {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text("正在下载…")
+                                }
+                            } else {
+                                Label("下载这首歌", systemImage: "arrow.down.circle.fill")
+                            }
+                        }
+                        .disabled(isDownloading || player.current == nil)
+                        if let failureMessage {
+                            Label(failureMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption).foregroundStyle(.red)
+                        }
                     }
-                    .disabled(player.current == nil)
-                    Button {
-                        Task { await export() }
-                    } label: {
-                        if busy {
-                            HStack { ProgressView(); Text(stage.isEmpty ? "正在生成铃声…" : stage) }
+                    .ambientCardRow()
+                } else {
+                    Section {
+                        trimSlider(title: "开始", value: $start,
+                                   range: 0...max(duration - length, 0.1),
+                                   label: Self.timeText(start))
+                        trimSlider(title: "长度", value: $length,
+                                   range: RingtoneTrim.lengthRange,
+                                   label: "\(Int(length.rounded())) 秒")
+                        HStack(spacing: 12) {
+                            Button { preview() } label: {
+                                Label(previewing ? "停止试听" : "试听",
+                                      systemImage: previewing ? "stop.fill" : "play.fill")
+                            }
+                            Spacer()
+                            Text("\(Self.timeText(start)) – \(Self.timeText(start + length))")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        .tint(Color.primary)
+                    } header: {
+                        Text("截取范围")
+                    } footer: {
+                        Text("铃声最长 40 秒。导出后存到文件 App 的「铃声」文件夹；iOS 不能直接设置铃声，需要用 GarageBand 或电脑把文件导入为铃声。")
+                    }
+                    .ambientCardRow()
+
+                    Section {
+                        if let exportedURL {
+                            ShareLink(item: exportedURL) {
+                                Label("分享铃声文件", systemImage: "square.and.arrow.up")
+                            }
+                            .tint(Color.primary)
+                            Text("已保存：文件 App → 铃声 → \(exportedURL.lastPathComponent)")
+                                .font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Label("生成铃声文件", systemImage: "bell.badge")
+                            Button {
+                                Task { await export() }
+                            } label: {
+                                if isExporting {
+                                    HStack(spacing: 8) {
+                                        ProgressView().controlSize(.small)
+                                        Text("正在导出…")
+                                    }
+                                } else {
+                                    Label("导出铃声", systemImage: "bell.fill")
+                                }
+                            }
+                            .tint(Color.primary)
+                            .disabled(isExporting)
+                        }
+                        if let failureMessage {
+                            Label(failureMessage, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption).foregroundStyle(.red)
                         }
                     }
-                    .disabled(busy || player.current == nil)
-                    if let exported {
-                        ShareLink(item: exported) {
-                            Label("分享 / 保存铃声文件", systemImage: "square.and.arrow.up")
-                        }
-                    }
-                    if let message {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                Section("设为铃声") {
-                    Text("iOS 不允许 App 直接换铃声，要多走一步：\n1. 点上面分享，把铃声文件存到「文件」或发到库乐队（GarageBand）。\n2. 在库乐队打开这个文件，分享 → 电话铃声 → 导出。\n3. 到设置 → 声音与触感 → 电话铃声，选刚导出的那首。")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    .ambientCardRow()
                 }
             }
+            .scrollContentBackground(.hidden)
             .ambientBackground()
-            .navigationTitle("做铃声")
+            .navigationTitle("截取铃声")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }.tint(Color.primary)
                 }
             }
-            .onAppear { start = min(player.position, max(total - 5, 0)) }
+            .task { await loadSource() }
             .onDisappear { stopPreview() }
+            .onChange(of: length) { _ in clampRange() }
+            .onChange(of: start) { _ in clampRange() }
         }
     }
+
+    private func trimSlider(title: String, value: Binding<Double>,
+                            range: ClosedRange<Double>, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(label).font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range).tint(sodaMuted)
+        }
+        .padding(.vertical, 4)
+    }
+
     private static func timeText(_ s: Double) -> String {
-        let v = max(Int(s), 0)
+        let v = max(Int(s.rounded()), 0)
         return String(format: "%d:%02d", v / 60, v % 60)
     }
-    private func preview() {
-        previewTask?.cancel()
-        player.seek(start)
-        if !player.isPlaying { player.toggle() }
-        previewing = true
-        let clip = length
-        previewTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(clip * 1_000_000_000))
-            if !Task.isCancelled { stopPreview() }
+
+    private func clampRange() {
+        let clamped = RingtoneTrim.clamped(start: start, length: length, duration: duration)
+        if clamped.start != start { start = clamped.start }
+        if clamped.length != length { length = clamped.length }
+    }
+
+    private func localSource() -> URL? {
+        guard let song = player.current else { return nil }
+        if song.hasLocalFile { return song.localFileURL }
+        if let saved = library.downloads.first(where: { $0.id == song.id }),
+           saved.hasLocalFile {
+            return saved.localFileURL
+        }
+        return nil
+    }
+
+    private func loadSource() async {
+        defer { isLoading = false }
+        sourceURL = localSource()
+        await loadDuration()
+    }
+
+    private func loadDuration() async {
+        guard let sourceURL else { return }
+        let asset = AVURLAsset(url: sourceURL)
+        if let loaded = try? await asset.load(.duration),
+           loaded.seconds.isFinite, loaded.seconds > 0 {
+            duration = loaded.seconds
+        } else {
+            duration = max(player.duration, 0)
+        }
+        start = duration > 90 ? 45 : 0
+        clampRange()
+    }
+
+    private func downloadSource() async {
+        guard let song = player.current, !isDownloading else { return }
+        isDownloading = true
+        failureMessage = nil
+        defer { isDownloading = false }
+        do {
+            let saved = try await player.download(song)
+            library.addDownload(saved)
+            sourceURL = saved.hasLocalFile ? saved.localFileURL : localSource()
+            if sourceURL == nil {
+                failureMessage = "下载完成但没找到本地文件，再试一次。"
+            } else {
+                await loadDuration()
+            }
+        } catch {
+            failureMessage = "下载失败：\(error.localizedDescription)"
         }
     }
+
+    private func preview() {
+        if previewing { stopPreview(); return }
+        guard let sourceURL else { return }
+        do {
+            let audio = try AVAudioPlayer(contentsOf: sourceURL)
+            audio.currentTime = start
+            audio.prepareToPlay()
+            audio.play()
+            previewPlayer = audio
+            previewing = true
+            let clip = length
+            previewTask?.cancel()
+            previewTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(clip))
+                guard !Task.isCancelled else { return }
+                stopPreview()
+            }
+        } catch {
+            failureMessage = "试听失败：\(error.localizedDescription)"
+        }
+    }
+
     private func stopPreview() {
         previewTask?.cancel(); previewTask = nil
-        if previewing && player.isPlaying { player.toggle() }
+        previewPlayer?.stop(); previewPlayer = nil
         previewing = false
     }
-    @MainActor private func export() async {
-        guard let song = player.current else { return }
+
+    private func export() async {
+        guard let sourceURL, let song = player.current, !isExporting else { return }
+        isExporting = true
+        failureMessage = nil
+        defer { isExporting = false }
         stopPreview()
-        busy = true; exported = nil; message = nil
-        defer { busy = false; stage = "" }
+
+        let documents = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let folder = documents.appendingPathComponent("铃声", isDirectory: true)
         do {
-            stage = "正在下载歌曲文件…"
-            let saved = try await withTimeout(90) { try await player.download(song) }
-            library.addDownload(saved)
-            guard let path = saved.localFile else { throw RingtoneError.noFile }
-            stage = "正在截取片段…"
-            let asset = AVURLAsset(url: URL(fileURLWithPath: path))
-            let tracks = try await asset.loadTracks(withMediaType: .audio)
-            guard !tracks.isEmpty else { throw RingtoneError.unsupported }
-            guard let session = AVAssetExportSession(asset: asset,
-                                                     presetName: AVAssetExportPresetAppleM4A)
-            else { throw RingtoneError.unsupported }
-            let safe = song.name.components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>"))
+            try FileManager.default.createDirectory(
+                at: folder, withIntermediateDirectories: true)
+            let existing = Set(
+                (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+            let safe = song.name
+                .components(separatedBy: CharacterSet(charactersIn: "/\\:?%*|\"<>"))
                 .joined(separator: " ")
-            let out = FileManager.default.temporaryDirectory
-                .appendingPathComponent("\(safe.isEmpty ? "铃声" : safe).m4r")
-            try? FileManager.default.removeItem(at: out)
-            session.outputURL = out
+                .trimmingCharacters(in: .whitespaces)
+            var name = "\(safe.isEmpty ? "铃声" : safe).m4r"
+            if existing.contains(name) {
+                var n = 2
+                while existing.contains("\(safe) \(n).m4r") { n += 1 }
+                name = "\(safe) \(n).m4r"
+            }
+            let destination = folder.appendingPathComponent(name)
+
+            let asset = AVURLAsset(url: sourceURL)
+            guard let session = AVAssetExportSession(
+                asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+                failureMessage = "这个文件格式无法导出为铃声"
+                return
+            }
+            session.outputURL = destination
             session.outputFileType = .m4a
-            let clip = min(length, max(total - start, 1))
             session.timeRange = CMTimeRange(
                 start: CMTime(seconds: start, preferredTimescale: 600),
-                duration: CMTime(seconds: clip, preferredTimescale: 600))
-            try await withTimeout(60) {
-                await session.export()
-                guard session.status == .completed else {
-                    throw session.error ?? RingtoneError.failed
-                }
+                duration: CMTime(seconds: length, preferredTimescale: 600))
+            await withCheckedContinuation { continuation in
+                session.exportAsynchronously { continuation.resume() }
             }
-            exported = out
-            message = "已生成 \(Int(clip)) 秒铃声，点分享保存，再按下面步骤设为铃声。"
+            if session.status == .completed {
+                exportedURL = destination
+            } else {
+                try? FileManager.default.removeItem(at: destination)
+                failureMessage = "导出失败：\(session.error?.localizedDescription ?? "未知错误")"
+            }
         } catch {
-            message = "生成失败：\(error.localizedDescription)，换个开始位置或稍后再试。"
-        }
-    }
-    private func withTimeout<T>(_ seconds: Double,
-                                _ work: @escaping () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await work() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw RingtoneError.timeout
-            }
-            guard let result = try await group.next() else { throw RingtoneError.failed }
-            group.cancelAll()
-            return result
-        }
-    }
-    enum RingtoneError: LocalizedError {
-        case noFile, unsupported, failed, timeout
-        var errorDescription: String? {
-            switch self {
-            case .noFile: return "歌曲文件没拿到"
-            case .unsupported: return "这首歌的格式不支持截取"
-            case .failed: return "导出失败"
-            case .timeout: return "超时了"
-            }
+            failureMessage = "导出失败：\(error.localizedDescription)"
         }
     }
 }
