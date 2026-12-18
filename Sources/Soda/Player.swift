@@ -272,6 +272,11 @@ final class Player: ObservableObject {
     private var timeControlObservation: NSKeyValueObservation?
     private var recoveryAttempts = 0
     private var recovering = false
+    /// A failure that lands while a recovery is already running
+    /// (the new item dies during its lyric load) used to be
+    /// dropped by the recovering guard, leaving the song dead
+    /// with no event left to revive it. Queue it instead.
+    private var pendingRecoveryCross: Bool?
     /// Where the last recovery resumed. Attempts are forgiven
     /// once playback has moved well past that point, so a few
     /// network hiccups early in a song cannot spend the whole
@@ -727,14 +732,19 @@ final class Player: ObservableObject {
     /// replays from disk once complete, and a network drop
     /// resumes from cached bytes instead of going silent.
     /// The returned loader must be retained by the caller.
-    private func makeItem(url: URL, song: Song) -> (item: AVPlayerItem, loader: StreamCacheLoader?) {
+    private func makeItem(url: URL, song: Song, bypassCache: Bool = false) -> (item: AVPlayerItem, loader: StreamCacheLoader?) {
         if url.isFileURL {
             return (AVPlayerItem(url: url), nil)
         }
-        if let cached = StreamCache.completeFile(songID: song.id, tier: quality.rawValue) {
+        // Recovery must not be handed the cached file it is
+        // recovering from: a truncated stream marked complete
+        // replayed and died at the same spot every attempt.
+        if !bypassCache,
+           let cached = StreamCache.completeFile(songID: song.id, tier: quality.rawValue) {
             return (AVPlayerItem(url: cached), nil)
         }
-        let loader = StreamCacheLoader(remoteURL: url, songID: song.id, tier: quality.rawValue)
+        let loader = StreamCacheLoader(remoteURL: url, songID: song.id, tier: quality.rawValue,
+                                       discardExisting: bypassCache)
         // System default buffer: a deep forward buffer only
         // inflates memory and invites a background kill.
         return (AVPlayerItem(asset: loader.makeAsset()), loader)
@@ -811,6 +821,7 @@ final class Player: ObservableObject {
                 configure(preparedPlayer)
                 if autoplay { playAtRate(); holdStallAssertion() }
                 isPlaying = autoplay; isLoading = preparedItem.status != .readyToPlay; starting = false
+                lastAdvancePosition = 0; lastAdvanceAt = Date(); lastStallTickAt = Date()
                 if countPlay { onPlay?(song) }
                 watch(preparedItem)
                 updateNowPlaying()
@@ -842,7 +853,13 @@ final class Player: ObservableObject {
             // bytes land on disk as they arrive. Waiting for a
             // whole download first made every tap sit silent.
             let playURL = url
-            var made = makeItem(url: playURL, song: song)
+            if fresh || crossOnly {
+                // Stop the old loader before its cache file is
+                // discarded: left running, it would write old
+                // bytes into the new file at old offsets.
+                currentLoader?.invalidate(); currentLoader = nil
+            }
+            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly)
             var item = made.item
             await applyEQ(to: item)
             guard generation == startGeneration else { made.loader?.invalidate(); return }
@@ -855,7 +872,8 @@ final class Player: ObservableObject {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                 }
                 if item.status == .failed {
-                    made = makeItem(url: playURL, song: song)
+                    made.loader?.invalidate()
+                    made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly)
                     item = made.item
                     item.audioMix = nil
                 }
@@ -872,6 +890,7 @@ final class Player: ObservableObject {
             if autoplay { playAtRate(); holdStallAssertion() }
             consecutiveStartFailures = 0
             isPlaying = autoplay; isLoading = false; starting = false
+            lastAdvancePosition = resumeAt; lastAdvanceAt = Date(); lastStallTickAt = Date()
             if countPlay { onPlay?(song) }
             watch(item)
             updateNowPlaying()
@@ -1055,7 +1074,7 @@ final class Player: ObservableObject {
         failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] note in
             let reason = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor in
-                guard let self, let item, self.av?.currentItem === item, self.mixing != true else { return }
+                guard let self, let item, self.av?.currentItem === item, self.mixing != true, !self.starting else { return }
                 // A mid-song drop (expired address, dead CDN node)
                 // re-resolves fresh and resumes at the same spot;
                 // only exhausted attempts surface as an error.
@@ -1091,7 +1110,7 @@ final class Player: ObservableObject {
             guard observed.status == .failed else { return }
             let reason = observed.error?.localizedDescription
             Task { @MainActor in
-                guard let self, let item, self.av?.currentItem === item, self.mixing != true else { return }
+                guard let self, let item, self.av?.currentItem === item, self.mixing != true, !self.starting else { return }
                 self.recoverPlayback(reason: reason)
             }
         }
@@ -1116,7 +1135,14 @@ final class Player: ObservableObject {
             return
         }
         guard !starting, !recovering, !mixing,
-              let av, let item = av.currentItem, item.status != .failed else { return }
+              let av, let item = av.currentItem, item.status != .failed else {
+            // A resolve that takes over ten seconds must not be
+            // read as a ten-second stall the moment it lands:
+            // that fired an instant recovery over the just
+            // started song and burned the attempt budget.
+            lastAdvancePosition = position; lastAdvanceAt = Date(); lastStallTickAt = Date()
+            return
+        }
         let raw = av.currentTime().seconds
         let now = raw.isFinite ? raw : position
         if isPlaying != wantsPlay { isPlaying = wantsPlay }
@@ -1203,8 +1229,12 @@ final class Player: ObservableObject {
     /// dropped. Bounded attempts with the position preserved;
     /// a song that keeps dying finally reports instead of looping.
     private func recoverPlayback(reason: String?, cross: Bool = false) {
-        guard let song = current, wantsPlay, !recovering else {
+        guard let song = current, wantsPlay else {
             if !wantsPlay { isLoading = false }
+            return
+        }
+        if recovering {
+            pendingRecoveryCross = cross || (pendingRecoveryCross ?? false)
             return
         }
         guard recoveryAttempts < 3 else {
@@ -1250,7 +1280,20 @@ final class Player: ObservableObject {
             }
             await self.start(song, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: false, fresh: true, crossOnly: useCross)
             self.recovering = false
-            self.lastAdvancePosition = resume; self.lastAdvanceAt = Date()
+            self.lastAdvancePosition = resume; self.lastAdvanceAt = Date(); self.lastStallTickAt = Date()
+            if let pendingCross = self.pendingRecoveryCross {
+                self.pendingRecoveryCross = nil
+                // Only revive the same song: if the recovery
+                // already moved the queue on, the queued failure
+                // belongs to a song that is no longer playing.
+                let catalog = Double(song.durationMS) / 1000
+                let endedEarly = catalog > 0 && catalog - self.position > 15
+                    && self.duration > 0 && self.position >= self.duration - 2
+                if self.current?.id == song.id, self.wantsPlay,
+                   (self.av?.currentItem?.status == .failed || endedEarly) {
+                    self.recoverPlayback(reason: nil, cross: pendingCross)
+                }
+            }
         }
     }
 

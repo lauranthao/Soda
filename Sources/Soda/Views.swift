@@ -81,6 +81,7 @@ final class AmbientTheme: ObservableObject {
         }.value
         guard ticket == generation, let colors else { return }
         let boosted = (Self.soften(colors.0), Self.soften(colors.1))
+        if cache.count >= 60 { cache.removeAll() }
         cache[cover] = boosted
         currentKey = cover
         apply(boosted.0, boosted.1)
@@ -235,6 +236,7 @@ struct PageTitleHeader: View {
     let title: String
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
+            Capsule().fill(sodaGradient).frame(width: 5, height: 30)
             Text(title).font(.largeTitle.bold()).tracking(-0.5).lineLimit(1).minimumScaleFactor(0.7)
             Spacer()
         }
@@ -246,7 +248,10 @@ struct SodaSectionHeader: View {
     var subtitle: String? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.title2.bold()).tracking(-0.4).lineLimit(1).minimumScaleFactor(0.7)
+            HStack(spacing: 8) {
+                Capsule().fill(sodaGradient).frame(width: 4, height: 20)
+                Text(title).font(.title2.bold()).tracking(-0.4).lineLimit(1).minimumScaleFactor(0.7)
+            }
             if let subtitle {
                 Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -596,7 +601,11 @@ struct CoverImage: View {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
-                ZStack { Color.primary.opacity(0.06); Image(systemName: "music.note").foregroundStyle(.tertiary) }
+                ZStack {
+                    LinearGradient(colors: [sodaLight.opacity(0.35), sodaDeep.opacity(0.45)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    Image(systemName: "music.note").foregroundStyle(.white.opacity(0.85))
+                }
             }
         }
         .task(id: (cover ?? "") + (large ? "#hd" : "")) {
@@ -663,6 +672,7 @@ struct CoverView: View {
             .clipShape(RoundedRectangle(cornerRadius: size > 60 ? 18 : 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: size > 60 ? 18 : 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.14), radius: size > 60 ? 14 : 5, y: size > 60 ? 8 : 2)
     }
 }
 
@@ -727,8 +737,10 @@ struct SongRow: View {
         .background {
             if player.current?.id == song.id {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LinearGradient(colors: [sodaColor.opacity(0.09), sodaColor.opacity(0.035)],
+                    .fill(LinearGradient(colors: [sodaColor.opacity(0.11), sodaColor.opacity(0.04)],
                                          startPoint: .leading, endPoint: .trailing))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(sodaColor.opacity(0.18), lineWidth: 0.5))
             }
         }
         .contentShape(Rectangle())
@@ -1115,6 +1127,8 @@ struct LibraryView: View {
         return types
     }()
     @EnvironmentObject var library: Library
+    @EnvironmentObject var player: Player
+    @State private var showAlbumFlow = false
     @State private var showImport = false
     @State private var showCreate = false
     @State private var newName = ""
@@ -1138,15 +1152,22 @@ struct LibraryView: View {
                     NavigationLink { ReportView() } label: {
                         libraryRow("听歌报告", icon: "chart.bar.fill", color: .orange, count: nil)
                     }
+                    Button { showAlbumFlow = true } label: {
+                        libraryRow("专辑流", icon: "square.stack.3d.up.fill", color: .purple,
+                                   count: AlbumFlowView.groups(library: library, queue: player.queue).count)
+                    }
+                    .buttonStyle(.plain)
                 }
                 .listRowBackground(Color.clear)
                 Section("我的歌单") {
                     ForEach(library.playlists) { playlist in
                         NavigationLink { SongListView(title: playlist.name, songs: playlist.songs) } label: {
                             HStack(spacing: 12) {
-                                if let coverFile = playlist.coverFile,
-                                   let image = UIImage(contentsOfFile: Library.coverURL(coverFile).path) {
-                                    Image(uiImage: image).resizable().scaledToFill()
+                                if let coverFile = playlist.coverFile {
+                                    // Cached loader, not a synchronous
+                                    // file decode in the row body on
+                                    // every render while scrolling.
+                                    CoverImage(cover: Library.coverURL(coverFile).path)
                                         .frame(width: 52, height: 52).clipped()
                                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 } else if let first = playlist.songs.first {
@@ -1194,6 +1215,7 @@ struct LibraryView: View {
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.large)
             .sheet(isPresented: $showImport) { ImportView() }
+            .fullScreenCover(isPresented: $showAlbumFlow) { AlbumFlowView() }
             .photosPicker(isPresented: $showCoverPicker, selection: $coverItem, matching: .images)
             .onChange(of: coverItem) { item in
                 guard let item, let target = coverTargetID else { return }
@@ -1249,12 +1271,21 @@ struct LibraryView: View {
     private func libraryRow(_ title: String, icon: String, color: Color, count: Int?) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            Text(title)
+                .frame(width: 32, height: 32)
+                .background(LinearGradient(colors: [color.opacity(0.85), color],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .shadow(color: color.opacity(0.30), radius: 5, y: 2)
+            Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
             Spacer()
-            if let count { Text("\(count)").foregroundStyle(.secondary) }
-        }.padding(.vertical, 2)
+            if let count {
+                Text("\(count)").font(.caption.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+            }
+        }.padding(.vertical, 3)
+        .contentShape(Rectangle())
     }
     @MainActor
     func importLocal(_ url: URL) async -> Bool {
@@ -1493,6 +1524,275 @@ struct SongListView: View {
                 ? "全部下载完成，共 \(pending.count) 首"
                 : "下载完成：成功 \(pending.count - failed) 首，失败 \(failed) 首，失败的可以单独重试"
         }
+    }
+}
+
+// Album flow: the library grouped by album, covers in a
+// three-dimensional stream. Swipe or tap a side cover to bring
+// it to the centre, tap the centre (or the play capsule) to
+// play that album. Data is the listener's own library — recent,
+// liked, downloads, playlists and the current queue — grouped
+// and de-duplicated, newest first.
+struct AlbumGroup: Identifiable {
+    let id: String
+    let title: String
+    let artist: String
+    let cover: String?
+    let songs: [Song]
+}
+
+struct AlbumFlowView: View {
+    @EnvironmentObject var library: Library
+    @EnvironmentObject var player: Player
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var index = 0
+    @State private var drag: CGFloat = 0
+    @State private var positioned = false
+    // Grouped once on entry: recomputing from the whole library
+    // on every drag frame would stutter the stream.
+    @State private var albums: [AlbumGroup] = []
+
+    static func groups(library: Library, queue: [Song]) -> [AlbumGroup] {
+        var order: [String] = []
+        var byKey: [String: (title: String, artist: String, cover: String?, songs: [Song], ids: Set<String>)] = [:]
+        let sources = library.recent + library.liked + library.downloads
+            + library.playlists.flatMap { $0.songs } + queue
+        for song in sources {
+            let album = song.album.trimmingCharacters(in: .whitespaces)
+            let key = album.isEmpty
+                ? "single:" + song.id
+                : album.lowercased() + "|" + song.artist.lowercased()
+            if byKey[key] == nil {
+                order.append(key)
+                byKey[key] = (album.isEmpty ? song.name : album,
+                              song.artist, song.cover, [], [])
+            }
+            if byKey[key]?.cover == nil, let cover = song.cover {
+                byKey[key]?.cover = cover
+            }
+            if byKey[key]?.ids.contains(song.id) == false {
+                byKey[key]?.ids.insert(song.id)
+                byKey[key]?.songs.append(song)
+            }
+        }
+        return order.prefix(60).compactMap { key in
+            guard let entry = byKey[key], !entry.songs.isEmpty else { return nil }
+            return AlbumGroup(id: key, title: entry.title, artist: entry.artist,
+                              cover: entry.cover, songs: entry.songs)
+        }
+    }
+
+    private var current: AlbumGroup? {
+        albums.indices.contains(index) ? albums[index] : albums.first
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let card = min(geo.size.width * 0.64, geo.size.height * 0.42, 320)
+            let step = card * 0.54
+            ZStack {
+                background
+                VStack(spacing: 0) {
+                    header
+                    if !positioned {
+                        Spacer()
+                    } else if albums.isEmpty {
+                        Spacer()
+                        VStack(spacing: 12) {
+                            Image(systemName: "square.stack.3d.up.fill")
+                                .font(.system(size: 44)).foregroundStyle(.white.opacity(0.9))
+                            Text("还没有专辑").font(.title3.bold()).foregroundStyle(.white)
+                            Text("听过的歌、喜欢的歌和歌单里的专辑会出现在这里")
+                                .font(.subheadline).foregroundStyle(.white.opacity(0.75))
+                                .multilineTextAlignment(.center).padding(.horizontal, 40)
+                        }
+                        Spacer()
+                    } else {
+                        Spacer(minLength: 8)
+                        flow(card: card, step: step, width: geo.size.width)
+                        info
+                        actions
+                        dots
+                        Spacer(minLength: 12)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            guard !positioned else { return }
+            positioned = true
+            albums = Self.groups(library: library, queue: player.queue)
+            if let playingID = player.current?.id,
+               let found = albums.firstIndex(where: { group in
+                   group.songs.contains { $0.id == playingID }
+               }) {
+                index = found
+            }
+        }
+        .onChange(of: index) { _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    private var background: some View {
+        ZStack {
+            Color.black
+            if let cover = current?.cover {
+                CoverImage(cover: cover, large: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .blur(radius: 60)
+                    .opacity(0.55)
+            }
+            LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.72)],
+                           startPoint: .top, endPoint: .bottom)
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.45), value: current?.id)
+        .accessibilityHidden(true)
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("专辑流").font(.title2.bold()).foregroundStyle(.white)
+                Text(albums.isEmpty ? "" : "\(albums.count) 张专辑")
+                    .font(.caption).foregroundStyle(.white.opacity(0.7))
+            }
+            Spacer()
+            Button { dismiss() } label: {
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold)).foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭专辑流")
+        }
+        .padding(.horizontal, 20).padding(.top, 14)
+    }
+
+    private func flow(card: CGFloat, step: CGFloat, width: CGFloat) -> some View {
+        ZStack {
+            ForEach(Array(albums.enumerated()), id: \.element.id) { i, album in
+                let offset = CGFloat(i - index) * step + drag
+                let distance = min(abs(offset) / step, 1)
+                if abs(i - index) <= 4 {
+                    VStack(spacing: 0) {
+                        CoverImage(cover: album.cover, large: true)
+                            .frame(width: card, height: card).clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(.white.opacity(i == index ? 0.35 : 0.14),
+                                              lineWidth: 0.5))
+                            .shadow(color: .black.opacity(0.55), radius: 24, y: 14)
+                        // Reflection under the cover, fading out.
+                        CoverImage(cover: album.cover, large: true)
+                            .frame(width: card, height: card).clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .scaleEffect(x: 1, y: -1)
+                            .frame(height: card * 0.40, alignment: .top)
+                            .clipped()
+                            .opacity(0.34)
+                            .mask(LinearGradient(colors: [.black, .clear],
+                                                 startPoint: .top, endPoint: .bottom))
+                            .padding(.top, 6)
+                    }
+                    .scaleEffect(1 - distance * 0.16)
+                    .rotation3DEffect(
+                        .degrees(reduceMotion ? 0
+                                 : Double(max(-1, min(1, offset / step))) * -42),
+                        axis: (x: 0, y: 1, z: 0), perspective: 0.55)
+                    .offset(x: offset)
+                    .zIndex(Double(10 - abs(i - index)))
+                    .onTapGesture {
+                        if i == index { play(album, shuffle: false) }
+                        else {
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                                index = i
+                            }
+                        }
+                    }
+                    .accessibilityLabel("\(album.title)，\(album.artist)，\(album.songs.count) 首")
+                    .accessibilityAddTraits(i == index ? .isButton : [])
+                }
+            }
+        }
+        .frame(width: width, height: card * 1.46)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 8)
+                .onChanged { drag = $0.translation.width }
+                .onEnded { value in
+                    let shift = Int((-value.predictedEndTranslation.width / step).rounded())
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+                        index = min(max(index + shift, 0), max(albums.count - 1, 0))
+                        drag = 0
+                    }
+                }
+        )
+    }
+
+    private var info: some View {
+        VStack(spacing: 4) {
+            Text(current?.title ?? "")
+                .font(.title3.bold()).foregroundStyle(.white)
+                .lineLimit(1).minimumScaleFactor(0.7)
+            Text(current.map { "\($0.artist) · \($0.songs.count) 首" } ?? "")
+                .font(.subheadline).foregroundStyle(.white.opacity(0.78))
+                .lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .padding(.horizontal, 28).padding(.top, 6)
+        .animation(.easeInOut(duration: 0.25), value: current?.id)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            Button { if let current { play(current, shuffle: false) } } label: {
+                Label("播放专辑", systemImage: "play.fill")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity).frame(height: 52)
+                    .foregroundStyle(.white)
+                    .background(sodaGradient, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.30), lineWidth: 0.5))
+                    .shadow(color: sodaColor.opacity(0.40), radius: 14, y: 6)
+            }
+            .buttonStyle(.plain)
+            Button { if let current { play(current, shuffle: true) } } label: {
+                Label("随机播放", systemImage: "shuffle")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity).frame(height: 52)
+                    .foregroundStyle(.white)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 28).padding(.top, 18)
+    }
+
+    private var dots: some View {
+        let start = min(max(index - 7, 0), max(albums.count - 15, 0))
+        return HStack(spacing: 5) {
+            ForEach(Array(albums.dropFirst(start).prefix(15).enumerated()), id: \.offset) { i, _ in
+                Capsule()
+                    .fill(.white.opacity(start + i == index ? 0.95 : 0.35))
+                    .frame(width: start + i == index ? 16 : 5, height: 5)
+            }
+        }
+        .padding(.top, 16)
+        .animation(.easeInOut(duration: 0.25), value: index)
+        .accessibilityHidden(true)
+    }
+
+    private func play(_ album: AlbumGroup, shuffle: Bool) {
+        player.shuffle = shuffle
+        let song = shuffle ? (album.songs.randomElement() ?? album.songs[0])
+                           : album.songs[0]
+        player.play(song, in: album.songs)
+        dismiss()
     }
 }
 
@@ -5028,9 +5328,12 @@ struct SettingsView: View {
     private func sectionLabel(_ title: String, _ icon: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(sodaMuted)
-                .frame(width: 24, alignment: .center)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(LinearGradient(colors: [sodaLight, sodaMuted],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             Text(title).font(.headline)
         }
     }
@@ -5433,12 +5736,17 @@ struct SettingsView: View {
 struct EmptyState: View {
     let title: String; let icon: String; var detail: String? = nil
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 40)).foregroundStyle(sodaColor)
-                .frame(width: 84, height: 84)
-                .background(Color.secondary.opacity(0.12), in: Circle())
-            Text(title).font(.title3.weight(.bold))
-            if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+        VStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 38, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 88, height: 88)
+                .background(sodaGradient, in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.30), lineWidth: 0.5))
+                .shadow(color: sodaColor.opacity(0.32), radius: 16, y: 8)
+            Text(title).font(.title3.weight(.bold)).tracking(-0.3)
+            if let detail {
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).padding(.horizontal, 32)
+            }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

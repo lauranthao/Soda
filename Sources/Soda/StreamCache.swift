@@ -185,16 +185,26 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         var skip: Int64 = 0
         var delivered: Int64 = 0
         var sawResponse = false
+        /// Byte offset the next network fetch starts from. A drop
+        /// resumes here instead of failing the loading request:
+        /// one transient disconnect used to kill the item, and
+        /// the whole-song re-resolve that followed is exactly
+        /// the audible break (and, silent in the background, the
+        /// process suspension behind it).
+        var fetchStart: Int64
+        var attempts = 0
+        var awaitingRetry = false
 
         init(request: AVAssetResourceLoadingRequest, start: Int64, length: Int64, toEnd: Bool) {
             self.request = request
             self.wantedStart = start
             self.wantedLength = length
             self.toEnd = toEnd
+            self.fetchStart = start
         }
     }
 
-    init(remoteURL: URL, songID: String, tier: String) {
+    init(remoteURL: URL, songID: String, tier: String, discardExisting: Bool = false) {
         self.remoteURL = remoteURL
         let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
         var ext = remoteURL.pathExtension.lowercased()
@@ -202,6 +212,18 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         self.fileURL = StreamCache.fileURL(songID: songID, tier: tier, ext: ext)
         self.meta = StreamCache.Meta.load(from: StreamCache.metaURL(for: fileURL)) ?? StreamCache.Meta()
         super.init()
+        if discardExisting {
+            // Recovery resolved a fresh address because the old
+            // stream died or was a truncated preview. Keeping the
+            // old bytes (whose recorded total is the preview
+            // length) made the new item replay the same short
+            // file and die at the same spot until attempts ran
+            // out and the queue skipped or stopped.
+            try? FileManager.default.removeItem(at: fileURL)
+            try? FileManager.default.removeItem(
+                at: StreamCache.metaURL(for: fileURL))
+            meta = StreamCache.Meta()
+        }
         if !FileManager.default.fileExists(atPath: fileURL.path) {
             FileManager.default.createFile(atPath: fileURL.path, contents: nil)
             meta = StreamCache.Meta()
@@ -237,15 +259,44 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         let toEnd = dataRequest?.requestsAllDataToEndOfResource ?? false
         let length = toEnd ? Int64.max : Int64(dataRequest?.requestedLength ?? 2)
         let end = toEnd ? meta.total : start + length
-        if meta.total > 0, end > start, meta.covers(start, end) {
+        if meta.total > 0, end > start, meta.covers(start, end),
+           let dataRequest {
             fillContentInfo(loadingRequest)
-            if let dataRequest, serveFromFile(dataRequest, start: start, end: end) {
+            if serveFromFile(dataRequest, start: start, end: end) >= end - start {
                 loadingRequest.finishLoading()
                 return true
             }
+            // Short read despite the recorded range: the bytes
+            // already responded cannot be taken back, so finish
+            // with an error and let the player re-ask cleanly
+            // rather than report a truncated file as whole.
+            loadingRequest.finishLoading(with: URLError(.cannotDecodeContentData))
+            return true
         }
         let entry = Pending(request: loadingRequest, start: start, length: length, toEnd: toEnd)
         pending[ObjectIdentifier(loadingRequest)] = entry
+        // Serve the contiguous cached prefix first and fetch only
+        // the remainder: re-downloading bytes already on disk
+        // wasted the buffer that keeps playback alive on a weak
+        // network, and every extra byte was another chance to
+        // drop mid-song.
+        let wantedEnd = toEnd ? (meta.total > 0 ? meta.total : Int64.max)
+                              : start + length
+        if let range = meta.ranges.first(where: { $0[0] <= start && $0[1] > start }) {
+            let cachedEnd = min(range[1], wantedEnd)
+            if cachedEnd > start {
+                fillContentInfo(loadingRequest)
+                if let dataRequest {
+                    let served = serveFromFile(dataRequest, start: start, end: cachedEnd)
+                    entry.delivered = served
+                    entry.fetchStart = start + served
+                    if served >= wantedEnd - start {
+                        finish(entry, error: nil)
+                        return true
+                    }
+                }
+            }
+        }
         startFetch(entry)
         return true
     }
@@ -268,40 +319,47 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         }
     }
 
+    /// Bytes actually served; a short read must be reported
+    /// honestly or the fetch resumes past a gap in the file.
     private func serveFromFile(_ dataRequest: AVAssetResourceLoadingDataRequest,
-                               start: Int64, end: Int64) -> Bool {
-        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return false }
+                               start: Int64, end: Int64) -> Int64 {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return 0 }
         defer { try? handle.close() }
         var offset = start
         while offset < end {
             let chunk = min(Int64(256 * 1024), end - offset)
             try? handle.seek(toOffset: UInt64(offset))
             guard let data = try? handle.read(upToCount: Int(chunk)), !data.isEmpty else {
-                return offset > start
+                break
             }
             dataRequest.respond(with: data)
             offset += Int64(data.count)
         }
-        return true
+        return offset - start
     }
 
     // MARK: Network fetch
 
     private func startFetch(_ entry: Pending) {
+        entry.awaitingRetry = false
         var request = URLRequest(url: remoteURL, timeoutInterval: 60)
         for (field, value) in StreamCache.headers(for: remoteURL) {
             request.setValue(value, forHTTPHeaderField: field)
         }
         if entry.toEnd || entry.wantedLength == Int64.max {
-            request.setValue("bytes=\(entry.wantedStart)-", forHTTPHeaderField: "Range")
+            request.setValue("bytes=\(entry.fetchStart)-", forHTTPHeaderField: "Range")
         } else {
             request.setValue(
-                "bytes=\(entry.wantedStart)-\(entry.wantedStart + entry.wantedLength - 1)",
+                "bytes=\(entry.fetchStart)-\(entry.wantedStart + entry.wantedLength - 1)",
                 forHTTPHeaderField: "Range")
         }
         if session == nil {
             let config = URLSessionConfiguration.default
             config.requestCachePolicy = .reloadIgnoringLocalCacheData
+            // Wi-Fi/cellular handover instead of a hard drop when
+            // the network path changes mid-song.
+            config.multipathServiceType = .handover
+            config.timeoutIntervalForRequest = 30
             session = URLSession(configuration: config, delegate: self, delegateQueue: OperationQueue())
         }
         let task = session?.dataTask(with: request)
@@ -324,7 +382,15 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             guard let http = response as? HTTPURLResponse,
                   http.statusCode == 200 || http.statusCode == 206 else {
                 completionHandler(.cancel)
-                finish(entry, error: URLError(.badServerResponse))
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                // 403/404/410 mean the signed address itself is
+                // dead: fail fast so the player re-resolves a
+                // fresh one instead of retrying a corpse.
+                if code == 403 || code == 404 || code == 410 {
+                    finish(entry, error: URLError(.badServerResponse))
+                } else {
+                    retryOrFinish(entry, error: URLError(.badServerResponse))
+                }
                 return
             }
             entry.sawResponse = true
@@ -359,10 +425,10 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             }
             if http.statusCode == 206 {
                 entry.writeOffset = rangeStart
-                entry.skip = max(0, entry.wantedStart - rangeStart)
+                entry.skip = max(0, entry.fetchStart - rangeStart)
             } else {
                 entry.writeOffset = 0
-                entry.skip = entry.wantedStart
+                entry.skip = entry.fetchStart
             }
             fillContentInfo(entry.request)
             completionHandler(.allow)
@@ -404,13 +470,51 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             guard let self, let entry = entry(for: task) else { return }
             meta.save(to: StreamCache.metaURL(for: fileURL))
             if let error, (error as? URLError)?.code == .cancelled {
-                pending.removeValue(forKey: ObjectIdentifier(entry.request))
+                // Cancelling a bad response to retry it also
+                // lands here; that entry is still alive and its
+                // scheduled resume must not be thrown away.
+                if !entry.awaitingRetry {
+                    pending.removeValue(forKey: ObjectIdentifier(entry.request))
+                }
                 return
             }
-            let satisfied = entry.toEnd
-                ? (error == nil && entry.sawResponse)
+            // A clean close short of the recorded total is a
+            // dropped stream, not the end of the song: treating
+            // it as success made the item "finish" halfway and
+            // the queue cut away. Resume from the last byte.
+            let reachedEnd = entry.toEnd
+                ? (meta.total <= 0
+                   || entry.wantedStart + entry.delivered >= meta.total)
                 : entry.delivered >= entry.wantedLength
-            finish(entry, error: satisfied ? nil : (error ?? URLError(.networkConnectionLost)))
+            let satisfied = error == nil && entry.sawResponse && reachedEnd
+            if satisfied {
+                finish(entry, error: nil)
+            } else {
+                retryOrFinish(entry, error: error ?? URLError(.networkConnectionLost))
+            }
+        }
+    }
+
+    /// Resume a dropped fetch from the last delivered byte, a
+    /// few times with backoff, before the loading request is
+    /// allowed to fail. Only a stream that keeps dying reaches
+    /// the player as an error and triggers a re-resolve.
+    private func retryOrFinish(_ entry: Pending, error: Error) {
+        guard pending[ObjectIdentifier(entry.request)] === entry else { return }
+        entry.attempts += 1
+        guard entry.attempts <= 6 else {
+            finish(entry, error: error)
+            return
+        }
+        entry.fetchStart = entry.wantedStart + entry.delivered
+        entry.sawResponse = false
+        entry.awaitingRetry = true
+        let delay = min(0.4 * Double(entry.attempts), 2.0)
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self,
+                  self.pending[ObjectIdentifier(entry.request)] === entry
+            else { return }
+            self.startFetch(entry)
         }
     }
 
