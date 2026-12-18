@@ -18,6 +18,12 @@
 | --- | --- | --- |
 | ![唱机俯视](docs/screenshots/turntable.jpg) | ![黑胶唱片](docs/screenshots/vinyl.jpg) | ![毛玻璃卡片](docs/screenshots/glass.jpg) |
 
+## 界面
+
+| 搜索 | 漫游 | 资料库 | 设置 |
+| --- | --- | --- | --- |
+| ![搜索](docs/screenshots/search.jpg) | ![漫游](docs/screenshots/roam.jpg) | ![资料库](docs/screenshots/library.jpg) | ![设置](docs/screenshots/settings.jpg) |
+
 ## 安装
 
 从 Releases 下载最新版 `Soda.ipa`，用 TrollStore 或自签工具安装。
