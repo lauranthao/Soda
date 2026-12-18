@@ -251,6 +251,17 @@ final class Player: ObservableObject {
     private var lastStallTickAt = Date()
     private var recoveryAttempts = 0
     private var recovering = false
+    /// Where the last recovery resumed. Attempts are forgiven
+    /// once playback has moved well past that point, so a few
+    /// network hiccups early in a song cannot spend the whole
+    /// budget and leave a later drop with no recovery left.
+    private var recoveryResumePosition: Double = -1
+    /// First sighting of a stream far shorter than the catalog
+    /// length (a preview or truncated address). Confirmed over
+    /// a few seconds before acting, so a duration estimate
+    /// that is still settling cannot trigger a needless switch.
+    private var shortStreamSeen: (songID: String, at: Date)?
+    private var shortStreamRecoverySongID: String?
     /// True only while start() resolves/installs; the time observer
     /// must not publish the old item over the new song then. Stall
     /// buffering uses isLoading for the spinner instead, so the
@@ -723,7 +734,10 @@ final class Player: ObservableObject {
         let generation = startGeneration
         wantsPlay = autoplay
         starting = true
-        if countPlay { recoveryAttempts = 0 }
+        if countPlay {
+            recoveryAttempts = 0; recoveryResumePosition = -1
+            shortStreamSeen = nil; shortStreamRecoverySongID = nil
+        }
         lastAdvancePosition = resumeAt; lastAdvanceAt = Date()
         current = song; isLoading = true; error = nil; position = resumeAt; positionStamp = Date(); lastPositionPublish = resumeAt
         duration = Double(song.durationMS) / 1000
@@ -818,6 +832,13 @@ final class Player: ObservableObject {
                 await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
                 return
             }
+            // A same-song recovery that finds nothing must not
+            // strand the song: fall back to a fresh address on
+            // its own line before reporting failure.
+            if crossOnly, song.localFile == nil {
+                await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
+                return
+            }
             isLoading = false; isPlaying = false; wantsPlay = false; lyricsLoading = false; starting = false
             self.error = "播放失败：\(error.localizedDescription)"
         }
@@ -871,6 +892,35 @@ final class Player: ObservableObject {
                     } else {
                         self.duration = catalog
                     }
+                    // A stream far shorter than the catalog song
+                    // is a preview or truncated address: left
+                    // alone it "ends" halfway and the queue
+                    // cuts to the next track. Catch it while
+                    // there is still song left and re-resolve
+                    // through the same-song lines instead.
+                    if catalog > 60, d < catalog - 20, d < catalog * 0.8,
+                       now >= 2, now < d - 3, self.wantsPlay,
+                       !self.recovering, !self.mixing,
+                       self.current?.localFile == nil,
+                       let songID = self.current?.id,
+                       self.shortStreamRecoverySongID != songID {
+                        if let seen = self.shortStreamSeen, seen.songID == songID {
+                            if Date().timeIntervalSince(seen.at) >= 3 {
+                                self.shortStreamSeen = nil
+                                self.shortStreamRecoverySongID = songID
+                                self.recoverPlayback(reason: nil, cross: true)
+                            }
+                        } else {
+                            self.shortStreamSeen = (songID, Date())
+                        }
+                    } else if self.shortStreamSeen != nil {
+                        self.shortStreamSeen = nil
+                    }
+                }
+                if self.recoveryAttempts > 0, self.recoveryResumePosition >= 0,
+                   now >= self.recoveryResumePosition + 30 {
+                    self.recoveryAttempts = 0
+                    self.recoveryResumePosition = -1
                 }
                 // Intent, not instantaneous rate: a stall zeroes
                 // the rate, and flipping isPlaying there made the
@@ -904,10 +954,11 @@ final class Player: ObservableObject {
                 // track. Only after recovery is exhausted does
                 // the queue move on, so background playback does
                 // not sit dead on a song that will not complete.
-                let endedAt = item.currentTime().seconds
+                let rawEndedAt = item.currentTime().seconds
+                let endedAt = rawEndedAt.isFinite ? max(rawEndedAt, self.position) : self.position
                 let catalog = Double(self.current?.durationMS ?? 0) / 1000
-                if catalog > 0, endedAt.isFinite,
-                   catalog - endedAt > 20, endedAt < catalog * 0.75 {
+                if catalog > 0,
+                   catalog - endedAt > 15, endedAt < catalog * 0.92 {
                     if self.recoveryAttempts < 3 {
                         self.recoverPlayback(reason: nil)
                     } else {
@@ -994,7 +1045,7 @@ final class Player: ObservableObject {
     /// Re-resolve the current song fresh and resume where it
     /// dropped. Bounded attempts with the position preserved;
     /// a song that keeps dying finally reports instead of looping.
-    private func recoverPlayback(reason: String?) {
+    private func recoverPlayback(reason: String?, cross: Bool = false) {
         guard let song = current, wantsPlay, !recovering else {
             if !wantsPlay { isLoading = false }
             return
@@ -1010,7 +1061,15 @@ final class Player: ObservableObject {
         isLoading = true
         let live = av?.currentTime().seconds ?? 0
         let resume = live.isFinite && live > position ? live : position
+        recoveryResumePosition = resume
         let attempt = recoveryAttempts
+        // Re-resolving the same line after it handed over a
+        // preview or truncated stream just returns the same
+        // short address, and the song dies at the same spot
+        // until attempts run out and the queue skips. The
+        // second attempt (and any short-stream recovery) goes
+        // through the same-song lines for a full stream.
+        let useCross = cross || attempt >= 2
         Task { @MainActor [weak self] in
             guard let self else { return }
             let backgroundAssertion = self.beginBackgroundAssertion()
@@ -1021,7 +1080,7 @@ final class Player: ObservableObject {
                 self.recovering = false
                 return
             }
-            await self.start(song, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: false, fresh: true)
+            await self.start(song, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: false, fresh: true, crossOnly: useCross)
             self.recovering = false
             self.lastAdvancePosition = resume; self.lastAdvanceAt = Date()
         }
@@ -1251,7 +1310,8 @@ final class Player: ObservableObject {
             wantsPlay = true
             isPlaying = true
             isLoading = item.status != .readyToPlay
-            recoveryAttempts = 0
+            recoveryAttempts = 0; recoveryResumePosition = -1
+            shortStreamSeen = nil; shortStreamRecoverySongID = nil
             prefetchedID = nil
             let now = incoming.currentTime().seconds
             position = now.isFinite ? now : 0

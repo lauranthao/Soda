@@ -394,7 +394,7 @@ enum SearchService {
             return try await youtubePlaylist(id)
         }
         if trimmed.contains("http://") || trimmed.contains("https://") {
-            throw SodaError.message("这个链接暂时认不出来，换个平台的歌单链接试试")
+            throw SodaError.message("这个链接暂时认不出来，换一个歌单链接试试")
         }
         // Text lines: "歌名 - 歌手" per line, unified search match.
         let lines = trimmed.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
