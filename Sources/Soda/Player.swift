@@ -182,6 +182,17 @@ final class Player: ObservableObject {
     /// every time-observer tick.
     private var mixAttemptedFromID: String?
     private var mixGeneration = 0
+    /// Incoming deck prepared well ahead of the tail, the
+    /// HAoMusic way: resolve, load and preroll the next song
+    /// while this one still has time left, so the handover
+    /// never waits on the network. A mix only starts from a
+    /// prepared, playable deck; otherwise the plain
+    /// end-of-song advance owns the switch.
+    private var preparedNextID: String?
+    private var preparedNextItem: AVPlayerItem?
+    private var preparedNextPlayer: AVPlayer?
+    private var prepareTask: Task<Void, Never>?
+    private var plannedNextID: String?
     private var observer: Any?
     private var endObserver: NSObjectProtocol?
     private var failObserver: NSObjectProtocol?
@@ -484,6 +495,11 @@ final class Player: ObservableObject {
 
     private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false) async {
         cancelMix()
+        if preparedNextID != song.id {
+            prepareTask?.cancel(); prepareTask = nil
+            preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
+            plannedNextID = nil
+        }
         mixAttemptedFromID = nil
         startGeneration += 1
         let generation = startGeneration
@@ -496,6 +512,33 @@ final class Player: ObservableObject {
         savePlaybackState()
         if loadLyrics ?? countPlay { lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil; publishedLyric = nil }
         do {
+            // A prepared incoming deck (AutoMix / gapless) is
+            // already resolved and buffered: hand over to it
+            // directly instead of resolving again at the tail.
+            if !fresh, !crossOnly, resumeAt == 0,
+               preparedNextID == song.id, let preparedItem = preparedNextItem,
+               let preparedPlayer = preparedNextPlayer, preparedItem.status != .failed {
+                preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
+                plannedNextID = nil
+                av?.pause()
+                av = preparedPlayer
+                configure(preparedPlayer)
+                if autoplay { playAtRate() }
+                isPlaying = autoplay; isLoading = preparedItem.status != .readyToPlay; starting = false
+                if countPlay { onPlay?(song) }
+                watch(preparedItem)
+                updateNowPlaying()
+                savePlaybackPosition(force: true)
+                if loadLyrics ?? countPlay {
+                    let loaded = await SearchService.lyrics(for: song)
+                    if current?.id == song.id {
+                        lyrics = loaded; lyricsLoading = false
+                        refreshActiveLyric(at: currentLyricTime())
+                        updateNowPlaying(); publishLyricIfChanged()
+                    }
+                }
+                return
+            }
             let url = crossOnly ? try await resolver.resolveCross(song: song, token: quality.rawValue) : try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
             guard generation == startGeneration, current?.id == song.id else { return }
             var item = makeItem(url: url)
@@ -619,6 +662,7 @@ final class Player: ObservableObject {
                 }
                 self.publishLyricIfChanged()
                 self.savePlaybackPosition()
+                self.maybePrepareNext()
                 self.maybeBeginMix()
                 self.maybePrefetchNext()
             }
@@ -731,9 +775,48 @@ final class Player: ObservableObject {
 
     private func upcomingSong() -> Song? {
         guard let current, queue.count > 1 else { return nil }
-        if shuffle { return queue.filter { $0.id != current.id }.randomElement() }
-        let idx = queue.firstIndex { $0.id == current.id } ?? 0
-        return queue[(idx + 1) % queue.count]
+        if let plannedNextID, plannedNextID != current.id,
+           let planned = queue.first(where: { $0.id == plannedNextID }) { return planned }
+        let next: Song
+        if shuffle {
+            next = queue.filter { $0.id != current.id }.randomElement() ?? current
+        } else {
+            let idx = queue.firstIndex { $0.id == current.id } ?? 0
+            next = queue[(idx + 1) % queue.count]
+        }
+        plannedNextID = next.id
+        return next
+    }
+    /// Prepare the incoming deck early: resolve and preroll
+    /// the next song while the current one still has the
+    /// preresolve lead left. This is what keeps the tail
+    /// handover from pausing on a slow resolve.
+    private func maybePrepareNext() {
+        guard wantsPlay, isPlaying, !repeatOne, !sleepAfterCurrent, duration > 20,
+              duration - position <= Double(max(NativeSourceConfig.current.preresolveLeadSeconds, 45)),
+              duration - position > 9,
+              let nextSong = upcomingSong(), nextSong.id != current?.id,
+              preparedNextID != nextSong.id, prepareTask == nil else { return }
+        preparedNextID = nextSong.id
+        let quality = quality
+        prepareTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.prepareTask = nil }
+            guard let url = try? await resolver.resolve(song: nextSong, token: quality.rawValue) else {
+                if preparedNextID == nextSong.id { preparedNextID = nil }
+                return
+            }
+            guard !Task.isCancelled, preparedNextID == nextSong.id else { return }
+            let item = makeItem(url: url)
+            await applyEQ(to: item)
+            guard !Task.isCancelled, preparedNextID == nextSong.id else { return }
+            let deck = AVPlayer(playerItem: item)
+            deck.automaticallyWaitsToMinimizeStalling = false
+            deck.volume = 0
+            preparedNextItem = item
+            preparedNextPlayer = deck
+            deck.preroll(atRate: 1) { _ in }
+        }
     }
     /// Abort a mix without ever stranding playback: restore the
     /// outgoing volume, and if that song already ended (or is
@@ -754,97 +837,65 @@ final class Player: ObservableObject {
               let fromID = current?.id, mixAttemptedFromID != fromID else { return }
         let remaining = duration - position
         guard remaining > 0.5, remaining <= 8, let nextSong = upcomingSong(), let old = av else { return }
+        // Only a prepared, playable incoming deck may mix.
+        // If it is not ready, do not enter mixing at all:
+        // the plain end-of-song advance hands over (and
+        // start() reuses the prepared deck if it lands by
+        // then), so playback never sits paused waiting.
+        guard preparedNextID == nextSong.id, let item = preparedNextItem,
+              let incoming = preparedNextPlayer, item.status == .readyToPlay,
+              item.isPlaybackLikelyToKeepUp else { return }
         mixing = true
         mixOldEnded = false
         mixAttemptedFromID = fromID
         mixGeneration += 1
         let generation = mixGeneration
-        let fadeSeconds = remaining
+        let fade = remaining
+        preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
+        plannedNextID = nil
+        fadePlayer = incoming
         mixTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            do {
-                let url = try await resolver.resolve(song: nextSong, token: quality.rawValue)
-                guard !Task.isCancelled, generation == mixGeneration, mixing else { return }
-                guard current?.id == fromID, nextSong.id != fromID else {
-                    abortMix(fromID: fromID, nextSong: nextSong)
-                    return
-                }
-                // Resolving took the whole fade window (or the
-                // outgoing song already ended): hand off through
-                // the normal start path instead of giving up.
-                let remainingNow = duration - position
-                guard remainingNow > 1, !mixOldEnded else {
-                    abortMix(fromID: fromID, nextSong: nextSong)
-                    return
-                }
-                let item = makeItem(url: url)
-                await applyEQ(to: item)
-                guard !Task.isCancelled, generation == mixGeneration, mixing, current?.id == fromID else { return }
-                // Wait for the incoming item to be playable
-                // before fading: fading into an item that then
-                // fails leaves silence on the new song. Give it
-                // until two seconds before the outgoing end.
-                while item.status == .unknown {
-                    if Task.isCancelled || generation != mixGeneration { return }
-                    if duration - position <= 2 || mixOldEnded { break }
-                    try? await Task.sleep(nanoseconds: 100_000_000)
-                }
-                guard item.status != .failed else {
-                    abortMix(fromID: fromID, nextSong: nextSong)
-                    return
-                }
-                let remainingFade = duration - position
-                guard remainingFade > 0.5, !mixOldEnded else {
-                    abortMix(fromID: fromID, nextSong: nextSong)
-                    return
-                }
-                let fade = min(fadeSeconds, remainingFade)
-                let incoming = AVPlayer(playerItem: item)
-                incoming.automaticallyWaitsToMinimizeStalling = true
-                incoming.volume = 0
-                fadePlayer = incoming
-                incoming.rate = Float(playbackRate)
-                let steps = 40
-                for step in 1...steps {
-                    if Task.isCancelled || generation != mixGeneration { return }
-                    let t = Float(step) / Float(steps)
-                    old.volume = effectiveVolume * sqrt(1 - t)
-                    incoming.volume = effectiveVolume * sqrt(t)
-                    try? await Task.sleep(nanoseconds: UInt64(fade / Double(steps) * 1_000_000_000))
-                }
-                guard !Task.isCancelled, generation == mixGeneration, mixing else { return }
-                old.pause()
-                av = incoming
-                fadePlayer = nil
-                mixing = false
-                mixOldEnded = false
-                current = nextSong
-                wantsPlay = true
-                isPlaying = true
-                isLoading = item.status != .readyToPlay
-                recoveryAttempts = 0
-                prefetchedID = nil
-                let now = incoming.currentTime().seconds
-                position = now.isFinite ? now : 0
-                positionStamp = Date(); lastPositionPublish = position
-                lastAdvancePosition = position; lastAdvanceAt = Date()
-                lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil; publishedLyric = nil
-                duration = Double(nextSong.durationMS) / 1000
-                applyVolume()
-                playAtRate()
-                onPlay?(nextSong)
-                savePlaybackState()
-                watch(item)
-                updateNowPlaying()
-                let loaded = await SearchService.lyrics(for: nextSong)
-                if current?.id == nextSong.id {
-                    lyrics = loaded; lyricsLoading = false; publishedLyric = nil
-                    refreshActiveLyric(at: currentLyricTime())
-                    updateNowPlaying(); publishLyricIfChanged()
-                }
-            } catch {
-                guard generation == mixGeneration else { return }
-                abortMix(fromID: fromID, nextSong: nextSong)
+            incoming.volume = 0
+            incoming.rate = Float(playbackRate)
+            let steps = 40
+            for step in 1...steps {
+                if Task.isCancelled || generation != mixGeneration { return }
+                if mixOldEnded { break }
+                let t = Float(step) / Float(steps)
+                old.volume = effectiveVolume * sqrt(1 - t)
+                incoming.volume = effectiveVolume * sqrt(t)
+                try? await Task.sleep(nanoseconds: UInt64(fade / Double(steps) * 1_000_000_000))
+            }
+            guard !Task.isCancelled, generation == mixGeneration, mixing else { return }
+            old.pause()
+            av = incoming
+            fadePlayer = nil
+            mixing = false
+            mixOldEnded = false
+            current = nextSong
+            wantsPlay = true
+            isPlaying = true
+            isLoading = item.status != .readyToPlay
+            recoveryAttempts = 0
+            prefetchedID = nil
+            let now = incoming.currentTime().seconds
+            position = now.isFinite ? now : 0
+            positionStamp = Date(); lastPositionPublish = position
+            lastAdvancePosition = position; lastAdvanceAt = Date()
+            lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil; publishedLyric = nil
+            duration = Double(nextSong.durationMS) / 1000
+            applyVolume()
+            playAtRate()
+            onPlay?(nextSong)
+            savePlaybackState()
+            watch(item)
+            updateNowPlaying()
+            let loaded = await SearchService.lyrics(for: nextSong)
+            if current?.id == nextSong.id {
+                lyrics = loaded; lyricsLoading = false; publishedLyric = nil
+                refreshActiveLyric(at: currentLyricTime())
+                updateNowPlaying(); publishLyricIfChanged()
             }
         }
     }
@@ -925,6 +976,7 @@ final class Player: ObservableObject {
     func seek(_ seconds: Double) {
         cancelMix()
         mixAttemptedFromID = nil
+        plannedNextID = nil
         av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
         position = seconds; positionStamp = Date(); lastPositionPublish = seconds
         refreshActiveLyric(at: seconds)
