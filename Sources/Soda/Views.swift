@@ -2709,7 +2709,7 @@ struct SettingsView: View {
                 .presentationDetents([.medium])
             }
             .fileImporter(isPresented: $showImportPicker,
-                          allowedContentTypes: [.json],
+                          allowedContentTypes: [.json, .plainText, .data],
                           allowsMultipleSelection: false) { result in
                 importBackup(result)
             }

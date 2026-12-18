@@ -311,16 +311,23 @@ enum SearchService {
 
     // MARK: Playlist import (link or text)
     static func importPlaylist(_ text: String) async throws -> Playlist {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Share text carries a short link (163cn.tv / c6.y.qq.com) with
+        // no playlist id in it; follow the redirect first, the final
+        // URL carries the id.
+        if let link = firstMatch(trimmed, pattern: #"(https?://[^\s]+)"#) {
+            let resolved = await resolveRedirect(link)
+            if resolved != link { trimmed = resolved }
+        }
         if trimmed.contains("music.163.com") || trimmed.contains("163cn.tv") {
             guard let id = firstMatch(trimmed, pattern: #"id=(\d+)"#) ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
-            else { throw SodaError.message("没找到歌单 ID") }
+            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
             return try await neteasePlaylist(id)
         }
         if trimmed.contains("y.qq.com") || trimmed.contains("qq.com") {
             guard let id = firstMatch(trimmed, pattern: #"id=(\d+)"#) ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
                     ?? firstMatch(trimmed, pattern: #"disstid=(\d+)"#)
-            else { throw SodaError.message("没找到歌单 ID") }
+            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
             return try await qqPlaylist(id)
         }
         if trimmed.contains("kugou.com") {
@@ -388,6 +395,20 @@ enum SearchService {
         }.filter { !$0.handle.isEmpty && !$0.name.isEmpty }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
         return Playlist(name: Net.str(cd["dissname"]).isEmpty ? "导入歌单" : Net.str(cd["dissname"]), songs: songs)
+    }
+
+    /// Follow redirects and return the final URL string. Short share
+    /// links land on a page whose URL carries the playlist id; when
+    /// resolving fails the original link comes back unchanged.
+    static func resolveRedirect(_ link: String) async -> String {
+        guard let url = URL(string: link) else { return link }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        guard let (_, response) = try? await Net.session.data(for: req),
+              let final = response.url?.absoluteString, !final.isEmpty
+        else { return link }
+        return final
     }
 
     static func firstMatch(_ text: String, pattern: String) -> String? {

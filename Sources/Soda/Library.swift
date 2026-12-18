@@ -99,11 +99,30 @@ extension Library {
 struct SodaBackup: Codable {
     var app: String = "Soda"
     var version: Int = 1
-    var exportedAt: String
-    var liked: [Song]
-    var playlists: [Playlist]
-    var recent: [Song]
-    var stats: [PlayStat]
+    var exportedAt: String = ""
+    var liked: [Song] = []
+    var playlists: [Playlist] = []
+    var recent: [Song] = []
+    var stats: [PlayStat] = []
+
+    enum CodingKeys: String, CodingKey {
+        case app, version, exportedAt, liked, playlists, recent, stats
+    }
+    init(exportedAt: String, liked: [Song], playlists: [Playlist],
+         recent: [Song], stats: [PlayStat]) {
+        self.exportedAt = exportedAt; self.liked = liked
+        self.playlists = playlists; self.recent = recent; self.stats = stats
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        app = try c.decodeIfPresent(String.self, forKey: .app) ?? "Soda"
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        exportedAt = try c.decodeIfPresent(String.self, forKey: .exportedAt) ?? ""
+        liked = try c.decodeIfPresent([Song].self, forKey: .liked) ?? []
+        playlists = try c.decodeIfPresent([Playlist].self, forKey: .playlists) ?? []
+        recent = try c.decodeIfPresent([Song].self, forKey: .recent) ?? []
+        stats = try c.decodeIfPresent([PlayStat].self, forKey: .stats) ?? []
+    }
 }
 
 struct SodaImportResult {
