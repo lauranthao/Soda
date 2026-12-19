@@ -59,7 +59,14 @@ private struct Biquad {
     var b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0
     var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
     mutating func setPeaking(frequency: Double, gainDB: Double, sampleRate: Double) {
-        if abs(gainDB) < 0.01 { b0 = 1; b1 = 0; b2 = 0; a1 = 0; a2 = 0; return }
+        // Above ~45% of the sample rate the peaking section goes
+        // unstable (poles leave the unit circle) and the state
+        // blows up to NaN; bypass the band instead.
+        if abs(gainDB) < 0.01 || sampleRate <= 0 || frequency >= sampleRate * 0.45 {
+            b0 = 1; b1 = 0; b2 = 0; a1 = 0; a2 = 0
+            x1 = 0; x2 = 0; y1 = 0; y2 = 0
+            return
+        }
         let a = pow(10.0, gainDB / 40.0)
         let w = 2.0 * Double.pi * frequency / sampleRate
         let alpha = sin(w) / 2.0 // Q = 1
@@ -72,7 +79,11 @@ private struct Biquad {
         a2 = (1.0 - alpha / a) / a0
     }
     mutating func process(_ x: Double) -> Double {
-        let y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        var y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        if !y.isFinite {
+            x1 = 0; x2 = 0; y1 = 0; y2 = 0
+            y = x.isFinite ? x : 0
+        }
         x2 = x1; x1 = x; y2 = y1; y1 = y
         return y
     }

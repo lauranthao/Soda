@@ -223,6 +223,8 @@ final class Player: ObservableObject {
     private var preparedNextItem: AVPlayerItem?
     private var preparedNextPlayer: AVPlayer?
     private var prepareTask: Task<Void, Never>?
+    private var prepareFailedID: String?
+    private var prepareFailedAt = Date.distantPast
     private var plannedNextID: String?
     /// Local file the prepared deck plays from, and the staged
     /// file the current deck is playing from. A paused network
@@ -701,13 +703,17 @@ final class Player: ObservableObject {
     }
 
     func moveQueue(from offsets: IndexSet, to destination: Int) {
-        queue.move(fromOffsets: offsets, toOffset: destination)
+        let valid = IndexSet(offsets.filter { queue.indices.contains($0) })
+        guard !valid.isEmpty else { return }
+        queue.move(fromOffsets: valid,
+                   toOffset: min(max(destination, 0), queue.count))
         clearPreparedNext()
         savePlaybackState()
     }
 
     func removeFromQueue(at offsets: IndexSet) {
-        for i in offsets.sorted(by: >) where queue[i].id != current?.id {
+        for i in offsets.sorted(by: >)
+        where queue.indices.contains(i) && queue[i].id != current?.id {
             queue.remove(at: i)
         }
         clearPreparedNext()
@@ -1417,7 +1423,12 @@ final class Player: ObservableObject {
                 || (duration - position <= 45
                     && UIApplication.shared.applicationState == .active),
               let nextSong = upcomingSong(), nextSong.id != current?.id,
-              preparedNextID != nextSong.id, prepareTask == nil else { return }
+              preparedNextID != nextSong.id, prepareTask == nil,
+              // A next song that just failed to resolve is not
+              // retried on every time-observer tick.
+              !(prepareFailedID == nextSong.id
+                && Date().timeIntervalSince(prepareFailedAt) < 30)
+        else { return }
         preparedNextID = nextSong.id
         let quality = quality
         prepareTask = Task { @MainActor [weak self] in
@@ -1425,6 +1436,8 @@ final class Player: ObservableObject {
             defer { self.prepareTask = nil }
             guard let url = try? await resolver.resolve(song: nextSong, token: quality.rawValue) else {
                 if preparedNextID == nextSong.id { preparedNextID = nil }
+                prepareFailedID = nextSong.id
+                prepareFailedAt = Date()
                 return
             }
             guard !Task.isCancelled, preparedNextID == nextSong.id,
@@ -1782,9 +1795,14 @@ final class Player: ObservableObject {
         }
     }
     private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
-        let side = max(min(max(image.size.width, image.size.height), 1024), 1)
+        // 512 at scale 1: the default renderer multiplies by the
+        // screen scale, so a 1024 cap became a ~3072px bitmap
+        // cached per song on the lock-screen path.
+        let side = max(min(max(image.size.width, image.size.height), 512), 1)
         let size = CGSize(width: side, height: side)
-        let renderer = UIGraphicsImageRenderer(size: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let square = renderer.image { _ in
             let scale = max(size.width / image.size.width, size.height / image.size.height)
             let w = image.size.width * scale, h = image.size.height * scale

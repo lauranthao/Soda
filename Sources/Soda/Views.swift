@@ -375,7 +375,7 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     if fraction >= 0 {
                         ProgressView(value: fraction).frame(width: 70)
-                        Text("下载中 \(Int(fraction * 100))% · \(song.name)")
+                        Text("下载中 \(Int(min(max(fraction, 0), 1) * 100))% · \(song.name)")
                     } else {
                         ProgressView().controlSize(.small)
                         Text("下载中… · \(song.name)")
@@ -575,6 +575,7 @@ final class CoverCache {
         guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         if text.hasPrefix("//") { text = "https:" + text }
         if text.hasPrefix("http://") { text = "https://" + text.dropFirst(7) }
+        text = text.replacingOccurrences(of: " ", with: "%20")
         guard upgrade else { return URL(string: text) }
         func swap(_ pattern: String, _ replacement: String) {
             text = text.replacingOccurrences(of: pattern, with: replacement,
@@ -606,7 +607,7 @@ struct CoverImage: View {
         self.large = large
         // Seed from memory so cached covers paint on first frame
         // instead of flashing the placeholder and re-rendering.
-        _image = State(initialValue: CoverCache.shared.peek(cover, large: large))
+        _image = State(initialValue: CoverCache.shared.peek(cover, large: large) ?? (large ? CoverCache.shared.peek(cover) : nil))
     }
     var body: some View {
         Group {
@@ -624,7 +625,8 @@ struct CoverImage: View {
             // A changed cover must not keep showing the previous
             // song while loading, and a slow stale load must not
             // land over the new one.
-            if let seeded = CoverCache.shared.peek(cover, large: large) {
+            if let seeded = CoverCache.shared.peek(cover, large: large)
+                ?? (large ? CoverCache.shared.peek(cover) : nil) {
                 image = seeded
             } else if image != nil {
                 image = nil
@@ -731,7 +733,7 @@ struct SongRow: View {
                     HStack(spacing: 6) {
                         if fraction >= 0 {
                             ProgressView(value: fraction).frame(width: 90)
-                            Text("下载中 \(Int(fraction * 100))%")
+                            Text("下载中 \(Int(min(max(fraction, 0), 1) * 100))%")
                                 .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                         } else {
                             ProgressView().controlSize(.small)
@@ -858,10 +860,11 @@ struct SearchView: View {
                     .padding(.vertical, 8)
                 }
                 if !failedPlatforms.isEmpty {
-                    Text("\(failedPlatforms.joined(separator: "、")) 搜索失败，结果不完整，点重试")
-                        .font(.caption).foregroundStyle(.orange)
-                        .onTapGesture { runSearch() }
-                        .padding(.bottom, 6)
+                    Button("\(failedPlatforms.joined(separator: "、")) 搜索失败，结果不完整，点重试") {
+                        runSearch()
+                    }
+                    .font(.caption).foregroundStyle(.orange)
+                    .padding(.bottom, 6)
                 }
                 content
             }
@@ -889,7 +892,7 @@ struct SearchView: View {
                     Section {
                         ForEach(history, id: \.self) { word in
                             Button {
-                                keyword = word; recordHistory(word); runSearch()
+                                pickWord(word)
                             } label: {
                                 Label(word, systemImage: "clock.arrow.circlepath")
                                     .foregroundStyle(.primary)
@@ -911,7 +914,7 @@ struct SearchView: View {
                     Section {
                         ForEach(Array(hotWords.prefix(20).enumerated()), id: \.offset) { index, word in
                             Button {
-                                keyword = word; recordHistory(word); runSearch()
+                                pickWord(word)
                             } label: {
                                 HStack(spacing: 12) {
                                     Text("\(index + 1)")
@@ -1052,8 +1055,15 @@ struct SearchView: View {
         history = Array(history.prefix(20))
         UserDefaults.standard.set(history, forKey: "soda.searchHistory")
     }
+    func pickWord(_ word: String) {
+        recordHistory(word)
+        // Setting the keyword already triggers the debounced
+        // search; calling runSearch too fired every request twice.
+        if keyword == word { runSearch() } else { keyword = word }
+    }
     func runSearch() {
-        tab = 0
+        if !searched { tab = 0 }
+        loadingMore = false
         let key = keyword.trimmingCharacters(in: .whitespaces)
         searchedKeyword = key
         guard !key.isEmpty else {
@@ -1109,8 +1119,8 @@ struct SearchView: View {
                 // its own page; exhausted ones are skipped).
                 hasMore = found.hasMore
                 failedPlatforms = found.failedPlatforms
+                loadingMore = false
             }
-            loadingMore = false
         }
     }
 }
@@ -1340,8 +1350,11 @@ struct LibraryView: View {
         var dest = dir.appendingPathComponent(url.lastPathComponent)
         if dest.pathExtension.isEmpty { dest = dest.appendingPathExtension(ext) }
         if FileManager.default.fileExists(atPath: dest.path) {
+            // Second-resolution stamps collide inside one batch;
+            // a short unique suffix never overwrites a sibling.
             let stem = url.deletingPathExtension().lastPathComponent
-            dest = dir.appendingPathComponent("\(stem)-\(Int(Date().timeIntervalSince1970)).\(ext)")
+            dest = dir.appendingPathComponent(
+                "\(stem)-\(UUID().uuidString.prefix(8)).\(ext)")
         }
         // The picker already copied the file into our sandbox;
         // move it into Downloads (copy as fallback).
@@ -1365,13 +1378,16 @@ struct LibraryView: View {
         let hasAudio = ((try? await probe.loadTracks(
             withMediaType: .audio)) ?? []).isEmpty == false
         if !isPlayable || !hasAudio {
-            let converted = dest.deletingPathExtension()
-                .appendingPathExtension("m4a")
+            // Unique output name: deleting a same-name .m4a first
+            // destroyed an existing download when conversion then
+            // failed.
+            let converted = dir.appendingPathComponent(
+                dest.deletingPathExtension().lastPathComponent
+                    + "-" + String(UUID().uuidString.prefix(8)) + ".m4a")
             let session = AVAssetExportSession(
                 asset: probe, presetName: AVAssetExportPresetAppleM4A)
             var convertedOK = false
             if let session {
-                try? FileManager.default.removeItem(at: converted)
                 session.outputURL = converted
                 session.outputFileType = .m4a
                 convertedOK = await withCheckedContinuation { cont in
@@ -2604,10 +2620,12 @@ struct PlayerView: View {
                 queueModeButton(icon: "shuffle", label: "随机播放",
                                 active: player.shuffle) {
                     player.shuffle.toggle()
+                    if player.shuffle { player.repeatOne = false }
                 }
                 queueModeButton(icon: "repeat.1", label: "单曲循环",
                                 active: player.repeatOne) {
                     player.repeatOne.toggle()
+                    if player.repeatOne { player.shuffle = false }
                 }
                 Spacer()
             }
@@ -2674,6 +2692,9 @@ struct PlayerView: View {
     private func queueRow(_ song: Song, accent: Color) -> some View {
         let isCurrent = player.current?.id == song.id
         return Button {
+            // While editing, a tap is for dragging/deleting, not
+            // for switching songs.
+            guard !editingQueue else { return }
             registerControlsActivity()
             player.play(song, in: player.queue)
         } label: {

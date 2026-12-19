@@ -80,7 +80,7 @@ struct NativeSourceConfig: Codable, Sendable {
         copy.version = max(0, version)
         copy.matchTier1Seconds = min(30, max(0, matchTier1Seconds))
         copy.matchTier2Seconds = min(60, max(copy.matchTier1Seconds, matchTier2Seconds))
-        if artistMode != "any", artistMode != "exact" { copy.artistMode = "any" }
+        if artistMode != "any", artistMode != "exact" { copy.artistMode = "exact" }
         copy.hedgeFastMS = min(5000, max(0, hedgeFastMS))
         copy.hedgeNormalMS = min(5000, max(0, hedgeNormalMS))
         copy.wyLosslessHedgeMS = min(8000, max(0, wyLosslessHedgeMS))
@@ -132,18 +132,15 @@ struct NativeSourceProvider {
             return local
         }
         let target = Self.target(for: song)
-        let cacheKey = [target.line?.rawValue ?? "cross", target.id ?? "", token, song.name, song.artist].joined(separator: "|")
+        let cacheKey = [target.line?.rawValue ?? "cross", target.id ?? "", token, song.name, song.artist, String(song.durationMS / 1000)].joined(separator: "|")
         // Recovery after a mid-song drop must not reuse the same
         // address that just died (expired token / dead CDN node):
         // fresh skips the cache read and overwrites the entry.
         if !fresh, let cached = await NativeSourceCache.shared.value(for: cacheKey) { return cached }
-        let url: URL
-        do {
-            url = try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: nil, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube)
-        } catch {
-            guard target.line != nil, !song.name.isEmpty else { throw error }
-            url = try await Self.crossResolve(name: song.name, artist: song.artist, durationMS: song.durationMS, token: token)
-        }
+        // resolveURL already races / falls back to the same-song
+        // search internally; repeating it here doubled the wait on
+        // failure and kept searching after the listener skipped.
+        let url = try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: nil, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube)
         await NativeSourceCache.shared.store(url, for: cacheKey)
         return url
     }
@@ -320,6 +317,13 @@ struct NativeSourceProvider {
                     catch { return (index, .failure(error)) }
                 }
             }
+            // Deadline sentinel: without it the loop blocks in
+            // group.next() while a higher tier hangs, and the hold
+            // deadline never releases the lower tier already in hand.
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(max(NativeSourceConfig.current.tierHoldMS, 0)) * 1_000_000)
+                return (-1, .failure(CancellationError()))
+            }
             var held: (Int, URL)?
             var pending = Set(attempts.indices)
             var lastError: Error = miss("解析失败")
@@ -334,6 +338,10 @@ struct NativeSourceProvider {
                     return held!.1
                 }
                 guard let (index, result) = try await group.next() else { break }
+                if index < 0 {
+                    if let held { group.cancelAll(); return held.1 }
+                    continue
+                }
                 pending.remove(index)
                 switch result {
                 case .success(let url):
@@ -490,15 +498,15 @@ struct NativeSourceProvider {
     ) async throws -> URL {
         let publicLine: Attempt = {
             if let numericID, !numericID.isEmpty {
-                return try await qqPublicResolve(songID: numericID)
+                return try await qqPublicResolve(songID: numericID, token: token)
             }
             if songmid.allSatisfy(\.isNumber) {
-                return try await qqPublicResolve(songID: songmid)
+                return try await qqPublicResolve(songID: songmid, token: token)
             }
             guard let detail = try await qqSongDetail(songmid: songmid),
                   !detail.id.isEmpty
             else { throw miss("歌曲信息查询失败") }
-            return try await qqPublicResolve(songID: detail.id)
+            return try await qqPublicResolve(songID: detail.id, token: token)
         }
         let vkeyLine: Attempt = {
             let guid = String(Int.random(in: 100_000_000...999_999_999))
@@ -532,19 +540,50 @@ struct NativeSourceProvider {
                 return try await publicLine()
             }
         }
-        return try await hedged(first: vkeyLine, second: publicRetry, delayMS: NativeSourceConfig.current.crossHedgeMS)
+        // Anonymous vkey answers empty for paid songs, so holding
+        // the public line behind it only added the hedge delay to
+        // every track. Both start together; first full address wins.
+        return try await raceFirst([publicRetry, vkeyLine])
     }
 
-    private static func qqPublicResolve(songID: String) async throws -> URL {
-        let url = try makeURL(
-            "https://api.vkeys.cn/music/tencent/song/link", [("id", songID)])
-        let data = try await fetchJSON(url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 9)
-        guard number(data["code"]) == 0,
-              let payload = dict(data["data"]),
-              let address = text(payload["url"]),
-              let resolved = httpsURL(address)
-        else { throw miss("解析线路没有给出播放地址") }
-        return resolved
+    private static func qqPublicResolve(songID: String, token: String) async throws -> URL {
+        // Ask for the tier the listener picked, then step down:
+        // no quality parameter defaults to the heaviest tier,
+        // which is slow to start and sometimes risk-controlled.
+        let wanted: Int
+        switch token {
+        case "128k": wanted = 6
+        case "320k": wanted = 8
+        case "flac": wanted = 10
+        default: wanted = 14
+        }
+        var lastError: Error = miss("解析线路没有给出播放地址")
+        for quality in [wanted, 10, 8, 6] where quality <= wanted {
+            do {
+                let url = try makeURL(
+                    "https://api.vkeys.cn/music/tencent/song/link",
+                    [("id", songID), ("quality", String(quality))])
+                let data = try await fetchJSON(
+                    url, headers: ["User-Agent": "Mozilla/5.0"], timeout: 9)
+                guard number(data["code"]) == 0,
+                      let payload = dict(data["data"]),
+                      let address = text(payload["url"]),
+                      let resolved = httpsURL(address)
+                else { throw miss("解析线路没有给出播放地址") }
+                // A near-silent bitrate is a preview stub, not the
+                // song; keep stepping down instead of playing it.
+                if let kbps = text(payload["kbps"]),
+                   let value = Int(kbps.filter(\.isNumber)), value > 0, value < 48 {
+                    throw miss("解析线路没有给出播放地址")
+                }
+                return resolved
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     private static func qqSongDetail(
@@ -836,6 +875,11 @@ struct NativeSourceProvider {
         let keyword = artist.isEmpty ? name : "\(name) \(artist)"
         let wantTitle = normalizedTitle(name)
         let wantArtist = normalizedTitle(artist)
+        // Credited names arrive joined ("A / B"); exact matching
+        // must compare name by name or every duet misses.
+        let wantArtists = artist
+            .components(separatedBy: CharacterSet(charactersIn: "/&、,，"))
+            .map(normalizedTitle).filter { !$0.isEmpty }
         let config = NativeSourceConfig.current
         let tier1MS = config.matchTier1Seconds * 1000
         let tier2MS = config.matchTier2Seconds * 1000
@@ -844,11 +888,17 @@ struct NativeSourceProvider {
         func artistAgrees(_ names: [String]) -> Bool {
             if wantArtist.isEmpty { return true }
             let clean = names.map(normalizedTitle).filter { !$0.isEmpty }
-            if config.artistMode == "exact" { return clean.contains(wantArtist) }
+            if config.artistMode == "exact" {
+                return clean.contains(wantArtist)
+                    || clean.contains { wantArtists.contains($0) }
+            }
             return clean.contains { $0.contains(wantArtist) || wantArtist.contains($0) }
         }
         func artistExact(_ names: [String]) -> Bool {
-            !wantArtist.isEmpty && names.map(normalizedTitle).contains(wantArtist)
+            guard !wantArtist.isEmpty else { return false }
+            let clean = names.map(normalizedTitle)
+            return clean.contains(wantArtist)
+                || clean.contains { wantArtists.contains($0) }
         }
         // Version words must agree: a live / cover / backing /
         // remix take is a different recording, never a substitute

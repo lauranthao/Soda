@@ -18,15 +18,43 @@ final class Library: ObservableObject {
             .appendingPathComponent("soda-library.json")
     }
     private struct Store: Codable {
-        var liked: [Song]; var playlists: [Playlist]; var recent: [Song]; var downloads: [Song]
+        var liked: [Song] = []; var playlists: [Playlist] = []
+        var recent: [Song] = []; var downloads: [Song] = []
         var stats: [PlayStat]?; var todayPlays: Int?; var todayKey: String?; var playDays: [String: Int]?
+        enum CodingKeys: String, CodingKey {
+            case liked, playlists, recent, downloads, stats, todayPlays, todayKey, playDays
+        }
+        init(liked: [Song], playlists: [Playlist], recent: [Song], downloads: [Song],
+             stats: [PlayStat]?, todayPlays: Int?, todayKey: String?, playDays: [String: Int]?) {
+            self.liked = liked; self.playlists = playlists; self.recent = recent
+            self.downloads = downloads; self.stats = stats; self.todayPlays = todayPlays
+            self.todayKey = todayKey; self.playDays = playDays
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            liked = try c.decodeIfPresent([Song].self, forKey: .liked) ?? []
+            playlists = try c.decodeIfPresent([Playlist].self, forKey: .playlists) ?? []
+            recent = try c.decodeIfPresent([Song].self, forKey: .recent) ?? []
+            downloads = try c.decodeIfPresent([Song].self, forKey: .downloads) ?? []
+            stats = try c.decodeIfPresent([PlayStat].self, forKey: .stats)
+            todayPlays = try c.decodeIfPresent(Int.self, forKey: .todayPlays)
+            todayKey = try c.decodeIfPresent(String.self, forKey: .todayKey)
+            playDays = try c.decodeIfPresent([String: Int].self, forKey: .playDays)
+        }
     }
     init() {
-        if let data = try? Data(contentsOf: file),
-           let s = try? JSONDecoder().decode(Store.self, from: data) {
+        guard let data = try? Data(contentsOf: file), !data.isEmpty else { return }
+        if let s = try? JSONDecoder().decode(Store.self, from: data) {
             liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
             likedIDs = Set(s.liked.map(\.id))
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
+        } else {
+            // Never let the next save overwrite a library that
+            // merely failed to decode: quarantine it first.
+            let stamp = Int(Date().timeIntervalSince1970)
+            let quarantine = file.deletingLastPathComponent()
+                .appendingPathComponent("soda-library-unreadable-\(stamp).json")
+            try? FileManager.default.moveItem(at: file, to: quarantine)
         }
     }
     func save() {
@@ -48,6 +76,11 @@ final class Library: ObservableObject {
         if todayKey != key { todayKey = key; todayPlays = 0 }
         todayPlays += 1
         playDays[key, default: 0] += 1
+        if playDays.count > 400 {
+            for old in playDays.keys.sorted().prefix(playDays.count - 400) {
+                playDays.removeValue(forKey: old)
+            }
+        }
         if let i = stats.firstIndex(where: { $0.song.id == song.id }) {
             stats[i].count += 1; stats[i].song = song
             stats[i].lastMS = Int(Date().timeIntervalSince1970 * 1000)
@@ -75,12 +108,15 @@ final class Library: ObservableObject {
         playlists.removeAll { $0.id == id }; save()
     }
     static func coverURL(_ name: String) -> URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("playlist-covers").appendingPathComponent(name)
+        // File name only, so an imported cover reference can never
+        // read, write or delete outside the covers folder.
+        let base = (name as NSString).lastPathComponent
+        return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("playlist-covers").appendingPathComponent(base)
     }
     func setPlaylistCover(_ id: String, jpeg: Data) {
         guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
-        let name = id + ".jpg"
+        let name = (id as NSString).lastPathComponent + ".jpg"
         let url = Self.coverURL(name)
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -105,6 +141,7 @@ final class Library: ObservableObject {
         }
         strip(&liked); strip(&recent)
         for i in playlists.indices { strip(&playlists[i].songs) }
+        for i in stats.indices { stats[i].song.localFile = nil }
         save()
     }
     func cancelWeeklyReport() {
@@ -129,8 +166,26 @@ final class Library: ObservableObject {
         downloads[i] = song; save()
     }
     func deleteDownload(_ song: Song) {
-        if let url = song.localFileURL { try? FileManager.default.removeItem(at: url) }
-        downloads.removeAll { $0.id == song.id }; save()
+        let fileName = song.localFile.map { ($0 as NSString).lastPathComponent }
+        let shared = downloads.contains {
+            $0.id != song.id
+                && $0.localFile.map { ($0 as NSString).lastPathComponent } == fileName
+        }
+        if !shared, let url = song.localFileURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        downloads.removeAll { $0.id == song.id }
+        func strip(_ songs: inout [Song]) {
+            for i in songs.indices where songs[i].id == song.id {
+                songs[i].localFile = nil
+            }
+        }
+        strip(&liked); strip(&recent)
+        for i in playlists.indices { strip(&playlists[i].songs) }
+        for i in stats.indices where stats[i].song.id == song.id {
+            stats[i].song.localFile = nil
+        }
+        save()
     }
 }
 
@@ -206,9 +261,21 @@ enum SodaBackupError: LocalizedError {
 extension Library {
     func exportBackupData() throws -> Data {
         let f = ISO8601DateFormatter()
+        // Local file references do not travel with the backup;
+        // exporting them points the other phone at missing or
+        // wrong files.
+        func clean(_ songs: [Song]) -> [Song] {
+            songs.map { var s = $0; s.localFile = nil; return s }
+        }
+        let cleanPlaylists = playlists.map {
+            var p = $0; p.coverFile = nil; p.songs = clean(p.songs); return p
+        }
+        let cleanStats = stats.map {
+            PlayStat(song: clean([$0.song])[0], count: $0.count, lastMS: $0.lastMS)
+        }
         let backup = SodaBackup(exportedAt: f.string(from: Date()),
-                                liked: liked, playlists: playlists,
-                                recent: recent, stats: stats)
+                                liked: clean(liked), playlists: cleanPlaylists,
+                                recent: clean(recent), stats: cleanStats)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(backup)
@@ -224,6 +291,7 @@ extension Library {
 
     @discardableResult
     func importBackup(data: Data) throws -> SodaImportResult {
+        guard data.count <= 32 * 1024 * 1024 else { throw SodaBackupError.damaged }
         // Files passed through chat apps can gain a UTF-8 BOM,
         // which JSONDecoder rejects outright.
         var payload = data
@@ -237,15 +305,29 @@ extension Library {
         guard backup.app == "Soda" else { throw SodaBackupError.notSodaBackup }
         guard backup.version <= 1 else { throw SodaBackupError.unsupportedVersion(backup.version) }
 
+        // Imported file references are untrusted: strip them so
+        // nothing imported can point at local files.
+        func clean(_ songs: [Song]) -> [Song] {
+            songs.map { var s = $0; s.localFile = nil; return s }
+        }
+        let incomingLiked = clean(backup.liked)
+        let incomingRecent = clean(backup.recent)
+        let incomingPlaylists = backup.playlists.map {
+            var p = $0; p.coverFile = nil; p.songs = clean(p.songs); return p
+        }
+        let incomingStats = backup.stats.map {
+            PlayStat(song: clean([$0.song])[0], count: $0.count, lastMS: $0.lastMS)
+        }
+
         var newSongs = 0
         var newLiked = 0
-        for song in backup.liked where !likedIDs.contains(song.id) {
+        for song in incomingLiked where !likedIDs.contains(song.id) {
             liked.append(song); likedIDs.insert(song.id)
             newLiked += 1; newSongs += 1
         }
 
         var newPlaylists = 0
-        for incoming in backup.playlists {
+        for incoming in incomingPlaylists {
             if let i = playlists.firstIndex(where: { $0.name == incoming.name }) {
                 let existing = Set(playlists[i].songs.map(\.id))
                 for song in incoming.songs where !existing.contains(song.id) {
@@ -266,15 +348,20 @@ extension Library {
         }
 
         let recentIDs = Set(recent.map(\.id))
-        let extraRecent = backup.recent.filter { !recentIDs.contains($0.id) }
+        let extraRecent = incomingRecent.filter { !recentIDs.contains($0.id) }
         recent = Array((recent + extraRecent).prefix(200))
 
         var newStats = 0
-        for stat in backup.stats {
-            if let i = stats.firstIndex(where: { $0.song.id == stat.song.id }) {
+        var statIndex: [String: Int] = [:]
+        for (i, stat) in stats.enumerated() where statIndex[stat.song.id] == nil {
+            statIndex[stat.song.id] = i
+        }
+        for stat in incomingStats {
+            if let i = statIndex[stat.song.id] {
                 stats[i].count = max(stats[i].count, stat.count)
                 stats[i].lastMS = max(stats[i].lastMS, stat.lastMS)
             } else {
+                statIndex[stat.song.id] = stats.count
                 stats.append(stat); newStats += 1
             }
         }
@@ -306,13 +393,11 @@ extension Library {
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
             guard granted else { return }
             Task { @MainActor in
-                let plays = self.weekPlays
-                let top = self.topSongs.first?.song.name
+                // The body is frozen at schedule time and repeats
+                // weekly, so it must not carry this week's numbers.
                 let content = UNMutableNotificationContent()
-                content.title = "上周听歌报告"
-                content.body = plays > 0
-                    ? "上周听了 \(plays) 首" + (top.map { "，最爱《\($0)》" } ?? "") + "，点开看完整报告。"
-                    : "上周还没听歌，这周从漫游开始吧。"
+                content.title = "听歌周报"
+                content.body = "上周的听歌报告好了，点开看看。"
                 content.sound = .default
                 var when = DateComponents(); when.weekday = 2; when.hour = 9; when.minute = 0
                 let trigger = UNCalendarNotificationTrigger(dateMatching: when, repeats: true)

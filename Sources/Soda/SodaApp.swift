@@ -11,7 +11,12 @@ struct SodaApp: App {
                 .environmentObject(player)
                 .onAppear {
                     player.onPlay = { [weak library] song in library?.addRecent(song) }
-                    Task { _ = try? await NativeSourceProvider.refreshConfiguration() }
+                    // View rebuilds re-fire onAppear; only refresh
+                    // the line configuration when it is stale.
+                    let last = NativeSourceProvider.lastConfigurationUpdate
+                    if last == nil || Date().timeIntervalSince(last!) > 6 * 3600 {
+                        Task { _ = try? await NativeSourceProvider.refreshConfiguration() }
+                    }
                 }
         }
     }

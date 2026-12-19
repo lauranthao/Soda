@@ -114,9 +114,13 @@ enum RoamService {
                     }
                 }
             }
+            // One page per artist: three pages each across eight
+            // artists, every search fanning out to several lines,
+            // was a request storm that also kept running after
+            // leaving the page.
             for artist in artistSeeds {
                 let weight = artistWeight[artist] ?? 1
-                for pageIndex in 0..<3 {
+                for pageIndex in 0..<1 {
                 group.addTask {
                     let page = await SearchService.searchPage(artist, page: (batch + pageIndex) % 4)
                     return page.songs.enumerated().compactMap { index, song in

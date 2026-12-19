@@ -127,15 +127,17 @@ enum StreamCache {
         var ranges: [[Int64]] = []
 
         var isComplete: Bool {
-            total > 0 && ranges.count == 1 && ranges[0][0] == 0 && ranges[0][1] >= total
+            total > 0 && ranges.count == 1 && ranges[0].count == 2
+                && ranges[0][0] == 0 && ranges[0][1] >= total
         }
 
         func covers(_ start: Int64, _ end: Int64) -> Bool {
-            ranges.contains { $0[0] <= start && $0[1] >= end }
+            ranges.contains { $0.count == 2 && $0[0] <= start && $0[1] >= end }
         }
 
         mutating func add(_ start: Int64, _ end: Int64) {
             guard end > start else { return }
+            ranges = ranges.filter { $0.count == 2 && $0[1] > $0[0] && $0[0] >= 0 }
             ranges.append([start, end])
             ranges.sort { $0[0] < $1[0] }
             var merged: [[Int64]] = []
@@ -150,8 +152,16 @@ enum StreamCache {
         }
 
         static func load(from url: URL) -> Meta? {
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            return try? JSONDecoder().decode(Meta.self, from: data)
+            guard let data = try? Data(contentsOf: url),
+                  var meta = try? JSONDecoder().decode(Meta.self, from: data)
+            else { return nil }
+            // Damaged metadata must not crash range maths or mark
+            // a partial file complete.
+            meta.ranges = meta.ranges.filter {
+                $0.count == 2 && $0[0] >= 0 && $0[1] > $0[0]
+            }
+            if meta.total < 0 { meta.total = 0 }
+            return meta
         }
 
         func save(to url: URL) {

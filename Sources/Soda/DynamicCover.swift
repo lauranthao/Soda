@@ -209,6 +209,16 @@ final class DynamicCover {
                 waiters.append(completion); self.inFlight[artworkID] = waiters; self.lock.unlock(); return
             }
             self.inFlight[artworkID] = [completion]; self.lock.unlock()
+            // Locking the phone mid-render must stop the work:
+            // two 180-frame encodes in the background are exactly
+            // the heavy load that gets the process killed.
+            guard UIApplication.shared.applicationState == .active else {
+                self.lock.lock()
+                let waiters = self.inFlight.removeValue(forKey: artworkID) ?? []
+                self.lock.unlock()
+                DispatchQueue.main.async { waiters.forEach { $0(nil) } }
+                return
+            }
             let ok = Self.render(to: url, cover: cover, width: width, height: height)
             if ok { Self.prune() }
             self.lock.lock()
@@ -256,6 +266,12 @@ final class DynamicCover {
             guard writer.startWriting() else { return false }
             writer.startSession(atSourceTime: .zero)
             for frame in 0..<frames {
+                if frame % 30 == 0,
+                   UIApplication.shared.applicationState != .active {
+                    writer.cancelWriting()
+                    try? FileManager.default.removeItem(at: url)
+                    return false
+                }
                 // Bounded wait: a failed writer never becomes ready,
                 // and an unbounded spin in the background gets the
                 // app killed mid-song.
@@ -290,7 +306,13 @@ final class DynamicCover {
             let semaphore = DispatchSemaphore(value: 0)
             var ok = false
             writer.finishWriting { ok = writer.status == .completed; semaphore.signal() }
-            semaphore.wait()
+            // A stuck writer must not block the serial queue for
+            // every later cover.
+            if semaphore.wait(timeout: .now() + 15) == .timedOut {
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: url)
+                return false
+            }
             if !ok { try? FileManager.default.removeItem(at: url) }
             return ok
         } catch {

@@ -446,8 +446,15 @@ final class NetworkMonitor: ObservableObject {
     @Published var isOffline = false
     private let monitor = NWPathMonitor()
     init() {
+        // Seed from the current path so a cold offline launch
+        // does not flash the online pages first.
+        isOffline = monitor.currentPath.status != .satisfied
         monitor.pathUpdateHandler = { [weak self] path in
-            Task { @MainActor in self?.isOffline = path.status != .satisfied }
+            Task { @MainActor in
+                guard let self else { return }
+                let offline = path.status != .satisfied
+                if self.isOffline != offline { self.isOffline = offline }
+            }
         }
         monitor.start(queue: DispatchQueue(label: "soda.network"))
     }
@@ -476,8 +483,11 @@ struct OfflineView: View {
                         }
                         .listRowBackground(Color.clear)
                         Section("已下载") {
-                            ForEach(library.downloads) { song in
-                                SongRow(song: song, list: library.downloads)
+                            // Records whose file is gone cannot play
+                            // offline; listing them is a dead end.
+                            let playable = library.downloads.filter(\.hasLocalFile)
+                            ForEach(playable) { song in
+                                SongRow(song: song, list: playable)
                             }
                         }
                         .listRowBackground(Color.clear)

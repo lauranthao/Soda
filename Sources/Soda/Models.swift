@@ -40,10 +40,11 @@ struct Song: Identifiable, Codable, Equatable, Hashable {
         let docs = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask)[0]
         let name = (localFile as NSString).lastPathComponent
+        // File name only: a stored or imported absolute path must
+        // never point playback or deletion outside the sandbox.
         let candidates = [
             docs.appendingPathComponent("Downloads").appendingPathComponent(name),
             docs.appendingPathComponent(name),
-            URL(fileURLWithPath: localFile),
         ]
         return candidates.first {
             FileManager.default.fileExists(atPath: $0.path)
@@ -91,6 +92,20 @@ struct Playlist: Identifiable, Codable, Equatable {
     /// Songs the source listed but import could not read; only set
     /// on a freshly imported playlist, nil for stored ones.
     var importDropped: Int? = nil
+    enum CodingKeys: String, CodingKey { case id, name, songs, coverFile, importDropped }
+    init(id: String = UUID().uuidString, name: String, songs: [Song] = [],
+         coverFile: String? = nil, importDropped: Int? = nil) {
+        self.id = id; self.name = name; self.songs = songs
+        self.coverFile = coverFile; self.importDropped = importDropped
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        songs = try c.decodeIfPresent([Song].self, forKey: .songs) ?? []
+        coverFile = try c.decodeIfPresent(String.self, forKey: .coverFile)
+        importDropped = try c.decodeIfPresent(Int.self, forKey: .importDropped)
+    }
 }
 
 enum Quality: String, CaseIterable, Identifiable {
@@ -136,4 +151,14 @@ struct SongComment: Identifiable, Equatable {
 }
 struct PlayStat: Codable, Equatable {
     var song: Song; var count: Int; var lastMS: Int
+    enum CodingKeys: String, CodingKey { case song, count, lastMS }
+    init(song: Song, count: Int, lastMS: Int) {
+        self.song = song; self.count = count; self.lastMS = lastMS
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        song = try c.decode(Song.self, forKey: .song)
+        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
+        lastMS = try c.decodeIfPresent(Int.self, forKey: .lastMS) ?? 0
+    }
 }

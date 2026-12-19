@@ -229,8 +229,16 @@ enum SearchService {
         // search_for_qq_cp endpoint now answers HTTP 500 / empty for
         // anonymous requests, which silently dropped every QQ song;
         // Lite answers anonymously on mobile and datacenter networks.
-        if let lite = try? await qqLitePage(keyword, page: page), !lite.songs.isEmpty {
-            return lite
+        // Lite answering at all settles it, even with no songs:
+        // the legacy endpoint now answers HTTP 500 anonymously,
+        // so falling through on an empty page turned "no match"
+        // into a line failure. Only a Lite error falls through.
+        do {
+            return try await qqLitePage(keyword, page: page)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // fall through to the legacy endpoint
         }
         // Fallback: legacy endpoint with the QQMusic client identity.
         let url = Net.url("https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp",
