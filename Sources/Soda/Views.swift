@@ -5074,7 +5074,7 @@ enum SodaUpdateChecker {
     static let websiteURL = URL(string: "https://lauranthao.github.io/Soda/")!
     static let repositoryURL = URL(string: "https://github.com/lauranthao/Soda")!
     private static let latestReleaseURL =
-        URL(string: "https://api.github.com/repos/lauranthao/Soda/releases/latest")!
+        URL(string: "https://api.github.com/repos/lauranthao/Soda/releases?per_page=10")!
 
     static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
@@ -5093,12 +5093,15 @@ enum SodaUpdateChecker {
             }
         }
         let tagName: String
+        let draft: Bool?
+        let prerelease: Bool?
         let name: String?
         let body: String?
         let htmlURL: URL
         let assets: [Asset]
         enum CodingKeys: String, CodingKey {
             case tagName = "tag_name"
+            case draft, prerelease
             case name, body, assets
             case htmlURL = "html_url"
         }
@@ -5117,16 +5120,26 @@ enum SodaUpdateChecker {
 
     /// Returns the newer release, or nil when already up to date.
     static func check() async throws -> SodaUpdate? {
-        var request = URLRequest(url: latestReleaseURL)
+        // Never serve a cached answer: a stale "latest" from before a
+        // release was published reads as already up to date.
+        var request = URLRequest(
+            url: latestReleaseURL,
+            cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+            timeoutInterval: 15)
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("Soda/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        request.timeoutInterval = 15
         let (data, response) = try await URLSession.shared.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             if http.statusCode == 404 { throw CheckError.noRelease }
             throw CheckError.badResponse(http.statusCode)
         }
-        let release = try JSONDecoder().decode(Release.self, from: data)
+        let releases = try JSONDecoder().decode([Release].self, from: data)
+        // Pick the highest version/build among published releases
+        // instead of trusting list order or a single latest pointer.
+        let published = releases.filter { $0.draft != true && $0.prerelease != true }
+        guard let release = published.max(by: { rank(tag: $0.tagName) < rank(tag: $1.tagName) })
+        else { throw CheckError.noRelease }
         guard isNewer(tag: release.tagName) else { return nil }
         let package = release.assets.first { $0.name.lowercased().hasSuffix(".ipa") }
         let notes = release.body?
@@ -5136,6 +5149,13 @@ enum SodaUpdateChecker {
             notes: notes?.isEmpty == true ? nil : notes,
             downloadURL: package?.browserDownloadURL ?? release.htmlURL,
             releaseURL: release.htmlURL)
+    }
+
+    private static func rank(tag: String) -> [Int] {
+        let lowered = tag.lowercased()
+        let core = versionCore(in: lowered) ?? [0, 0, 0]
+        let build = firstNumber(in: lowered, pattern: #"build[-_ ]?(\d+)"#) ?? 0
+        return core + [build]
     }
 
     private static func isNewer(tag: String) -> Bool {
