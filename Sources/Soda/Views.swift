@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuartzCore
 import AVKit
 import AVFoundation
 import MediaPlayer
@@ -1595,11 +1596,14 @@ struct AlbumFlowView: View {
     @EnvironmentObject var player: Player
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var index = 0
-    @State private var drag: CGFloat = 0
+    @State private var position: CGFloat = 0
+    @State private var dragOrigin: CGFloat?
+    @GestureState private var isTouching = false
     @State private var positioned = false
     // Grouped once on entry: recomputing from the whole library
-    // on every drag frame would stutter the stream.
+    // on every drag frame would stutter the row.
     @State private var albums: [AlbumGroup] = []
 
     static func groups(library: Library, queue: [Song]) -> [AlbumGroup] {
@@ -1632,16 +1636,19 @@ struct AlbumFlowView: View {
         }
     }
 
+    // Black in dark mode, white in light: the row stands on a
+    // plain floor, no blurred backdrop behind it.
+    private var floor: CGFloat { colorScheme == .dark ? 0 : 1 }
+    private var ink: Color { Color(white: Double(1 - floor)) }
+
     private var current: AlbumGroup? {
         albums.indices.contains(index) ? albums[index] : albums.first
     }
 
     var body: some View {
         GeometryReader { geo in
-            let card = min(geo.size.width * 0.64, geo.size.height * 0.42, 320)
-            let step = card * 0.54
             ZStack {
-                background
+                Color(white: floor).ignoresSafeArea()
                 VStack(spacing: 0) {
                     header
                     if !positioned {
@@ -1650,20 +1657,20 @@ struct AlbumFlowView: View {
                         Spacer()
                         VStack(spacing: 12) {
                             Image(systemName: "square.stack.3d.up.fill")
-                                .font(.system(size: 44)).foregroundStyle(.white.opacity(0.9))
-                            Text("还没有专辑").font(.title3.bold()).foregroundStyle(.white)
+                                .font(.system(size: 44)).foregroundStyle(ink.opacity(0.9))
+                            Text("还没有专辑").font(.title3.bold()).foregroundStyle(ink)
                             Text("听过的歌、喜欢的歌和歌单里的专辑会出现在这里")
-                                .font(.subheadline).foregroundStyle(.white.opacity(0.75))
+                                .font(.subheadline).foregroundStyle(ink.opacity(0.65))
                                 .multilineTextAlignment(.center).padding(.horizontal, 40)
                         }
                         Spacer()
                     } else {
-                        Spacer(minLength: 8)
-                        flow(card: card, step: step, width: geo.size.width)
-                        info
+                        flow(size: CGSize(width: geo.size.width,
+                                          height: max(1, geo.size.height - 190)))
+                        caption
                         actions
                         dots
-                        Spacer(minLength: 12)
+                        Spacer(minLength: 8)
                     }
                 }
             }
@@ -1678,123 +1685,101 @@ struct AlbumFlowView: View {
                }) {
                 index = found
             }
+            position = CGFloat(index)
         }
-        .onChange(of: index) { _ in
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        }
-    }
-
-    private var background: some View {
-        ZStack {
-            Color.black
-            if let cover = current?.cover {
-                CoverImage(cover: cover, large: true)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    .blur(radius: 60)
-                    .opacity(0.55)
+        .onChange(of: isTouching) { touching in
+            // A cancelled touch never reports its end.
+            guard !touching, dragOrigin != nil else { return }
+            DispatchQueue.main.async {
+                guard dragOrigin != nil else { return }
+                dragOrigin = nil
+                settle(velocity: 0)
             }
-            LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.72)],
-                           startPoint: .top, endPoint: .bottom)
         }
-        .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.45), value: current?.id)
-        .accessibilityHidden(true)
     }
 
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("专辑流").font(.title2.bold()).foregroundStyle(.white)
+                Text("专辑流").font(.title2.bold()).foregroundStyle(ink)
                 Text(albums.isEmpty ? "" : "\(albums.count) 张专辑")
-                    .font(.caption).foregroundStyle(.white.opacity(0.7))
+                    .font(.caption).foregroundStyle(ink.opacity(0.6))
             }
             Spacer()
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
-                    .font(.body.weight(.semibold)).foregroundStyle(.white)
+                    .font(.body.weight(.semibold)).foregroundStyle(ink)
                     .frame(width: 38, height: 38)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+                    .background(ink.opacity(0.08), in: Circle())
+                    .overlay(Circle().strokeBorder(ink.opacity(0.18), lineWidth: 0.5))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭专辑流")
         }
-        .padding(.horizontal, 20).padding(.top, 14)
+        .padding(.horizontal, 20).padding(.top, 10)
     }
 
-    private func flow(card: CGFloat, step: CGFloat, width: CGFloat) -> some View {
-        ZStack {
-            ForEach(Array(albums.enumerated()), id: \.element.id) { i, album in
-                let offset = CGFloat(i - index) * step + drag
-                let distance = min(abs(offset) / step, 1)
-                if abs(i - index) <= 4 {
-                    VStack(spacing: 0) {
-                        CoverImage(cover: album.cover, large: true)
-                            .frame(width: card, height: card).clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(.white.opacity(i == index ? 0.35 : 0.14),
-                                              lineWidth: 0.5))
-                            .shadow(color: .black.opacity(0.55), radius: 24, y: 14)
-                        // Reflection under the cover, fading out.
-                        CoverImage(cover: album.cover, large: true)
-                            .frame(width: card, height: card).clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .scaleEffect(x: 1, y: -1)
-                            .frame(height: card * 0.40, alignment: .top)
-                            .clipped()
-                            .opacity(0.34)
-                            .mask(LinearGradient(colors: [.black, .clear],
-                                                 startPoint: .top, endPoint: .bottom))
-                            .padding(.top, 6)
-                    }
-                    .scaleEffect(1 - distance * 0.16)
-                    .rotation3DEffect(
-                        .degrees(reduceMotion ? 0
-                                 : Double(max(-1, min(1, offset / step))) * -42),
-                        axis: (x: 0, y: 1, z: 0), perspective: 0.55)
-                    .offset(x: offset)
-                    .zIndex(Double(10 - abs(i - index)))
-                    .onTapGesture {
-                        if i == index { play(album, shuffle: false) }
-                        else {
-                            withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                                index = i
+    // The classic row: the centered cover faces the viewer, the
+    // rest turn 66 degrees towards it and overlap, each standing
+    // on its own fading reflection.
+    private func flow(size: CGSize) -> some View {
+        let geometry = AlbumFlowGeometry(size: size)
+        return ZStack(alignment: .topLeading) {
+            ForEach(geometry.visible(around: position, count: albums.count), id: \.self) { i in
+                let album = albums[i]
+                let distance = CGFloat(i) - position
+                AlbumFlowCover(album: album, side: geometry.side, floor: floor)
+                    .overlay(Color(white: floor).opacity(geometry.dimming(distance))
+                        .allowsHitTesting(false))
+                    .contentShape(Rectangle())
+                    .onTapGesture { tap(i) }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(album.title)，\(album.artist)，\(album.songs.count) 首")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { tap(i) }
+                    .overlay(alignment: .topTrailing) {
+                        if abs(distance) < 0.5 {
+                            Button { play(album, shuffle: false) } label: {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: max(13, geometry.side * 0.09), weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: max(34, geometry.side * 0.2),
+                                           height: max(34, geometry.side * 0.2))
+                                    .background(sodaGradient, in: Circle())
+                                    .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
+                                    .shadow(color: .black.opacity(0.3), radius: 6, y: 3)
                             }
+                            .buttonStyle(.plain)
+                            .padding(8)
+                            .opacity(Double(1 - abs(distance) * 2))
+                            .accessibilityLabel("播放专辑")
                         }
                     }
-                    .accessibilityLabel("\(album.title)，\(album.artist)，\(album.songs.count) 首")
-                    .accessibilityAddTraits(i == index ? .isButton : [])
-                }
+                    .projectionEffect(ProjectionTransform(geometry.transform(distance)))
+                    .offset(x: geometry.center.x - geometry.side / 2 + geometry.x(distance),
+                            y: geometry.center.y - geometry.side / 2)
+                    .zIndex(-Double(abs(distance)))
             }
         }
-        .frame(width: width, height: card * 1.46)
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .clipped()
         .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 8)
-                .onChanged { drag = $0.translation.width }
-                .onEnded { value in
-                    let shift = Int((-value.predictedEndTranslation.width / step).rounded())
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-                        index = min(max(index + shift, 0), max(albums.count - 1, 0))
-                        drag = 0
-                    }
-                }
-        )
+        .gesture(drag(geometry))
+        .accessibilityAdjustableAction { direction in
+            move(to: position.rounded() + (direction == .increment ? 1 : -1))
+        }
     }
 
-    private var info: some View {
-        VStack(spacing: 4) {
+    private var caption: some View {
+        VStack(spacing: 3) {
             Text(current?.title ?? "")
-                .font(.title3.bold()).foregroundStyle(.white)
-                .lineLimit(1).minimumScaleFactor(0.7)
+                .font(.body.weight(.semibold)).foregroundStyle(ink)
             Text(current.map { "\($0.artist) · \($0.songs.count) 首" } ?? "")
-                .font(.subheadline).foregroundStyle(.white.opacity(0.78))
-                .lineLimit(1).minimumScaleFactor(0.7)
+                .font(.caption).foregroundStyle(ink.opacity(0.6))
         }
-        .padding(.horizontal, 28).padding(.top, 6)
-        .animation(.easeInOut(duration: 0.25), value: current?.id)
+        .lineLimit(1).minimumScaleFactor(0.7)
+        .padding(.horizontal, 28)
+        .shadow(color: Color(white: floor).opacity(0.8), radius: 4)
     }
 
     private var actions: some View {
@@ -1802,7 +1787,7 @@ struct AlbumFlowView: View {
             Button { if let current { play(current, shuffle: false) } } label: {
                 Label("播放专辑", systemImage: "play.fill")
                     .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity).frame(height: 52)
+                    .frame(maxWidth: .infinity).frame(height: 46)
                     .foregroundStyle(.white)
                     .background(sodaGradient, in: Capsule())
                     .overlay(Capsule().strokeBorder(.white.opacity(0.30), lineWidth: 0.5))
@@ -1812,14 +1797,14 @@ struct AlbumFlowView: View {
             Button { if let current { play(current, shuffle: true) } } label: {
                 Label("随机播放", systemImage: "shuffle")
                     .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity).frame(height: 52)
-                    .foregroundStyle(.white)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+                    .frame(maxWidth: .infinity).frame(height: 46)
+                    .foregroundStyle(ink)
+                    .background(ink.opacity(0.08), in: Capsule())
+                    .overlay(Capsule().strokeBorder(ink.opacity(0.18), lineWidth: 0.5))
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 28).padding(.top, 18)
+        .padding(.horizontal, 28).padding(.top, 14)
     }
 
     private var dots: some View {
@@ -1827,13 +1812,78 @@ struct AlbumFlowView: View {
         return HStack(spacing: 5) {
             ForEach(Array(albums.dropFirst(start).prefix(15).enumerated()), id: \.offset) { i, _ in
                 Capsule()
-                    .fill(.white.opacity(start + i == index ? 0.95 : 0.35))
+                    .fill(ink.opacity(start + i == index ? 0.95 : 0.3))
                     .frame(width: start + i == index ? 16 : 5, height: 5)
             }
         }
-        .padding(.top, 16)
+        .padding(.top, 12)
         .animation(.easeInOut(duration: 0.25), value: index)
         .accessibilityHidden(true)
+    }
+
+    private var lastIndex: CGFloat { CGFloat(max(0, albums.count - 1)) }
+
+    private func tap(_ i: Int) {
+        guard albums.indices.contains(i) else { return }
+        if abs(position - CGFloat(i)) < 0.5 { play(albums[i], shuffle: false) }
+        else { move(to: CGFloat(i)) }
+    }
+
+    private func drag(_ geometry: AlbumFlowGeometry) -> some Gesture {
+        DragGesture(minimumDistance: 6)
+            .updating($isTouching) { _, touching, _ in touching = true }
+            .onChanged { value in
+                let origin = dragOrigin ?? position
+                dragOrigin = origin
+                follow(origin - value.translation.width / geometry.dragStep)
+            }
+            .onEnded { value in
+                dragOrigin = nil
+                // SwiftUI predicts a quarter second ahead of the release.
+                settle(velocity: -(value.predictedEndTranslation.width - value.translation.width) / geometry.dragStep / 0.25)
+            }
+    }
+
+    // Past either end the row follows reluctantly.
+    private func follow(_ next: CGFloat) {
+        let bounded = min(lastIndex, max(0, next))
+        let target = bounded + (next - bounded) * 0.25
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { position = target }
+        publish(target)
+    }
+
+    // Coasts to the cover the release speed reaches.
+    private func settle(velocity: CGFloat) {
+        move(to: (position + velocity * 0.22).rounded(), velocity: velocity)
+    }
+
+    private func move(to target: CGFloat, velocity: CGFloat = 0) {
+        let target = min(lastIndex, max(0, target))
+        let from = position
+        publish(target)
+        if reduceMotion {
+            follow(target)
+            return
+        }
+        let distance = target - from
+        guard distance != 0 else { position = target; return }
+        // Critically damped, so the row never swings past its cover.
+        let frequency: Double = abs(distance) > 4 ? 7 : 10
+        let initial = max(-frequency, min(frequency, Double(velocity / distance)))
+        withAnimation(.interpolatingSpring(mass: 1, stiffness: frequency * frequency,
+                                           damping: 2 * frequency, initialVelocity: initial)) {
+            position = target
+        }
+    }
+
+    private func publish(_ value: CGFloat) {
+        guard !albums.isEmpty else { return }
+        let next = min(albums.count - 1, max(0, Int(value.rounded())))
+        guard next != index else { return }
+        index = next
+        if !reduceMotion { UISelectionFeedbackGenerator().selectionChanged() }
     }
 
     private func play(_ album: AlbumGroup, shuffle: Bool) {
@@ -1842,6 +1892,96 @@ struct AlbumFlowView: View {
                            : album.songs[0]
         player.play(song, in: album.songs)
         dismiss()
+    }
+}
+
+/// Where each cover stands, in multiples of the cover's side: the
+/// centered cover faces the viewer, the rest turn towards it and
+/// overlap. Interpolating one slot in between keeps every position
+/// continuous while the row is dragged.
+private struct AlbumFlowGeometry {
+    static let reflectionRatio: CGFloat = 0.42
+    private static let sideAngle: Double = 66
+    private static let sideScale: CGFloat = 0.9
+    private static let firstGap: CGFloat = 0.62
+    private static let step: CGFloat = 0.25
+    private static let perspective: CGFloat = 0.24
+
+    let side: CGFloat
+    let center: CGPoint
+    let reach: Int
+
+    init(size: CGSize) {
+        side = max(60, min(size.height * 0.66, size.width * 0.46))
+        center = CGPoint(x: size.width / 2, y: max(side / 2 + 8, size.height * 0.46))
+        let slots = (size.width / 2 / side - Self.firstGap) / Self.step
+        reach = max(2, Int(slots.rounded(.up)) + 2)
+    }
+
+    func x(_ distance: CGFloat) -> CGFloat {
+        let near = min(1, max(-1, distance))
+        return (near * Self.firstGap + (distance - near) * Self.step) * side
+    }
+
+    var dragStep: CGFloat { side * 0.42 }
+
+    func dimming(_ distance: CGFloat) -> Double {
+        let distance = abs(distance)
+        return Double(min(0.6, min(1, distance) * 0.16 + max(0, distance - 1) * 0.05))
+    }
+
+    func transform(_ distance: CGFloat) -> CATransform3D {
+        let near = min(1, max(-1, distance))
+        let scale = 1 - abs(near) * (1 - Self.sideScale)
+        let angle = -Double(near) * Self.sideAngle
+        var turn = CATransform3DIdentity
+        turn.m34 = -Self.perspective / side
+        turn = CATransform3DRotate(turn, angle * .pi / 180, 0, 1, 0)
+        let pose = CATransform3DScale(turn, scale, scale, 1)
+        let toOrigin = CATransform3DMakeTranslation(-side / 2, -side / 2, 0)
+        let back = CATransform3DMakeTranslation(side / 2, side / 2, 0)
+        return CATransform3DConcat(CATransform3DConcat(toOrigin, pose), back)
+    }
+
+    func visible(around position: CGFloat, count: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        let middle = min(count - 1, max(0, Int(position.rounded())))
+        return Array(max(0, middle - reach)..<min(count, middle + reach + 1))
+    }
+}
+
+/// A cover standing on a polished floor: square face, hairline
+/// edge, reflection below fading into the solid floor.
+private struct AlbumFlowCover: View {
+    let album: AlbumGroup
+    let side: CGFloat
+    let floor: CGFloat
+
+    var body: some View {
+        VStack(spacing: 1) {
+            face
+            Color(white: floor)
+                .frame(width: side, height: side * AlbumFlowGeometry.reflectionRatio)
+                .overlay(alignment: .top) { face.scaleEffect(x: 1, y: -1) }
+                .overlay {
+                    LinearGradient(stops: [
+                        .init(color: Color(white: floor).opacity(0.55), location: 0),
+                        .init(color: Color(white: floor).opacity(0.9), location: 0.55),
+                        .init(color: Color(white: floor), location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+                .clipped()
+                .allowsHitTesting(false)
+        }
+        .frame(width: side)
+        .background { Color(white: floor) }
+    }
+
+    private var face: some View {
+        CoverImage(cover: album.cover, large: true)
+            .frame(width: side, height: side)
+            .clipped()
+            .overlay(Rectangle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
     }
 }
 
@@ -3666,7 +3806,7 @@ struct PlayerView: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(.system(size: 11, weight: .medium))
-                Text("期望\(player.quality.name) · \(player.quality.detail)")
+                Text("音质 \(player.quality.name) · \(player.quality.detail)")
                     .font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(text)
@@ -3674,7 +3814,7 @@ struct PlayerView: View {
             .background(.black.opacity(0.22), in: Capsule())
             .overlay(Capsule().strokeBorder(border, lineWidth: 0.6))
         }
-        .accessibilityLabel("选择期望音质，当前期望\(player.quality.name)，拿不到时自动降档")
+        .accessibilityLabel("选择音质，当前\(player.quality.name)，拿不到时自动降档")
     }
 
     private func styledScrubber(metrics: AppleControlMetrics, fill: Color,
@@ -4075,7 +4215,7 @@ struct PlayerView: View {
                     Text("正在播放")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(cream)
-                    Text("黑胶唱片 · 期望\(player.quality.name)")
+                    Text("黑胶唱片 · \(player.quality.name)")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.55))
                 }
@@ -4401,7 +4541,7 @@ struct PlayerView: View {
                         }
                     }
                     if !song.album.isEmpty {
-                        Text("\(song.album) · 期望\(player.quality.name)")
+                        Text("\(song.album) · \(player.quality.name)")
                             .font(.system(size: 14 * s))
                             .foregroundStyle(.white.opacity(0.5))
                             .lineLimit(1)
@@ -4500,8 +4640,8 @@ struct PlayerView: View {
                         .lineLimit(1).minimumScaleFactor(0.6)
                     artistButton(song, font: .system(size: 17 * s),
                                  color: cream.opacity(0.85))
-                    Text(song.album.isEmpty ? "期望\(player.quality.name)"
-                         : "《\(song.album)》 · 期望\(player.quality.name)")
+                    Text(song.album.isEmpty ? "\(player.quality.name)"
+                         : "《\(song.album)》 · \(player.quality.name)")
                         .font(.system(size: 14 * s))
                         .foregroundStyle(cream.opacity(0.65))
                         .lineLimit(1)
@@ -5057,7 +5197,7 @@ private struct PlayerScrubber: View {
                 }
             }
         } label: {
-            Label("期望\(player.quality.name)", systemImage: "waveform")
+            Label(player.quality.name, systemImage: "waveform")
                 .font(.system(size: 10, weight: .medium).weight(.semibold))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10).padding(.vertical, 4)
@@ -5066,7 +5206,7 @@ private struct PlayerScrubber: View {
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(glassRim, lineWidth: 0.5))
         }
-        .accessibilityLabel("选择期望音质，当前期望\(player.quality.name)，拿不到时自动降档")
+        .accessibilityLabel("选择音质，当前\(player.quality.name)，拿不到时自动降档")
     }
 
     private static func timeText(_ s: Double) -> String {
@@ -5409,15 +5549,15 @@ struct SettingsView: View {
             Form {
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("音质")) {
-                    Picker("期望播放音质", selection: Binding(
+                    Picker("播放音质", selection: Binding(
                         get: { player.quality },
                         set: { player.setQuality($0) })) {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
-                    Picker("期望下载音质", selection: $player.downloadQuality) {
+                    Picker("下载音质", selection: $player.downloadQuality) {
                         ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
                     }
-                    Text("标的是期望档：这首歌拿不到期望档时自动降到能播的档，不会把低档冒充高档。")
+                    Text("这首歌拿不到所选音质时自动降到能播的档，不会把低档冒充高档。")
                         .font(.caption).foregroundStyle(.secondary)
                     } label: {
                         sectionLabel("音质", "waveform")
