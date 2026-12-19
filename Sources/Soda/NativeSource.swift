@@ -1602,7 +1602,7 @@ struct NativeSourceProvider {
     /// that fails simply contributes nothing.
     private static func importedCandidates(keyword: String) async -> [Song] {
         let config = NativeSourceConfig.current
-        await withTaskGroup(of: [Song].self) { group in
+        return await withTaskGroup(of: [Song].self) { group in
             for line in config.list("importedOrder", ["wy", "tx", "kg", "kw"])
             where config.isEnabled(line) {
                 switch line {

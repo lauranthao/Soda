@@ -130,7 +130,7 @@ enum SearchService {
         where config.isEnabled(line) && config.isEnabled("search" + line.prefix(1).uppercased() + line.dropFirst()) {
             if let name = names[line] { pages[name] = page }
         }
-        await searchPage(keyword, pages: pages, onPartial: onPartial)
+        return await searchPage(keyword, pages: pages, onPartial: onPartial)
     }
 
     /// One page per platform, each at its own page number. Platforms marked
