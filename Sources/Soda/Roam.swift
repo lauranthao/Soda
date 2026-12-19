@@ -181,9 +181,9 @@ enum RoamService {
     }
 
     private static func similarSongs(_ id: String, offset: Int) async -> [Song] {
-        let url = Net.url("https://music.163.com/api/discovery/simiSong",
+        let url = Net.url(NativeSourceConfig.current.endpoint("wySimilar", "https://music.163.com/api/discovery/simiSong"),
                           [("songid", id), ("offset", "\(offset)"), ("limit", "50")])
-        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"],
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"),
                                              timeout: 5) else { return [] }
         return Net.list(json["songs"]).map(SearchService.neteaseSong)
             .filter { !$0.handle.isEmpty && !$0.name.isEmpty }

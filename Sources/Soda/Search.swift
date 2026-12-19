@@ -24,6 +24,9 @@ enum Net {
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method; req.httpBody = body
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        for (k, v) in NativeSourceConfig.current.headers["net"] ?? [:] {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         let (data, response) = try await session.data(for: req)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
@@ -47,6 +50,9 @@ enum Net {
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36",
                      forHTTPHeaderField: "User-Agent")
+        for (k, v) in NativeSourceConfig.current.headers["netText"] ?? [:] {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         let (data, response) = try await session.data(for: req)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
@@ -66,8 +72,18 @@ enum Net {
     }
     static func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? Int(str(v)) ?? 0 }
     static func url(_ base: String, _ query: [(String, String)]) -> URL {
+        // Published extra parameters for this endpoint merge over
+        // the built-in ones, so a parameter change needs no package.
+        let config = NativeSourceConfig.current
+        let key = config.endpoints.first { $0.value == base }?.key
+        var order: [String] = []
+        var values: [String: String] = [:]
+        for (name, value) in query + (key.map { config.extraQuery($0) } ?? []) {
+            if values[name] == nil { order.append(name) }
+            values[name] = value
+        }
         var c = URLComponents(string: base)!
-        c.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        c.queryItems = order.map { URLQueryItem(name: $0, value: values[$0]) }
         return c.url!
     }
 }
@@ -91,12 +107,14 @@ struct PlatformPage {
 enum SearchService {
     private static var cache: [String: (Date, [Song])] = [:]
     private static let cacheLock = NSLock()
-    static let pageSize = 30
+    static var pageSize: Int {
+        min(100, max(5, NativeSourceConfig.current.number("searchPageSize", 30)))
+    }
 
     static func cached(_ keyword: String) -> [Song]? {
         cacheLock.lock(); defer { cacheLock.unlock() }
         guard let hit = cache[keyword.lowercased()],
-              Date().timeIntervalSince(hit.0) < 300 else { return nil }
+              Date().timeIntervalSince(hit.0) < TimeInterval(NativeSourceConfig.current.number("searchCacheSeconds", 300)) else { return nil }
         return hit.1
     }
 
@@ -105,8 +123,14 @@ enum SearchService {
     /// can still return the full list.
     static func searchPage(_ keyword: String, page: Int,
                            onPartial: (@Sendable ([Song]) -> Void)? = nil) async -> SearchPage {
-        await searchPage(keyword, pages: ["线路一": page, "线路二": page, "线路三": page],
-                         onPartial: onPartial)
+        let config = NativeSourceConfig.current
+        let names = ["wy": "线路一", "tx": "线路二", "kg": "线路三"]
+        var pages: [String: Int] = [:]
+        for line in config.list("searchOrder", ["tx", "wy", "kg"])
+        where config.isEnabled(line) && config.isEnabled("search" + line.prefix(1).uppercased() + line.dropFirst()) {
+            if let name = names[line] { pages[name] = page }
+        }
+        await searchPage(keyword, pages: pages, onPartial: onPartial)
     }
 
     /// One page per platform, each at its own page number. Platforms marked
@@ -120,7 +144,7 @@ enum SearchService {
         if firstPage, let hit = cached(keyword) {
             onPartial?(hit)
             return SearchPage(songs: hit, failedPlatforms: [], hasMore: true,
-                              nextPages: ["线路一": 1, "线路二": 1, "线路三": 1])
+                              nextPages: pages.mapValues { _ in 1 })
         }
         var groups: [[Song]] = []
         var failed: [String] = []
@@ -170,10 +194,11 @@ enum SearchService {
     /// them. Empty on any failure so the search page simply hides
     /// the section instead of inventing words.
     static func hotKeywords() async -> [String] {
-        let url = Net.url("https://music.163.com/api/search/hot",
+        guard NativeSourceConfig.current.isEnabled("hot") else { return [] }
+        let url = Net.url(NativeSourceConfig.current.endpoint("hot", "https://music.163.com/api/search/hot"),
                           [("type", "1111")])
         guard let json = try? await Net.json(
-            url, headers: ["Referer": "https://music.163.com/"], timeout: 5)
+            url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5))
         else { return [] }
         var seen = Set<String>()
         return Net.list(Net.dict(json["result"])["hots"])
@@ -187,11 +212,15 @@ enum SearchService {
     /// gains the QQ group later moves QQ to the top.
     private static func merge(_ groups: [[Song]]) -> [Song] {
         func priority(_ group: [Song]) -> Int {
+            let order = NativeSourceConfig.current.list(
+                "searchOrder", ["tx", "wy", "kg"])
+            let key: String
             switch group.first?.platform {
-            case .qq: return 0
-            case .netease: return 1
-            default: return 2
+            case .qq: key = "tx"
+            case .netease: key = "wy"
+            default: key = "kg"
             }
+            return order.firstIndex(of: key) ?? order.count
         }
         var seen = Set<String>(); var out: [Song] = []
         for group in groups.sorted(by: { priority($0) < priority($1) }) {
@@ -205,9 +234,9 @@ enum SearchService {
     }
 
     static func neteasePage(_ keyword: String, page: Int = 0) async throws -> PlatformPage {
-        let url = Net.url("https://music.163.com/api/cloudsearch/pc",
+        let url = Net.url(NativeSourceConfig.current.endpoint("wySearch", "https://music.163.com/api/cloudsearch/pc"),
                           [("s", keyword), ("type", "1"), ("offset", "\(page * pageSize)"), ("limit", "\(pageSize)")])
-        let json = try await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5)
+        let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5))
         let songs = Net.list(Net.dict(json["result"])["songs"])
         let mapped = songs.map { item in
             let artists = Net.list(item["artists"].map { $0 } ?? item["ar"]).map { Net.str($0["name"]) }.joined(separator: " / ")
@@ -238,16 +267,18 @@ enum SearchService {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            guard NativeSourceConfig.current.isEnabled("legacySearch") else {
+                throw SodaError.message("搜索失败")
+            }
             // fall through to the legacy endpoint
         }
         // Fallback: legacy endpoint with the QQMusic client identity.
-        let url = Net.url("https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp",
+        let url = Net.url(NativeSourceConfig.current.endpoint("qqLegacy", "https://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp"),
                           [("format", "json"), ("w", keyword), ("n", "\(pageSize)"), ("p", "\(page + 1)"), ("t", "0")])
-        let json = try await Net.json(url, headers: [
-            "Referer": "https://y.qq.com/portal/player.html",
+        let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("txLegacy", [
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 QQMusic/9.0.5",
             "Cookie": "uin=0; qqmusic_fromtag=66",
-        ], timeout: 5)
+        ]), timeout: NativeSourceConfig.current.timeout("search", 5))
         let songNode = Net.dict(Net.dict(json["data"])["song"])
         let list = Net.list(songNode["list"])
         let mapped = list.map { item in
@@ -255,7 +286,7 @@ enum SearchService {
             let albumMid = Net.str(item["albummid"])
             let file = Net.dict(item["file"])
             return Song(name: Net.str(item["songname"]), artist: artists, album: Net.str(item["albumname"]),
-                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(albumMid).jpg",
+                        cover: albumMid.isEmpty ? nil : NativeSourceConfig.current.endpoint("qqCover", "https://y.gtimg.cn/music/photo_new/T002R500x500M000{mid}.jpg").replacingOccurrences(of: "{mid}", with: albumMid),
                         durationMS: Net.int(item["interval"]) * 1000, platform: .qq,
                         handle: Net.str(item["songmid"]),
                         mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
@@ -282,13 +313,13 @@ enum SearchService {
                                 "highlight": 0, "nqc_flag": 0, "page_id": 1, "grp": 1]],
         ]
         let body = try JSONSerialization.data(withJSONObject: payload)
-        let json = try await Net.json(URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!,
+        let json = try await Net.json(URL(string: NativeSourceConfig.current.endpoint("musicu", "https://u.y.qq.com/cgi-bin/musicu.fcg"))!,
                                       method: "POST", body: body,
-                                      headers: ["Content-Type": "application/json",
+                                      headers: NativeSourceConfig.current.mergedHeaders("txLite", ["Content-Type": "application/json",
                                                 "User-Agent": "okhttp/3.14.9",
                                                 "Referer": "https://y.qq.com/",
-                                                "Cookie": "tmeLoginType=-1"],
-                                      timeout: 6)
+                                                "Cookie": "tmeLoginType=-1"]),
+                                      timeout: NativeSourceConfig.current.timeout("qqLite", 6))
         let block = Net.dict(json["req_0"])
         guard Net.int(json["code"]) == 0, Net.int(block["code"]) == 0 else {
             throw SodaError.message("搜索失败")
@@ -302,7 +333,7 @@ enum SearchService {
             let file = Net.dict(item["file"])
             let name = Net.str(item["name"]).isEmpty ? Net.str(item["title"]) : Net.str(item["name"])
             return Song(name: name, artist: artists, album: Net.str(album["name"]),
-                        cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(albumMid).jpg",
+                        cover: albumMid.isEmpty ? nil : NativeSourceConfig.current.endpoint("qqCover", "https://y.gtimg.cn/music/photo_new/T002R500x500M000{mid}.jpg").replacingOccurrences(of: "{mid}", with: albumMid),
                         durationMS: Net.int(item["interval"]) * 1000, platform: .qq,
                         handle: Net.str(item["mid"]),
                         mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
@@ -317,9 +348,9 @@ enum SearchService {
     }
 
     static func kugouPage(_ keyword: String, page: Int = 0) async throws -> PlatformPage {
-        let url = Net.url("https://songsearch.kugou.com/song_search_v2",
+        let url = Net.url(NativeSourceConfig.current.endpoint("kgSearch", "https://songsearch.kugou.com/song_search_v2"),
                           [("keyword", keyword), ("page", "\(page + 1)"), ("pagesize", "\(pageSize)")])
-        let json = try await Net.json(url, timeout: 5)
+        let json = try await Net.json(url, timeout: NativeSourceConfig.current.timeout("search", 5))
         let list = Net.list(Net.dict(json["data"])["lists"])
         let mapped = list.map { item in
             var cover = Net.str(item["Image"])
@@ -343,9 +374,11 @@ enum SearchService {
             // Share text often glues punctuation to the link.
             let link = rawLink.trimmingCharacters(
                 in: CharacterSet(charactersIn: "，。；：、）】》」』”’.,;:!?)]}>"))
-            if link.contains("163cn.tv") || link.contains("c6.y.qq.com")
-            || link.contains("t.cn") || link.contains("url.cn")
-            || link.contains("spotify.link") || link.contains("v.douyin.com") {
+            if NativeSourceConfig.current.list(
+                "shortLinks",
+                ["163cn.tv", "c6.y.qq.com", "t.cn", "url.cn",
+                 "spotify.link", "v.douyin.com"]
+            ).contains(where: { link.contains($0) }) {
             // Only short links need redirect following. Following a
             // full platform link can land on a login/region page and
             // lose the playlist id that was already in the link.
@@ -418,16 +451,16 @@ enum SearchService {
 
     static func neteasePlaylist(_ id: String) async throws -> Playlist {
         // v6 detail carries every trackId; plain detail truncates tracks.
-        let url = Net.url("https://music.163.com/api/v6/playlist/detail", [("id", id)])
-        let json = try await Net.json(url, headers: ["Referer": "https://music.163.com/"])
+        let url = Net.url(NativeSourceConfig.current.endpoint("wyPlaylist", "https://music.163.com/api/v6/playlist/detail"), [("id", id)])
+        let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"))
         let playlist = Net.dict(json["playlist"])
         let ids = Net.list(playlist["trackIds"]).map { Net.str($0["id"]) }.filter { !$0.isEmpty }
         var byID: [String: Song] = [:]
         for chunkStart in stride(from: 0, to: ids.count, by: 200) {
             let chunk = Array(ids[chunkStart..<min(chunkStart + 200, ids.count)])
-            let detailURL = Net.url("https://music.163.com/api/song/detail",
+            let detailURL = Net.url(NativeSourceConfig.current.endpoint("wySongDetail", "https://music.163.com/api/song/detail"),
                                     [("ids", "[" + chunk.joined(separator: ",") + "]")])
-            guard let detail = try? await Net.json(detailURL, headers: ["Referer": "https://music.163.com/"]) else { continue }
+            guard let detail = try? await Net.json(detailURL, headers: NativeSourceConfig.current.mergedHeaders("wy")) else { continue }
             for item in Net.list(detail["songs"]) {
                 let song = neteaseSong(item)
                 if !song.handle.isEmpty { byID[song.handle] = song }
@@ -459,11 +492,13 @@ enum SearchService {
                                      "tag": 1, "userinfo": 1,
                                      "song_begin": begin, "song_num": 100]],
             ]
-            var req = URLRequest(url: URL(string: "https://u.y.qq.com/cgi-bin/musicu.fcg")!,
+            var req = URLRequest(url: URL(string: NativeSourceConfig.current.endpoint("musicu", "https://u.y.qq.com/cgi-bin/musicu.fcg"))!,
                                  timeoutInterval: 12)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("https://y.qq.com/", forHTTPHeaderField: "Referer")
+            for (field, value) in NativeSourceConfig.current.mergedHeaders("tx") {
+                req.setValue(value, forHTTPHeaderField: field)
+            }
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (data, _) = try await Net.session.data(for: req)
             guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -480,7 +515,7 @@ enum SearchService {
                 let file = Net.dict(item["file"])
                 return Song(name: Net.str(item["title"]).isEmpty ? Net.str(item["name"]) : Net.str(item["title"]),
                             artist: artists, album: Net.str(album["name"]),
-                            cover: albumMid.isEmpty ? nil : "https://y.gtimg.cn/music/photo_new/T002R500x500M000\(albumMid).jpg",
+                            cover: albumMid.isEmpty ? nil : NativeSourceConfig.current.endpoint("qqCover", "https://y.gtimg.cn/music/photo_new/T002R500x500M000{mid}.jpg").replacingOccurrences(of: "{mid}", with: albumMid),
                             durationMS: Net.int(item["interval"]) * 1000, platform: .qq,
                             handle: Net.str(item["mid"]),
                             mediaMid: Net.str(file["media_mid"]).isEmpty ? nil : Net.str(file["media_mid"]),
@@ -496,7 +531,7 @@ enum SearchService {
 
     /// KuGou playlist page embeds its songs as a JSON array.
     static func kugouPlaylist(_ id: String) async throws -> Playlist {
-        let html = try await Net.text(URL(string: "https://www.kugou.com/yy/special/single/\(id).html")!)
+        let html = try await Net.text(URL(string: NativeSourceConfig.current.endpoint("kgPlaylist", "https://www.kugou.com/yy/special/single/{id}.html").replacingOccurrences(of: "{id}", with: id))!)
         guard let start = html.range(of: "data=[") else {
             throw SodaError.message("歌单为空或无法读取")
         }
@@ -537,9 +572,9 @@ enum SearchService {
         var total = Int.max
         var page = 1
         while songs.count < total && page <= 20 {
-            let url = Net.url("https://wapi.kuwo.cn/api/www/playlist/playListInfo",
+            let url = Net.url(NativeSourceConfig.current.endpoint("kwPlaylist", "https://wapi.kuwo.cn/api/www/playlist/playListInfo"),
                               [("pid", id), ("pn", "\(page)"), ("rn", "100")])
-            let json = try await Net.json(url, headers: ["Referer": "https://www.kuwo.cn/"])
+            let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("kw"))
             let data = Net.dict(json["data"])
             if name.isEmpty { name = Net.str(data["name"]) }
             total = Net.int(data["total"])
@@ -565,7 +600,7 @@ enum SearchService {
     /// and playback finds the same recording by strict match.
     static func qishuiPlaylist(_ id: String) async throws -> Playlist {
         let html = try await Net.text(
-            URL(string: "https://www.douyin.com/qishui/playlist/\(id)")!)
+            URL(string: NativeSourceConfig.current.endpoint("qsPlaylist", "https://www.douyin.com/qishui/playlist/{id}").replacingOccurrences(of: "{id}", with: id))!)
         let pattern = #"track-name">([^<]+)(?:<!-- -->)?\s*(?:<span[^>]*>[^<]*</span>)?</td><td class="artist-name">([^<]*)</td><td class="album-name">([^<]*)</td><td>(\d+):(\d+)</td>"#
         guard let re = try? NSRegularExpression(pattern: pattern) else {
             throw SodaError.message("歌单为空或无法读取")
@@ -592,9 +627,12 @@ enum SearchService {
     }
 
     static func relayPlaylist(platform: String, id: String) async throws -> Playlist {
-        let url = Net.url("https://hao-music-source.hao030610.workers.dev/playlist",
+        guard NativeSourceConfig.current.isEnabled("relay") else {
+            throw SodaError.message("歌单为空或无法读取")
+        }
+        let url = Net.url(NativeSourceConfig.current.endpoint("relay", "https://hao-music-source.hao030610.workers.dev/playlist"),
                           [("platform", platform), ("id", id)])
-        let json = try await Net.json(url, timeout: 15)
+        let json = try await Net.json(url, timeout: NativeSourceConfig.current.timeout("relay", 15))
         let plat: Platform = platform == "spotify" ? .spotify : .youtube
         let rawSongs = Net.list(json["songs"])
         let songs = rawSongs.map { item in
@@ -619,7 +657,7 @@ enum SearchService {
             return relayed
         }
         let html = try await Net.text(
-            URL(string: "https://open.spotify.com/embed/playlist/\(id)")!)
+            URL(string: NativeSourceConfig.current.endpoint("spotifyEmbed", "https://open.spotify.com/embed/playlist/{id}").replacingOccurrences(of: "{id}", with: id))!)
         guard let jsonText = firstMatch(html, pattern: #"__NEXT_DATA__"[^>]*>(.*?)</script>"#),
               let data = jsonText.data(using: .utf8),
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -647,7 +685,7 @@ enum SearchService {
             return relayed
         }
         let xml = try await Net.text(Net.url(
-            "https://www.youtube.com/feeds/videos.xml", [("playlist_id", id)]))
+            NativeSourceConfig.current.endpoint("youtubeFeed", "https://www.youtube.com/feeds/videos.xml"), [("playlist_id", id)]))
         func unescape(_ text: String) -> String {
             text.replacingOccurrences(of: "&amp;", with: "&")
                 .replacingOccurrences(of: "&lt;", with: "<")
@@ -718,10 +756,10 @@ enum SearchService {
             let embedded = await embeddedLyrics(path: local.path)
             if !embedded.isEmpty { return embedded }
         }
-        if song.platform == .netease {
+        if song.platform == .netease, NativeSourceConfig.current.isEnabled("lyricsWy") {
             let loaded = await neteaseLyrics(id: song.handle)
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
-        } else if song.platform == .qq {
+        } else if song.platform == .qq, NativeSourceConfig.current.isEnabled("lyricsTx") {
             let loaded = await qqLyrics(mid: song.handle)
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
         }
@@ -913,11 +951,11 @@ enum SearchService {
     }
 
     private static func neteaseLyrics(id: String) async -> SodaLyrics {
-        let v1 = Net.url("https://music.163.com/api/song/lyric/v1",
+        let v1 = Net.url(NativeSourceConfig.current.endpoint("wyLyricV1", "https://music.163.com/api/song/lyric/v1"),
                          [("id", id), ("cp", "false"), ("lv", "0"), ("kv", "0"),
                           ("tv", "0"), ("rv", "0"), ("yv", "0"), ("ytv", "0"),
                           ("yrv", "0")])
-        if let json = try? await Net.json(v1, headers: ["Referer": "https://music.163.com/"]) {
+        if let json = try? await Net.json(v1, headers: NativeSourceConfig.current.mergedHeaders("wy")) {
             let loaded = SodaLyricsParser.parse(
                 lrc: Net.str(Net.dict(json["lrc"])["lyric"]),
                 yrc: Net.str(Net.dict(json["yrc"])["lyric"]),
@@ -929,10 +967,10 @@ enum SearchService {
                     .first { !$0.isEmpty } ?? "")
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
         }
-        let classic = Net.url("https://music.163.com/api/song/lyric",
+        let classic = Net.url(NativeSourceConfig.current.endpoint("wyLyric", "https://music.163.com/api/song/lyric"),
                               [("id", id), ("lv", "-1"), ("kv", "-1"),
                                ("tv", "-1"), ("rv", "-1")])
-        guard let json = try? await Net.json(classic, headers: ["Referer": "https://music.163.com/"])
+        guard let json = try? await Net.json(classic, headers: NativeSourceConfig.current.mergedHeaders("wy"))
         else { return SodaLyrics() }
         return SodaLyricsParser.parse(
             lrc: Net.str(Net.dict(json["lrc"])["lyric"]),
@@ -942,11 +980,11 @@ enum SearchService {
     }
 
     private static func qqLyrics(mid: String) async -> SodaLyrics {
-        let url = Net.url("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
+        let url = Net.url(NativeSourceConfig.current.endpoint("txLyric", "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"),
                           [("songmid", mid), ("format", "json"), ("nobase64", "1"),
                            ("g_tk", "5381")])
         guard let json = try? await Net.json(
-            url, headers: ["Referer": "https://y.qq.com/portal/player.html"])
+            url, headers: NativeSourceConfig.current.mergedHeaders("txLegacy"))
         else { return SodaLyrics() }
         return SodaLyricsParser.parse(
             lrc: Net.str(json["lyric"]), yrc: "",
@@ -976,9 +1014,9 @@ extension SearchService {
     }
 
     static func searchArtists(_ keyword: String) async -> [ArtistHit] {
-        let url = Net.url("https://music.163.com/api/cloudsearch/pc",
+        let url = Net.url(NativeSourceConfig.current.endpoint("wySearch", "https://music.163.com/api/cloudsearch/pc"),
                           [("s", keyword), ("type", "100"), ("offset", "0"), ("limit", "50")])
-        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5) else { return [] }
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5)) else { return [] }
         return Net.list(Net.dict(json["result"])["artists"]).map { item in
             ArtistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),
                       cover: Net.str(item["img1v1Url"]).isEmpty ? Net.str(item["picUrl"]) : Net.str(item["img1v1Url"]),
@@ -1001,9 +1039,9 @@ extension SearchService {
     }
 
     static func searchAlbums(_ keyword: String) async -> [AlbumHit] {
-        let url = Net.url("https://music.163.com/api/cloudsearch/pc",
+        let url = Net.url(NativeSourceConfig.current.endpoint("wySearch", "https://music.163.com/api/cloudsearch/pc"),
                           [("s", keyword), ("type", "10"), ("offset", "0"), ("limit", "50")])
-        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5) else { return [] }
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5)) else { return [] }
         return Net.list(Net.dict(json["result"])["albums"]).map { item in
             let artist = Net.str(Net.dict(item["artist"])["name"])
             return AlbumHit(id: Net.str(item["id"]), name: Net.str(item["name"]), artist: artist,
@@ -1013,9 +1051,9 @@ extension SearchService {
     }
 
     static func searchPlaylists(_ keyword: String) async -> [PlaylistHit] {
-        let url = Net.url("https://music.163.com/api/cloudsearch/pc",
+        let url = Net.url(NativeSourceConfig.current.endpoint("wySearch", "https://music.163.com/api/cloudsearch/pc"),
                           [("s", keyword), ("type", "1000"), ("offset", "0"), ("limit", "50")])
-        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"], timeout: 5) else { return [] }
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5)) else { return [] }
         return Net.list(Net.dict(json["result"])["playlists"]).map { item in
             PlaylistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),
                         cover: Net.str(item["coverImgUrl"]).isEmpty ? nil : Net.str(item["coverImgUrl"]),
@@ -1027,10 +1065,10 @@ extension SearchService {
 
     private static func artistPage(_ id: String, offset: Int) async
         -> (songs: [Song], more: Bool, total: Int)? {
-        let url = Net.url("https://music.163.com/api/v1/artist/songs",
+        let url = Net.url(NativeSourceConfig.current.endpoint("wyArtistSongs", "https://music.163.com/api/v1/artist/songs"),
                           [("id", id), ("offset", "\(offset)"), ("limit", "100"), ("order", "hot")])
-        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"],
-                                             timeout: 6) else { return nil }
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"),
+                                             timeout: NativeSourceConfig.current.timeout("search", 6)) else { return nil }
         let batch = Net.list(json["songs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
         return (batch, (json["more"] as? Bool) == true, Net.int(json["total"]))
     }
@@ -1047,7 +1085,7 @@ extension SearchService {
                 cacheLock.lock()
                 let hit = artistCache[id]
                 cacheLock.unlock()
-                if let hit, Date().timeIntervalSince(hit.0) < 1800 {
+                if let hit, Date().timeIntervalSince(hit.0) < TimeInterval(NativeSourceConfig.current.number("artistCacheSeconds", 1800)) {
                     continuation.yield((hit.1, true))
                     continuation.finish()
                     return
@@ -1055,9 +1093,9 @@ extension SearchService {
                 guard let first = await artistPage(id, offset: 0), !first.songs.isEmpty else {
                     // Fallback: hot songs endpoint.
                     var out: [Song] = []
-                    let url = URL(string: "https://music.163.com/api/artist/\(id)")!
-                    if let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"],
-                                                      timeout: 6) {
+                    let url = URL(string: NativeSourceConfig.current.endpoint("wyArtist", "https://music.163.com/api/artist/{id}").replacingOccurrences(of: "{id}", with: id))!
+                    if let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"),
+                                                      timeout: NativeSourceConfig.current.timeout("search", 6)) {
                         out = Net.list(json["hotSongs"]).map(neteaseSong)
                             .filter { !$0.handle.isEmpty }
                     }
@@ -1115,8 +1153,8 @@ extension SearchService {
     }
 
     static func albumSongs(_ id: String) async -> [Song] {
-        let url = URL(string: "https://music.163.com/api/album/\(id)")!
-        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) else { return [] }
+        let url = URL(string: NativeSourceConfig.current.endpoint("wyAlbum", "https://music.163.com/api/album/{id}").replacingOccurrences(of: "{id}", with: id))!
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy")) else { return [] }
         return Net.list(Net.dict(json["album"])["songs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
     }
 
@@ -1137,9 +1175,9 @@ extension SearchService {
             id = match?.handle ?? ""
         }
         guard !id.isEmpty else { return [] }
-        let url = Net.url("https://music.163.com/api/v1/resource/comments/R_SO_4_\(id)",
+        let url = Net.url(NativeSourceConfig.current.endpoint("wyComments", "https://music.163.com/api/v1/resource/comments/R_SO_4_{id}").replacingOccurrences(of: "{id}", with: id),
                           [("limit", "30"), ("offset", "0")])
-        guard let json = try? await Net.json(url, headers: ["Referer": "https://music.163.com/"]) else { return [] }
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy")) else { return [] }
         let hot = Net.list(json["hotComments"])
         let all = hot.isEmpty ? Net.list(json["comments"]) : hot + Net.list(json["comments"])
         var seen = Set<String>()
