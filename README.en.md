@@ -11,7 +11,7 @@ No sign-in. Open it, search, play, and save your favorites.
 [中文](README.md) · [Website](https://lauranthao.github.io/Soda/en/) · [Download latest](https://github.com/lauranthao/Soda/releases) · [Features](#features) · [Install](#install)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.0%20build%20126-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.0%20build%20127-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>

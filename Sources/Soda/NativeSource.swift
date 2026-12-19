@@ -52,7 +52,7 @@ struct NativeSourceUpdate: Sendable {
 /// is clamped on arrival; a missing or malformed field keeps the
 /// built-in default, which already carries the relaxed matching.
 struct NativeSourceConfig: Codable, Sendable {
-    var version: Int = 4
+    var version: Int = 5
     var matchTier1Seconds: Int = 5
     var matchTier2Seconds: Int = 8
     var artistMode: String = "exact"
