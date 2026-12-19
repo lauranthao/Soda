@@ -1584,6 +1584,7 @@ struct NativeSourceProvider {
     /// nothing is recorded as updated unless the service answered.
     static func refreshConfiguration() async throws -> NativeSourceUpdate {
         var data: [String: Any]?
+        var bestVersion = NativeSourceConfig.current.version
         var lastError: Error?
         for endpoint in updateEndpoints {
             do {
@@ -1594,13 +1595,25 @@ struct NativeSourceProvider {
                       (candidate["ok"] as? Bool) == true,
                       !array(candidate["sources"]).isEmpty
                 else { continue }
+                var version = NativeSourceConfig.current.version
                 if let raw = dict(candidate["config"]),
-                   let version = number(raw["version"]),
-                   Int(version) < NativeSourceConfig.current.version {
+                   let rawVersion = number(raw["version"]) {
+                    version = Int(rawVersion)
+                }
+                if version < NativeSourceConfig.current.version {
                     continue
                 }
-                data = candidate
-                break
+                // A stale mirror answering with the stored version
+                // must not stop the search: a later mirror may
+                // already carry a newer configuration. Keep the
+                // best answer so far and stop only on a newer one.
+                if data == nil || version > bestVersion {
+                    data = candidate
+                    bestVersion = version
+                }
+                if version > NativeSourceConfig.current.version {
+                    break
+                }
             } catch {
                 lastError = error
             }
