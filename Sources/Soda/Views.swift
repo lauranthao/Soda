@@ -3805,14 +3805,23 @@ struct PlayerView: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 11, weight: .medium))
-                Text("音质 \(player.quality.name) · \(player.quality.detail)")
-                    .font(.system(size: 12, weight: .medium))
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                Text(player.quality.name)
+                    .font(.system(size: 12, weight: .semibold))
             }
             .foregroundStyle(text)
             .padding(.horizontal, 13).padding(.vertical, 6)
-            .background(.black.opacity(0.22), in: Capsule())
-            .overlay(Capsule().strokeBorder(border, lineWidth: 0.6))
+            .background {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(LinearGradient(
+                    colors: [.white.opacity(0.30), .white.opacity(0.06)],
+                    startPoint: .top, endPoint: .bottom))
+            }
+            .overlay(Capsule().strokeBorder(
+                LinearGradient(colors: [.white.opacity(0.55), border],
+                               startPoint: .top, endPoint: .bottom),
+                lineWidth: 0.6))
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
         }
         .accessibilityLabel("选择音质，当前\(player.quality.name)，拿不到时自动降档")
     }
@@ -5197,14 +5206,22 @@ private struct PlayerScrubber: View {
                 }
             }
         } label: {
-            Label(player.quality.name, systemImage: "waveform")
-                .font(.system(size: 10, weight: .medium).weight(.semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(.black.opacity(0.35),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(glassRim, lineWidth: 0.5))
+            HStack(spacing: 4) {
+                Image(systemName: "waveform")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(player.quality.name)
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11).padding(.vertical, 5)
+            .background {
+                Capsule().fill(.ultraThinMaterial)
+                Capsule().fill(LinearGradient(
+                    colors: [.white.opacity(0.30), .white.opacity(0.06)],
+                    startPoint: .top, endPoint: .bottom))
+            }
+            .overlay(Capsule().strokeBorder(glassRim, lineWidth: 0.6))
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
         }
         .accessibilityLabel("选择音质，当前\(player.quality.name)，拿不到时自动降档")
     }
