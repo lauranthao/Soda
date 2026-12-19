@@ -1124,7 +1124,15 @@ final class Player: ObservableObject {
         stallWatchdogTimer = timer
     }
     private func stallWatchdogTick() {
-        if wantsPlay { holdStallAssertion() }
+        // The assertion bridges silent gaps only. Renewing it
+        // every twenty seconds for a whole song, while audio is
+        // already sounding and protecting the process, is the
+        // kind of background-task abuse that ends with the
+        // process being killed anyway.
+        if wantsPlay, starting || recovering || mixing
+            || (av?.rate ?? 0) == 0 {
+            holdStallAssertion()
+        }
         guard wantsPlay, interruptionBeganAt == nil else {
             // Paused by the listener or held by a system
             // interruption: never nudge or re-resolve, and keep
@@ -1205,6 +1213,9 @@ final class Player: ObservableObject {
         if abs(now - lastAdvancePosition) >= 0.25 {
             lastAdvancePosition = now; lastAdvanceAt = Date()
             if isLoading { isLoading = false }
+            // Sounding again: background audio protects the
+            // process now, the silent-gap assertion can go.
+            endStallAssertion()
             return
         }
         let stalledFor = Date().timeIntervalSince(lastAdvanceAt)
@@ -1402,7 +1413,9 @@ final class Player: ObservableObject {
               // Staging must not starve the song playing now:
               // start early only once it is safely buffered, or
               // inside the last stretch either way.
-              bufferedAhead() >= 15 || duration - position <= 45,
+              bufferedAhead() >= 15
+                || (duration - position <= 45
+                    && UIApplication.shared.applicationState == .active),
               let nextSong = upcomingSong(), nextSong.id != current?.id,
               preparedNextID != nextSong.id, prepareTask == nil else { return }
         preparedNextID = nextSong.id
@@ -1724,13 +1737,27 @@ final class Player: ObservableObject {
         // playback never waits on artwork.
         let song = current
         Task { @MainActor [weak self] in
-            guard let self, let image = await CoverCache.shared.image(for: song.cover, large: true),
-                  self.current?.id == song.id else { return }
+            guard let self else { return }
+            // Locked, a track change must not download and decode
+            // a full-size cover or build animated entries: that
+            // heavy work in the background is what gets the
+            // process killed. Cached art still rides along; the
+            // rest fills in on the next foreground write.
+            let image: UIImage?
+            if UIApplication.shared.applicationState == .active {
+                image = await CoverCache.shared.image(for: song.cover, large: true)
+            } else {
+                image = CoverCache.shared.peek(song.cover, large: true)
+                    ?? CoverCache.shared.peek(song.cover)
+            }
+            guard let image, self.current?.id == song.id else { return }
             var merged = infoCenter.nowPlayingInfo ?? info
             let art = Self.makeArtwork(image)
             if self.artworkCache.count > 24 { self.artworkCache.removeAll() }
             self.artworkCache[song.id] = art; merged[MPMediaItemPropertyArtwork] = art
-            if self.dynamicCover {
+            if self.dynamicCover,
+               UIApplication.shared.applicationState == .active
+                || self.animatedCache[song.id] != nil {
                 for (key, value) in self.animatedEntries(for: song, cover: image) {
                     merged[key] = value
                 }

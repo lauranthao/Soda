@@ -237,7 +237,6 @@ struct PageTitleHeader: View {
     let title: String
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Capsule().fill(sodaGradient).frame(width: 5, height: 30)
             Text(title).font(.largeTitle.bold()).tracking(-0.5).lineLimit(1).minimumScaleFactor(0.7)
             Spacer()
         }
@@ -250,7 +249,6 @@ struct SodaSectionHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                Capsule().fill(sodaGradient).frame(width: 4, height: 20)
                 Text(title).font(.title2.bold()).tracking(-0.4).lineLimit(1).minimumScaleFactor(0.7)
             }
             if let subtitle {
@@ -2783,7 +2781,9 @@ struct PlayerView: View {
             availableHeight - metrics.controlsHeight - titleBlockHeight))
         let showsArtwork = panel == .lyrics && !showLyrics
         let showsFullControls = panel == .lyrics
-        if playerStyle != .classic {
+        if size.width > size.height {
+            landscapePage(song, size: size, metrics: metrics)
+        } else if playerStyle != .classic {
             if showsArtwork {
                 styledPage(song, size: size, metrics: metrics)
             } else {
@@ -2871,6 +2871,59 @@ struct PlayerView: View {
         .frame(width: size.width, height: size.height)
         .foregroundStyle(.white)
         }
+    }
+
+
+    // Landscape player: artwork on the left, title and controls
+    // on the right, the same two-column shape as the reference
+    // landscape page. Every style uses it: the styled pages are
+    // portrait compositions and clipped sideways, and a listener
+    // who turns the phone must keep cover, title, scrubber,
+    // transport, lyrics, queue and comments all reachable.
+    private func landscapePage(_ song: Song, size: CGSize,
+                               metrics: AppleControlMetrics) -> some View {
+        let side = max(120, min(size.height - 64, size.width * 0.40))
+        let rightWidth = max(260, size.width - side - 72)
+        let showsArtwork = panel == .lyrics && !showLyrics
+        return HStack(spacing: 24) {
+            VStack(spacing: 12) {
+                artwork(song, side: side, expanded: true)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                            if panel == .lyrics {
+                                showLyrics.toggle()
+                            } else {
+                                panel = .lyrics
+                                showLyrics = false
+                            }
+                        }
+                        registerControlsActivity()
+                    }
+                    .accessibilityLabel(showsArtwork ? "显示歌词" : "显示封面")
+                qualityPill(border: .white.opacity(0.28), text: .white.opacity(0.92))
+            }
+            .frame(width: side)
+            VStack(spacing: 8) {
+                titleRow(song)
+                if showsArtwork {
+                    Spacer(minLength: 0)
+                    controls(width: rightWidth, metrics: metrics)
+                } else {
+                    panelContent(song, metrics: metrics)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if panel == .lyrics {
+                        scrubber(metrics: metrics)
+                        transport(width: rightWidth, height: metrics.transportHeight)
+                    }
+                    utilityBar.frame(height: metrics.utilityHeight)
+                }
+            }
+            .frame(width: rightWidth)
+        }
+        .padding(.horizontal, 24)
+        .frame(width: size.width, height: size.height)
+        .foregroundStyle(.white)
     }
 
     private func dismissDrag(pageHeight: CGFloat = 0,

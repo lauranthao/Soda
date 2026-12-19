@@ -194,6 +194,13 @@ final class DynamicCover {
         // the cache forever: only a plausibly complete file counts.
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
         if let size, size > 64 * 1024 { completion(url); return }
+        // Rendering 180 frames of 720x960 while locked is heavy
+        // CPU and memory work in the background and gets the
+        // process killed mid-song. A missing loop is only built
+        // in the foreground; locked, the still cover stands.
+        guard UIApplication.shared.applicationState == .active else {
+            completion(nil); return
+        }
         if size != nil { try? FileManager.default.removeItem(at: url) }
         queue.async { [weak self] in
             guard let self else { completion(nil); return }
