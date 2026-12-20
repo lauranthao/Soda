@@ -878,10 +878,10 @@ final class Player: ObservableObject {
             // A local file that fails to load with the EQ tap
             // attached (hi-res / odd channel layouts) retries
             // plain instead of reporting a dead song.
-            if playURL.isFileURL, eqPreset != .off {
+            if playURL.isFileURL {
                 for _ in 0..<20 {
                     if item.status != .unknown { break }
-                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    try? await Task.sleep(nanoseconds: 20_000_000)
                 }
                 if item.status == .failed {
                     made.loader?.invalidate()
@@ -977,7 +977,11 @@ final class Player: ObservableObject {
         }
     }
     private func applyEQ(to item: AVPlayerItem) async {
-        if eqPreset == .off { item.audioMix = nil; return }
+        // Always attach the tap, even when off (unity gains):
+        // switching presets mid-song then only moves gain
+        // targets inside the running tap. Attaching or
+        // detaching an audioMix mid-playback rebuilds the
+        // audio chain and gaps the sound.
         await AudioEQ.attach(to: item, state: eqState)
     }
     private func watch(_ item: AVPlayerItem) {
