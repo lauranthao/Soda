@@ -11,8 +11,8 @@ struct ScreenshotModeView: View {
         ZStack {
             background
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
-                SodaPageHeader(eyebrow: "Soda UI 2.0", title: "同一首歌",
-                               subtitle: "\(styleName)歌词 · 示例歌曲")
+                SodaPageHeader(eyebrow: "Soda UI 2.0", title: "Cruel Summer",
+                               subtitle: "\(styleName)歌词 · Taylor Swift")
                 LyricsView(presentation: style, tint: tint)
                     .padding(.horizontal, SodaLayout.inset)
             }
@@ -70,10 +70,10 @@ struct ScreenshotModeView: View {
             "明天还会再相见",
             "让旋律陪我们走远",
         ]
-        player.current = Song(name: "同一首歌", artist: "Soda 示例", album: "UI 2.0",
-                              durationMS: 240_000, platform: .local, handle: "screenshot")
+        player.current = Song(name: "Cruel Summer", artist: "Taylor Swift", album: "Lover",
+                              durationMS: 178_000, platform: .local, handle: "screenshot")
         player.position = 42.4
-        player.duration = 240
+        player.duration = 178
         player.lyrics = SodaLyrics(lines: texts.enumerated().map { index, text in
             let start = Double(index) * 14 + 14
             let words = text.enumerated().map { offset, character in
@@ -112,27 +112,27 @@ struct ScreenshotPageView: View {
     @EnvironmentObject var library: Library
     let page: String
     static let songs: [Song] = [
-        Song(name: "清晨的海岸", artist: "Soda 示例", album: "示例专辑", durationMS: 240_000, platform: .local, handle: "shot1"),
-        Song(name: "风把故事吹远", artist: "Soda 示例", album: "示例专辑", durationMS: 215_000, platform: .local, handle: "shot2"),
-        Song(name: "星星落在海面", artist: "示例歌手", album: "夜航", durationMS: 198_000, platform: .local, handle: "shot3"),
-        Song(name: "一句晚安", artist: "示例歌手", album: "夜航", durationMS: 226_000, platform: .local, handle: "shot4"),
+        Song(name: "Cruel Summer", artist: "Taylor Swift", album: "Lover", durationMS: 178_000, platform: .local, handle: "shot1"),
+        Song(name: "Cruel Summer", artist: "Taylor Swift", album: "Lover", durationMS: 178_000, platform: .local, handle: "shot2"),
+        Song(name: "Cruel Summer", artist: "Taylor Swift", album: "Lover", durationMS: 178_000, platform: .local, handle: "shot3"),
+        Song(name: "Cruel Summer", artist: "Taylor Swift", album: "Lover", durationMS: 178_000, platform: .local, handle: "shot4"),
     ]
     static let comments: [SongComment] = [
         SongComment(id: "c1", nickname: "海边听歌的人", avatar: nil,
-                    content: "清晨打开这首歌，一整天都慢下来了。", liked: 128, timeMS: 1_735_689_600_000),
+                    content: "副歌一进来就想循环。", liked: 128, timeMS: 1_735_689_600_000),
         SongComment(id: "c2", nickname: "晚安电台", avatar: nil,
-                    content: "旋律像海风，副歌一进来就想循环。", liked: 86, timeMS: 1_735_776_000_000),
+                    content: "夏天的感觉拉满了。", liked: 86, timeMS: 1_735_776_000_000),
         SongComment(id: "c3", nickname: "小满", avatar: nil,
-                    content: "歌词写得真好，已经加入我喜欢的音乐。", liked: 42, timeMS: 1_735_862_400_000),
+                    content: "已经加入我喜欢的音乐。", liked: 42, timeMS: 1_735_862_400_000),
     ]
     var body: some View {
         Group {
             switch page {
             case "onboarding": OnboardingView()
-            case "search": SearchView(fixtureKeyword: "海岸", fixtureResults: Self.songs,
-                                      fixtureArtists: [ArtistHit(id: "shot", name: "Soda 示例", cover: nil, detail: "示例歌手")],
-                                      fixtureAlbums: [AlbumHit(id: "shot", name: "示例专辑", artist: "Soda 示例", cover: nil, detail: "示例专辑")],
-                                      fixturePlaylists: [PlaylistHit(id: "shot", name: "示例歌单", cover: nil, detail: "示例歌单")])
+            case "search": SearchView(fixtureKeyword: "Cruel Summer", fixtureResults: Self.songs,
+                                      fixtureArtists: [ArtistHit(id: "shot", name: "Taylor Swift", cover: nil, detail: "歌手")],
+                                      fixtureAlbums: [AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: nil, detail: "专辑")],
+                                      fixturePlaylists: [PlaylistHit(id: "shot", name: "Cruel Summer", cover: nil, detail: "歌单")])
             case "roam": NavigationStack { RoamView() }
             case "library": NavigationStack { LibraryView() }
             case "settings": NavigationStack { SettingsView() }
@@ -140,9 +140,9 @@ struct ScreenshotPageView: View {
             case "recent": NavigationStack { SongListView(title: "最近播放", songs: Self.songs, live: .recent) }
             case "downloads": NavigationStack { DownloadsView() }
             case "import": ImportView()
-            case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Soda 示例", cover: nil, detail: "示例歌手"), fixtureSongs: Self.songs) }
-            case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "示例专辑", artist: "Soda 示例", cover: nil, detail: "示例专辑"), fixtureSongs: Self.songs) }
-            case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "示例歌单", cover: nil, detail: "示例歌单")) }
+            case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Taylor Swift", cover: nil, detail: "歌手"), fixtureSongs: Self.songs) }
+            case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: nil, detail: "专辑"), fixtureSongs: Self.songs) }
+            case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "Cruel Summer", cover: nil, detail: "歌单")) }
             case "comments": CommentsView(song: Self.songs[0], fixtureComments: Self.comments)
             case "report": NavigationStack { ReportView() }
             case "diagnostics": NavigationStack { DiagnosticsView() }
@@ -162,7 +162,7 @@ struct ScreenshotPageView: View {
         if library.recent.isEmpty { library.recent = Self.songs }
         if library.downloads.isEmpty { library.downloads = Array(Self.songs.prefix(2)) }
         if library.playlists.isEmpty {
-            library.playlists = [Playlist(id: "shot-list", name: "示例歌单", songs: Self.songs)]
+            library.playlists = [Playlist(id: "shot-list", name: "Cruel Summer", songs: Self.songs)]
         }
         if library.stats.isEmpty {
             library.stats = Self.songs.enumerated().map { index, song in
@@ -177,7 +177,7 @@ struct ScreenshotPageView: View {
         if player.current == nil {
             player.current = Self.songs[0]
             player.position = 42.4
-            player.duration = 240
+            player.duration = 178
             player.queue = Self.songs
         }
     }
