@@ -5,6 +5,9 @@ on:
     branches: [main, flutter]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   android:
     runs-on: ubuntu-latest
@@ -25,7 +28,13 @@ jobs:
         shell: bash
         run: |
           flutter build apk --release > apk.log 2>&1; code=$?
-          tail -60 apk.log >> "$GITHUB_STEP_SUMMARY"
+          if [ $code -ne 0 ]; then
+            mkdir -p /tmp/cilog && cp apk.log /tmp/cilog/
+            cd /tmp/cilog && git init -q -b ci-log
+            git config user.name CI; git config user.email ci@haostudio.local
+            git add apk.log && git commit -qm "CI apk log"
+            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:ci-log || echo "::error::log push failed"
+          fi
           exit $code
       - uses: actions/upload-artifact@v4
         with:
@@ -45,7 +54,13 @@ jobs:
         shell: bash
         run: |
           flutter build windows --release > windows.log 2>&1; code=$?
-          tail -60 windows.log >> "$GITHUB_STEP_SUMMARY"
+          if [ $code -ne 0 ]; then
+            mkdir -p /tmp/cilog && cp windows.log /tmp/cilog/
+            cd /tmp/cilog && git init -q -b ci-log
+            git config user.name CI; git config user.email ci@haostudio.local
+            git add windows.log && git commit -qm "CI windows log"
+            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:ci-log || echo "::error::log push failed"
+          fi
           exit $code
       - name: Zip Windows build
         shell: pwsh
