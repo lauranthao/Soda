@@ -1191,9 +1191,13 @@ class Store extends ChangeNotifier {
   List<String> searchHistory = [];
   Quality quality = Quality.master;
 
-  /// 'system', a preset id, or 'custom'. A fresh install follows
-  /// the system; an existing save keeps the theme it picked.
-  String themeId = sodaSystemThemeId;
+  /// A preset id or 'custom'. A fresh install uses 奶油汽水
+  /// following the system; an existing save keeps its theme.
+  String themeId = 'cream';
+
+  /// 'system', 'light' or 'dark': which palette of the picked
+  /// theme is live.
+  String appearance = sodaSystemThemeId;
   Color customAccent = sodaRed;
   Color customBackground = const Color(0xFFF6F5F1);
 
@@ -1235,6 +1239,7 @@ class Store extends ChangeNotifier {
     'quality',
     'theme',
     'themeId',
+    'appearance',
     'customAccent',
     'customBackground',
     'translation',
@@ -1257,22 +1262,30 @@ class Store extends ChangeNotifier {
   SodaThemeSpec get customSpec =>
       sodaCustomSpec(customAccent, customBackground);
 
-  SodaThemeSpec get themeSpec => switch (themeId) {
-        sodaCustomThemeId => customSpec,
-        sodaSystemThemeId => sodaThemeById(
-            systemBrightness == Brightness.dark ? 'vinyl' : 'cream'),
-        _ => sodaThemeById(themeId),
+  bool get effectiveDark => switch (appearance) {
+        'dark' => true,
+        'light' => false,
+        _ => systemBrightness == Brightness.dark,
       };
+
+  SodaThemeSpec get themeSpec => themeId == sodaCustomThemeId
+      ? customSpec
+      : sodaThemeById(themeId, dark: effectiveDark);
 
   void setTheme(String id) {
     themeId = id;
     save();
   }
 
+  void setAppearance(String value) {
+    appearance = value;
+    save();
+  }
+
   void setSystemBrightness(Brightness brightness) {
     if (systemBrightness == brightness) return;
     systemBrightness = brightness;
-    if (themeId == sodaSystemThemeId) notifyListeners();
+    if (appearance == sodaSystemThemeId) notifyListeners();
   }
 
   /// Live-applies custom colours; slider drags pass persist:false and
@@ -1350,9 +1363,41 @@ class Store extends ChangeNotifier {
     // light/dark choice: map dark to 午夜黑胶, anything else to
     // 奶油汽水. The old cover-wash value is dropped.
     final savedTheme = j['themeId'];
-    themeId = savedTheme is String && savedTheme.isNotEmpty
-        ? savedTheme
-        : (j['theme'] == 'dark' ? 'vinyl' : 'cream');
+    final savedAppearance = j['appearance'];
+    if (savedTheme == sodaSystemThemeId || savedTheme == null) {
+      // Fresh install, or the old follow-system entry: cream
+      // theme, scheme follows the device.
+      if (savedTheme == null && j['theme'] == 'dark') {
+        themeId = 'vinyl';
+        appearance = 'dark';
+      } else if (savedTheme == null && j['theme'] == 'light') {
+        themeId = 'cream';
+        appearance = 'light';
+      } else {
+        themeId = 'cream';
+        appearance = sodaSystemThemeId;
+      }
+    } else if (savedTheme is String && savedTheme.isNotEmpty) {
+      themeId = savedTheme;
+      if (savedAppearance is String &&
+          const {sodaSystemThemeId, 'light', 'dark'}
+              .contains(savedAppearance)) {
+        appearance = savedAppearance;
+      } else if (savedTheme == sodaCustomThemeId) {
+        appearance = sodaSystemThemeId;
+      } else {
+        // A theme picked before themes had both schemes fixed
+        // the scheme to its own nature; keep exactly that
+        // until the user changes the appearance choice.
+        appearance = const {'vinyl', 'amber', 'deep-sea', 'graphite-gold'}
+                .contains(savedTheme)
+            ? 'dark'
+            : 'light';
+      }
+    } else {
+      themeId = 'cream';
+      appearance = sodaSystemThemeId;
+    }
     customAccent = _color(j['customAccent'], sodaRed);
     customBackground = _color(j['customBackground'], const Color(0xFFF6F5F1));
     showTranslation =
@@ -1469,6 +1514,7 @@ class Store extends ChangeNotifier {
         // Kept so an older build still opens in the right brightness.
         'theme': themeSpec.dark ? 'dark' : 'light',
         'themeId': themeId,
+        'appearance': appearance,
         'customAccent': customAccent.toARGB32(),
         'customBackground': customBackground.toARGB32(),
         'translation': showTranslation,

@@ -1,12 +1,13 @@
 part of 'main.dart';
 
 // ---------------------------------------------------------------------------
-// Theme system: 12 built-in themes plus a custom accent/background
-// pair, and a follow-system entry that maps to 奶油汽水 in light
-// mode and 午夜黑胶 in dark mode. Every theme carries its own
-// brightness; there is no separate dark-mode switch and no
-// cover-driven background wash. Page backgrounds, cards, the mini
-// player, navigation and accents all read from SodaPalette.
+// Theme system: 12 built-in themes, each with a light and a
+// dark palette, plus a custom accent/background pair. The
+// appearance choice (follow system / light / dark) picks which
+// palette of the chosen theme is live, so every theme has a
+// dark mode. No cover-driven background wash. Page backgrounds,
+// cards, the mini player, navigation and accents all read from
+// SodaPalette.
 // ---------------------------------------------------------------------------
 
 class SodaThemeSpec {
@@ -40,135 +41,349 @@ class SodaThemeSpec {
 const sodaCustomThemeId = 'custom';
 const sodaSystemThemeId = 'system';
 
+/// One theme in both schemes; the specs share the theme id
+/// and name, brightness says which scheme each is for.
+class SodaTheme {
+  const SodaTheme({
+    required this.id,
+    required this.name,
+    required this.light,
+    required this.dark,
+  });
+
+  final String id;
+  final String name;
+  final SodaThemeSpec light;
+  final SodaThemeSpec dark;
+
+  SodaThemeSpec spec({required bool darkMode}) => darkMode ? dark : light;
+}
+
 /// Colour values identical to the iOS build's palette table;
 /// change both together.
-const sodaThemes = <SodaThemeSpec>[
-  SodaThemeSpec(
+const sodaThemes = <SodaTheme>[
+  SodaTheme(
     id: 'cream',
     name: '奶油汽水',
-    brightness: Brightness.light,
-    background: Color(0xFFF6F5F1),
-    card: Color(0xFFFFFFFF),
-    accent: Color(0xFFD94B43),
-    text: Color(0xFF1D1B19),
-    secondary: Color(0xFF7A756E),
+    light:
+    SodaThemeSpec(
+      id: 'cream',
+      name: '奶油汽水',
+      brightness: Brightness.light,
+      background: Color(0xFFF6F5F1),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFFD94B43),
+      text: Color(0xFF1D1B19),
+      secondary: Color(0xFF7A756E),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'cream',
+      name: '奶油汽水',
+      brightness: Brightness.dark,
+      background: Color(0xFF171212),
+      card: Color(0xFF261C1C),
+      accent: Color(0xFFF06A60),
+      text: Color(0xFFF7EDEA),
+      secondary: Color(0xFFB8A49E),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'vinyl',
     name: '午夜黑胶',
-    brightness: Brightness.dark,
-    background: Color(0xFF101113),
-    card: Color(0xFF1E1E20),
-    accent: Color(0xFFF06A60),
-    text: Color(0xFFF5F2EE),
-    secondary: Color(0xFFA7A29B),
+    light:
+    SodaThemeSpec(
+      id: 'vinyl',
+      name: '午夜黑胶',
+      brightness: Brightness.light,
+      background: Color(0xFFF2F2F0),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFFD94B43),
+      text: Color(0xFF171717),
+      secondary: Color(0xFF6E6E73),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'vinyl',
+      name: '午夜黑胶',
+      brightness: Brightness.dark,
+      background: Color(0xFF101113),
+      card: Color(0xFF1E1E20),
+      accent: Color(0xFFF06A60),
+      text: Color(0xFFF5F2EE),
+      secondary: Color(0xFFA7A29B),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'sea-salt',
     name: '海盐蓝',
-    brightness: Brightness.light,
-    background: Color(0xFFECF4F7),
-    card: Color(0xFFFFFFFF),
-    accent: Color(0xFF0E7FA8),
-    text: Color(0xFF16242B),
-    secondary: Color(0xFF637983),
+    light:
+    SodaThemeSpec(
+      id: 'sea-salt',
+      name: '海盐蓝',
+      brightness: Brightness.light,
+      background: Color(0xFFECF4F7),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFF0E7FA8),
+      text: Color(0xFF16242B),
+      secondary: Color(0xFF637983),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'sea-salt',
+      name: '海盐蓝',
+      brightness: Brightness.dark,
+      background: Color(0xFF0B1B23),
+      card: Color(0xFF152A35),
+      accent: Color(0xFF3FB3D9),
+      text: Color(0xFFE8F3F7),
+      secondary: Color(0xFF9DB8C2),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'sakura',
     name: '樱花粉',
-    brightness: Brightness.light,
-    background: Color(0xFFFEF2F4),
-    card: Color(0xFFFFFFFF),
-    accent: Color(0xFFE75480),
-    text: Color(0xFF2B1A20),
-    secondary: Color(0xFF8A6B74),
+    light:
+    SodaThemeSpec(
+      id: 'sakura',
+      name: '樱花粉',
+      brightness: Brightness.light,
+      background: Color(0xFFFEF2F4),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFFE75480),
+      text: Color(0xFF2B1A20),
+      secondary: Color(0xFF8A6B74),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'sakura',
+      name: '樱花粉',
+      brightness: Brightness.dark,
+      background: Color(0xFF1E1216),
+      card: Color(0xFF2E1C23),
+      accent: Color(0xFFF2789C),
+      text: Color(0xFFFBEDEF),
+      secondary: Color(0xFFC4A3AE),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'mint',
     name: '薄荷绿',
-    brightness: Brightness.light,
-    background: Color(0xFFEEF8F0),
-    card: Color(0xFFFFFFFF),
-    accent: Color(0xFF12A150),
-    text: Color(0xFF17251B),
-    secondary: Color(0xFF64786A),
+    light:
+    SodaThemeSpec(
+      id: 'mint',
+      name: '薄荷绿',
+      brightness: Brightness.light,
+      background: Color(0xFFEEF8F0),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFF12A150),
+      text: Color(0xFF17251B),
+      secondary: Color(0xFF64786A),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'mint',
+      name: '薄荷绿',
+      brightness: Brightness.dark,
+      background: Color(0xFF0E1B13),
+      card: Color(0xFF1A2B20),
+      accent: Color(0xFF2FC46B),
+      text: Color(0xFFEAF6EE),
+      secondary: Color(0xFFA3BCA9),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'amber',
     name: '落日琥珀',
-    brightness: Brightness.dark,
-    background: Color(0xFF181310),
-    card: Color(0xFF2A211A),
-    accent: Color(0xFFF08C1E),
-    text: Color(0xFFF7EFE6),
-    secondary: Color(0xFFB3A08E),
+    light:
+    SodaThemeSpec(
+      id: 'amber',
+      name: '落日琥珀',
+      brightness: Brightness.light,
+      background: Color(0xFFFBF1E4),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFFD97706),
+      text: Color(0xFF33200E),
+      secondary: Color(0xFF8A6D4F),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'amber',
+      name: '落日琥珀',
+      brightness: Brightness.dark,
+      background: Color(0xFF181310),
+      card: Color(0xFF2A211A),
+      accent: Color(0xFFF08C1E),
+      text: Color(0xFFF7EFE6),
+      secondary: Color(0xFFB3A08E),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'pure-white',
     name: '纯白极简',
-    brightness: Brightness.light,
-    background: Color(0xFFFFFFFF),
-    card: Color(0xFFF2F2F4),
-    accent: Color(0xFF111111),
-    text: Color(0xFF111111),
-    secondary: Color(0xFF76767C),
+    light:
+    SodaThemeSpec(
+      id: 'pure-white',
+      name: '纯白极简',
+      brightness: Brightness.light,
+      background: Color(0xFFFFFFFF),
+      card: Color(0xFFF2F2F4),
+      accent: Color(0xFF111111),
+      text: Color(0xFF111111),
+      secondary: Color(0xFF76767C),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'pure-white',
+      name: '纯白极简',
+      brightness: Brightness.dark,
+      background: Color(0xFF000000),
+      card: Color(0xFF1C1C1E),
+      accent: Color(0xFFFFFFFF),
+      text: Color(0xFFFFFFFF),
+      secondary: Color(0xFFA1A1A6),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'deep-sea',
     name: '深海夜蓝',
-    brightness: Brightness.dark,
-    background: Color(0xFF081325),
-    card: Color(0xFF14263E),
-    accent: Color(0xFF35A7E8),
-    text: Color(0xFFEDF4FB),
-    secondary: Color(0xFF93A9BF),
+    light:
+    SodaThemeSpec(
+      id: 'deep-sea',
+      name: '深海夜蓝',
+      brightness: Brightness.light,
+      background: Color(0xFFEAF2FA),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFF0B76B7),
+      text: Color(0xFF10233A),
+      secondary: Color(0xFF5F748C),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'deep-sea',
+      name: '深海夜蓝',
+      brightness: Brightness.dark,
+      background: Color(0xFF081325),
+      card: Color(0xFF14263E),
+      accent: Color(0xFF35A7E8),
+      text: Color(0xFFEDF4FB),
+      secondary: Color(0xFF93A9BF),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'milk-tea',
     name: '奶茶棕',
-    brightness: Brightness.light,
-    background: Color(0xFFFAF3EB),
-    card: Color(0xFFFFFFFF),
-    accent: Color(0xFFA9713F),
-    text: Color(0xFF2E2118),
-    secondary: Color(0xFF8A7663),
+    light:
+    SodaThemeSpec(
+      id: 'milk-tea',
+      name: '奶茶棕',
+      brightness: Brightness.light,
+      background: Color(0xFFFAF3EB),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFFA9713F),
+      text: Color(0xFF2E2118),
+      secondary: Color(0xFF8A7663),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'milk-tea',
+      name: '奶茶棕',
+      brightness: Brightness.dark,
+      background: Color(0xFF1D150F),
+      card: Color(0xFF2C2016),
+      accent: Color(0xFFD29A5B),
+      text: Color(0xFFF6EBDD),
+      secondary: Color(0xFFBFA78D),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'lime',
     name: '青柠汽水',
-    brightness: Brightness.light,
-    background: Color(0xFFF2F9DC),
-    card: Color(0xFFFFFFFF),
-    accent: Color(0xFF6FA800),
-    text: Color(0xFF222B12),
-    secondary: Color(0xFF75825C),
+    light:
+    SodaThemeSpec(
+      id: 'lime',
+      name: '青柠汽水',
+      brightness: Brightness.light,
+      background: Color(0xFFF2F9DC),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFF6FA800),
+      text: Color(0xFF222B12),
+      secondary: Color(0xFF75825C),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'lime',
+      name: '青柠汽水',
+      brightness: Brightness.dark,
+      background: Color(0xFF161D0C),
+      card: Color(0xFF232E15),
+      accent: Color(0xFFA8D93A),
+      text: Color(0xFFF0F7DC),
+      secondary: Color(0xFFB3C08F),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'coral',
     name: '珊瑚橙',
-    brightness: Brightness.light,
-    background: Color(0xFFFFF2EC),
-    card: Color(0xFFFFFFFF),
-    accent: Color(0xFFF06423),
-    text: Color(0xFF2E1B12),
-    secondary: Color(0xFF8F7163),
+    light:
+    SodaThemeSpec(
+      id: 'coral',
+      name: '珊瑚橙',
+      brightness: Brightness.light,
+      background: Color(0xFFFFF2EC),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFFF06423),
+      text: Color(0xFF2E1B12),
+      secondary: Color(0xFF8F7163),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'coral',
+      name: '珊瑚橙',
+      brightness: Brightness.dark,
+      background: Color(0xFF201310),
+      card: Color(0xFF2F1E18),
+      accent: Color(0xFFFF8552),
+      text: Color(0xFFFDEEE6),
+      secondary: Color(0xFFC9A894),
+    ),
   ),
-  SodaThemeSpec(
+  SodaTheme(
     id: 'graphite-gold',
     name: '石墨金',
-    brightness: Brightness.dark,
-    background: Color(0xFF1C1C1E),
-    card: Color(0xFF2A292E),
-    accent: Color(0xFFD9A62E),
-    text: Color(0xFFF5F1E8),
-    secondary: Color(0xFFA79E8F),
+    light:
+    SodaThemeSpec(
+      id: 'graphite-gold',
+      name: '石墨金',
+      brightness: Brightness.light,
+      background: Color(0xFFF4F1EA),
+      card: Color(0xFFFFFFFF),
+      accent: Color(0xFFA87B14),
+      text: Color(0xFF24221E),
+      secondary: Color(0xFF767065),
+    ),
+    dark:
+    SodaThemeSpec(
+      id: 'graphite-gold',
+      name: '石墨金',
+      brightness: Brightness.dark,
+      background: Color(0xFF1C1C1E),
+      card: Color(0xFF2A292E),
+      accent: Color(0xFFD9A62E),
+      text: Color(0xFFF5F1E8),
+      secondary: Color(0xFFA79E8F),
+    ),
   ),
 ];
 
-SodaThemeSpec sodaThemeById(String? id) => sodaThemes.firstWhere(
+SodaTheme sodaThemeEntryById(String? id) => sodaThemes.firstWhere(
       (t) => t.id == id,
       orElse: () => sodaThemes.first,
     );
+
+/// The palette of theme [id] for the requested scheme.
+SodaThemeSpec sodaThemeById(String? id, {bool dark = false}) =>
+    sodaThemeEntryById(id).spec(darkMode: dark);
 
 /// Plain weighted luminance, the same measure the iOS custom
 /// theme uses to decide light vs dark.
@@ -255,7 +470,7 @@ class SodaPalette extends ThemeExtension<SodaPalette> {
 
 extension SodaPaletteContext on BuildContext {
   SodaPalette get sodaPalette =>
-      Theme.of(this).extension<SodaPalette>() ?? SodaPalette(sodaThemes.first);
+      Theme.of(this).extension<SodaPalette>() ?? SodaPalette(sodaThemes.first.light);
 
   Color get sodaAccent => sodaPalette.accent;
   Color get sodaAccentLight => sodaPalette.accentLight;
@@ -304,6 +519,16 @@ class SodaThemeGrid extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 10),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: sodaSystemThemeId, label: Text('跟随系统')),
+            ButtonSegment(value: 'light', label: Text('浅色')),
+            ButtonSegment(value: 'dark', label: Text('深色')),
+          ],
+          selected: {store.appearance},
+          onSelectionChanged: (s) => store.setAppearance(s.first),
+        ),
+        const SizedBox(height: 10),
         GridView.count(
           crossAxisCount: 3,
           shrinkWrap: true,
@@ -315,19 +540,11 @@ class SodaThemeGrid extends StatelessWidget {
           childAspectRatio:
               0.92 / MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.8),
           children: [
-            _ThemeTile(
-              spec: store.systemBrightness == Brightness.dark
-                  ? sodaThemeById('vinyl')
-                  : sodaThemeById('cream'),
-              label: '跟随系统',
-              selected: store.themeId == sodaSystemThemeId,
-              onTap: () => store.setTheme(sodaSystemThemeId),
-            ),
-            for (final spec in sodaThemes)
+            for (final theme in sodaThemes)
               _ThemeTile(
-                spec: spec,
-                selected: store.themeId == spec.id,
-                onTap: () => store.setTheme(spec.id),
+                spec: theme.spec(darkMode: store.effectiveDark),
+                selected: store.themeId == theme.id,
+                onTap: () => store.setTheme(theme.id),
               ),
             _CustomThemeTile(
               spec: store.customSpec,
@@ -342,7 +559,7 @@ class SodaThemeGrid extends StatelessWidget {
         ),
         const SizedBox(height: 10),
         Text(
-          '选主题即定明暗；跟随系统时浅色用奶油汽水、深色用午夜黑胶。自定义颜色选好立刻生效。',
+          '每个主题都有浅色和深色两套；跟随系统时随设备明暗切换，也可以固定浅色或深色。自定义颜色选好立刻生效。',
           style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
         ),
       ],
@@ -355,15 +572,10 @@ class _ThemeTile extends StatelessWidget {
     required this.spec,
     required this.selected,
     required this.onTap,
-    this.label,
   });
   final SodaThemeSpec spec;
   final bool selected;
   final VoidCallback onTap;
-
-  /// Shown instead of the spec name (the follow-system tile
-  /// previews whichever palette the system scheme selects).
-  final String? label;
 
   @override
   Widget build(BuildContext context) {
@@ -371,7 +583,7 @@ class _ThemeTile extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      label: label ?? spec.name,
+      label: spec.name,
       child: InkWell(
         borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
         onTap: onTap,
@@ -437,7 +649,7 @@ class _ThemeTile extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      label ?? spec.name,
+                      spec.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

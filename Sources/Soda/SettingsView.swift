@@ -257,22 +257,23 @@ struct SettingsView: View {
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("主题").font(.body)
+                        Picker("外观模式", selection: Binding(
+                            get: { themeStore.appearance },
+                            set: { themeStore.setAppearance($0) })) {
+                            Text("跟随系统").tag(ThemeStore.systemSelection)
+                            Text("浅色").tag("light")
+                            Text("深色").tag("dark")
+                        }
+                        .pickerStyle(.segmented)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
-                            ThemePreviewCell(
-                                name: "跟随系统",
-                                palette: themeStore.systemIsDark
-                                    ? SodaThemes.vinyl : SodaThemes.cream,
-                                selected: themeStore.selection
-                                    == ThemeStore.systemSelection) {
-                                themeStore.selectSystem()
-                            }
-                            ForEach(SodaThemes.all) { palette in
+                            ForEach(SodaThemes.all) { theme in
                                 ThemePreviewCell(
-                                    name: palette.name,
-                                    palette: palette,
+                                    name: theme.name,
+                                    palette: theme.palette(
+                                        isDark: themeStore.effectiveIsDark),
                                     selected: themeStore.selection
-                                        == palette.id) {
-                                    themeStore.select(palette)
+                                        == theme.id) {
+                                    themeStore.select(theme)
                                 }
                             }
                             ThemePreviewCell(
@@ -295,7 +296,7 @@ struct SettingsView: View {
                             get: { themeStore.customBackgroundColor },
                             set: { themeStore.setCustomBackground($0) }),
                             supportsOpacity: false)
-                        Text("选主题即定明暗；跟随系统时浅色用奶油汽水、深色用午夜黑胶。自定义颜色选好立刻生效。")
+                        Text("每个主题都有浅色和深色两套；跟随系统时随设备明暗切换，也可以固定浅色或深色。自定义颜色选好立刻生效。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 8) {

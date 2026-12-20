@@ -8,19 +8,24 @@ import 'package:soda/main.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('12 built-in themes, unique ids and names, 4 dark', () {
+  test('12 built-in themes, each with light and dark palettes', () {
     expect(sodaThemes.length, 12);
     expect(sodaThemes.map((t) => t.id).toSet().length, 12);
     expect(sodaThemes.map((t) => t.name).toSet().length, 12);
-    expect(
-      sodaThemes.where((t) => t.dark).map((t) => t.name),
-      ['午夜黑胶', '落日琥珀', '深海夜蓝', '石墨金'],
-    );
+    for (final theme in sodaThemes) {
+      expect(theme.light.dark, isFalse, reason: theme.id);
+      expect(theme.dark.dark, isTrue, reason: theme.id);
+      expect(theme.light.id, theme.id);
+      expect(theme.dark.id, theme.id);
+    }
     expect(sodaThemes.first.name, '奶油汽水');
-    expect(sodaThemes.first.accent, const Color(0xFFD94B43));
-    expect(sodaThemes.first.background, const Color(0xFFF6F5F1));
+    expect(sodaThemes.first.light.accent, const Color(0xFFD94B43));
+    expect(sodaThemes.first.light.background, const Color(0xFFF6F5F1));
     expect(sodaThemeById('sea-salt').accent, const Color(0xFF0E7FA8));
-    expect(sodaThemeById('graphite-gold').accent, const Color(0xFFD9A62E));
+    expect(sodaThemeById('sea-salt', dark: true).dark, isTrue);
+    expect(sodaThemeById('graphite-gold', dark: true).accent,
+        const Color(0xFFD9A62E));
+    expect(sodaThemeById('graphite-gold').dark, isFalse);
     // Unknown ids fall back to the default theme, never crash.
     expect(sodaThemeById('nope').id, 'cream');
     expect(sodaThemeById(null).id, 'cream');
@@ -87,14 +92,56 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final fresh = Store();
     await fresh.load();
-    // A fresh install follows the system: cream in light mode,
-    // vinyl in dark mode.
-    expect(fresh.themeId, sodaSystemThemeId);
+    // A fresh install follows the system on the cream theme:
+    // its light palette by day, its dark palette at night.
+    expect(fresh.themeId, 'cream');
+    expect(fresh.appearance, sodaSystemThemeId);
     expect(fresh.themeSpec.id, 'cream');
     expect(fresh.themeSpec.dark, isFalse);
     fresh.setSystemBrightness(Brightness.dark);
-    expect(fresh.themeSpec.id, 'vinyl');
+    expect(fresh.themeSpec.id, 'cream');
     expect(fresh.themeSpec.dark, isTrue);
+  });
+
+  test('every theme follows system and fixed appearance modes', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = Store();
+    for (final theme in sodaThemes) {
+      store.setTheme(theme.id);
+      store.setAppearance(sodaSystemThemeId);
+      store.setSystemBrightness(Brightness.dark);
+      expect(store.themeSpec.dark, isTrue, reason: theme.id);
+      expect(store.themeSpec.id, theme.id);
+      store.setSystemBrightness(Brightness.light);
+      expect(store.themeSpec.dark, isFalse, reason: theme.id);
+      store.setAppearance('dark');
+      expect(store.themeSpec.dark, isTrue, reason: theme.id);
+      store.setAppearance('light');
+      expect(store.themeSpec.dark, isFalse, reason: theme.id);
+    }
+    await Future<void>.delayed(Duration.zero);
+    final back = Store();
+    await back.load();
+    expect(back.appearance, 'light');
+  });
+
+  test('legacy picked theme keeps its scheme after upgrade', () async {
+    SharedPreferences.setMockInitialValues({
+      'soda.library.v1': jsonEncode({'themeId': 'sakura'}),
+    });
+    final store = Store();
+    await store.load();
+    store.setSystemBrightness(Brightness.dark);
+    expect(store.appearance, 'light');
+    expect(store.themeSpec.dark, isFalse);
+
+    SharedPreferences.setMockInitialValues({
+      'soda.library.v1': jsonEncode({'themeId': 'deep-sea'}),
+    });
+    final dark = Store();
+    await dark.load();
+    expect(dark.appearance, 'dark');
+    expect(dark.themeSpec.dark, isTrue);
   });
 
   test('custom colours persist and reload', () async {

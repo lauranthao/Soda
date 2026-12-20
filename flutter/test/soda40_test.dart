@@ -353,11 +353,16 @@ void main() {
         'coral': [0xFFFFF2EC, 0xFFFFFFFF, 0xFFF06423],
         'graphite-gold': [0xFF1C1C1E, 0xFF2A292E, 0xFFD9A62E],
       };
-      for (final spec in sodaThemes) {
-        final want = expected[spec.id]!;
-        expect(spec.background, Color(want[0]), reason: spec.id);
-        expect(spec.card, Color(want[1]), reason: spec.id);
-        expect(spec.accent, Color(want[2]), reason: spec.id);
+      // The table pins each theme's original palette (light
+      // for eight themes, dark for the four born dark); the
+      // other scheme is covered by the themes test.
+      const bornDark = {'vinyl', 'amber', 'deep-sea', 'graphite-gold'};
+      for (final theme in sodaThemes) {
+        final spec = theme.spec(darkMode: bornDark.contains(theme.id));
+        final want = expected[theme.id]!;
+        expect(spec.background, Color(want[0]), reason: theme.id);
+        expect(spec.card, Color(want[1]), reason: theme.id);
+        expect(spec.accent, Color(want[2]), reason: theme.id);
       }
     });
 

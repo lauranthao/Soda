@@ -350,28 +350,74 @@ final class SodaThemeTests: XCTestCase {
         XCTAssertEqual(Set(SodaThemes.all.map(\.name)).count, 12)
         XCTAssertEqual(SodaThemes.all.first?.name, "奶油汽水")
         XCTAssertEqual(SodaThemes.all.last?.name, "石墨金")
-        // Four dark themes, eight light ones.
-        XCTAssertEqual(SodaThemes.all.filter(\.isDark).count, 4)
+        // Every theme has a light and a dark palette.
+        XCTAssertEqual(SodaThemes.allPalettes.count, 24)
+        for theme in SodaThemes.all {
+            XCTAssertFalse(theme.light.isDark, theme.id)
+            XCTAssertTrue(theme.dark.isDark, theme.id)
+            XCTAssertEqual(theme.light.id, theme.id)
+            XCTAssertEqual(theme.dark.id, theme.id)
+        }
     }
 
     func testDefaultSelectionFollowsSystem() {
         let store = ThemeStore(defaults: isolatedDefaults())
-        XCTAssertEqual(store.selection, ThemeStore.systemSelection)
+        XCTAssertEqual(store.selection, "cream")
+        XCTAssertEqual(store.appearance, ThemeStore.systemSelection)
         store.systemIsDark = false
         XCTAssertEqual(store.palette.id, "cream")
+        XCTAssertFalse(store.palette.isDark)
         XCTAssertEqual(store.preferredScheme, .light)
         store.systemIsDark = true
-        XCTAssertEqual(store.palette.id, "vinyl")
+        XCTAssertEqual(store.palette.id, "cream")
+        XCTAssertTrue(store.palette.isDark)
         XCTAssertEqual(store.preferredScheme, .dark)
     }
 
-    func testPickedThemeFixesScheme() {
+    func testEveryThemeFollowsSystemAndFixedModes() {
         let store = ThemeStore(defaults: isolatedDefaults())
+        for theme in SodaThemes.all {
+            store.select(theme)
+            store.setAppearance(ThemeStore.systemSelection)
+            store.systemIsDark = true
+            XCTAssertTrue(store.palette.isDark, theme.id)
+            XCTAssertEqual(store.palette.id, theme.id)
+            store.systemIsDark = false
+            XCTAssertFalse(store.palette.isDark, theme.id)
+            store.setAppearance("dark")
+            XCTAssertTrue(store.palette.isDark, theme.id)
+            store.setAppearance("light")
+            XCTAssertFalse(store.palette.isDark, theme.id)
+        }
+    }
+
+    func testLegacyPickedThemeKeepsItsScheme() {
+        // A theme picked before themes had both schemes fixed
+        // the scheme; upgrading must not flip it overnight.
+        let defaults = isolatedDefaults()
+        defaults.set("sakura", forKey: ThemeStore.selectionKey)
+        let store = ThemeStore(defaults: defaults)
+        store.systemIsDark = true
+        XCTAssertEqual(store.appearance, "light")
+        XCTAssertFalse(store.palette.isDark)
+        defaults.set("deep-sea", forKey: ThemeStore.selectionKey)
+        defaults.removeObject(forKey: ThemeStore.appearanceKey)
+        let dark = ThemeStore(defaults: defaults)
+        dark.systemIsDark = false
+        XCTAssertEqual(dark.appearance, "dark")
+        XCTAssertTrue(dark.palette.isDark)
+    }
+
+    func testPickedThemeKeepsAppearanceChoice() {
+        let store = ThemeStore(defaults: isolatedDefaults())
+        store.setAppearance("dark")
         store.select(SodaThemes.all[7]) // 深海夜蓝
         XCTAssertEqual(store.palette.name, "深海夜蓝")
         XCTAssertEqual(store.preferredScheme, .dark)
-        store.select(SodaThemes.all[3]) // 樱花粉
-        XCTAssertEqual(store.preferredScheme, .light)
+        store.select(SodaThemes.all[3]) // 樱花粉也有深色
+        XCTAssertEqual(store.palette.name, "樱花粉")
+        XCTAssertTrue(store.palette.isDark)
+        XCTAssertEqual(store.preferredScheme, .dark)
     }
 
     func testBackToSystemAfterPickedThemeFollowsDevice() {
@@ -383,13 +429,15 @@ final class SodaThemeTests: XCTestCase {
         // read from the screen traits, never the window.
         let store = ThemeStore(defaults: isolatedDefaults())
         store.systemIsDark = true
-        store.select(SodaThemes.all[3]) // 樱花粉, light
+        store.select(SodaThemes.all[3]) // 樱花粉
+        store.setAppearance("light")
         XCTAssertEqual(store.preferredScheme, .light)
         store.selectSystem()
-        XCTAssertEqual(store.palette.id, "vinyl")
+        XCTAssertEqual(store.palette.id, "sakura")
+        XCTAssertTrue(store.palette.isDark)
         XCTAssertEqual(store.preferredScheme, .dark)
         store.systemIsDark = false
-        XCTAssertEqual(store.palette.id, "cream")
+        XCTAssertFalse(store.palette.isDark)
         XCTAssertEqual(store.preferredScheme, .light)
     }
 
@@ -433,7 +481,8 @@ final class SodaThemeTests: XCTestCase {
         defaults.set("no-such-theme", forKey: ThemeStore.selectionKey)
         let store = ThemeStore(defaults: defaults)
         store.systemIsDark = true
-        XCTAssertEqual(store.palette.id, "vinyl")
+        XCTAssertEqual(store.palette.id, "cream")
+        XCTAssertTrue(store.palette.isDark)
     }
 }
 
@@ -495,7 +544,7 @@ final class EQSnapshotTests: XCTestCase {
 
 final class SodaThemeContrastTests: XCTestCase {
     func testEveryPresetMeetsContrastFloors() {
-        for palette in SodaThemes.all {
+        for palette in SodaThemes.allPalettes {
             XCTAssertGreaterThanOrEqual(
                 palette.textRGB.contrastRatio(with: palette.backgroundRGB),
                 4.5, palette.id)
@@ -556,7 +605,8 @@ final class SodaThemeContrastTests: XCTestCase {
         defaults.set("not-hex", forKey: ThemeStore.customAccentKey)
         defaults.set("#12a150", forKey: ThemeStore.customBackgroundKey)
         let store = ThemeStore(defaults: defaults)
-        XCTAssertEqual(store.selection, ThemeStore.systemSelection)
+        XCTAssertEqual(store.selection, "cream")
+        XCTAssertEqual(store.appearance, ThemeStore.systemSelection)
         XCTAssertEqual(store.customAccentHex,
                        SodaThemes.cream.accentRGB.hex)
         XCTAssertEqual(store.customBackgroundHex, "12A150")

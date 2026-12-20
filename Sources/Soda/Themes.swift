@@ -3,12 +3,12 @@ import UIKit
 
 // MARK: - Theme palettes
 //
-// Twelve fixed themes plus one custom theme. A theme carries its
-// own light/dark nature: picking a theme fixes the colour scheme,
-// while "follow system" maps to the cream theme in light mode and
-// the vinyl theme in dark mode. Every page background, card and
-// accent reads the current palette, so a change recolours the
-// whole app in the same frame.
+// Twelve fixed themes plus one custom theme. Every theme has a
+// light and a dark palette; the appearance choice (follow
+// system / light / dark) picks which one is live, so any theme
+// works in dark mode and follows the device scheme. Every page
+// background, card and accent reads the current palette, so a
+// change recolours the whole app in the same frame.
 
 struct SodaRGB: Equatable {
     var red: Double
@@ -203,6 +203,19 @@ struct SodaPalette: Equatable, Identifiable {
     }
 }
 
+/// One theme in both schemes. The palettes share the theme id
+/// and name; `isDark` says which scheme the palette is for.
+struct SodaTheme: Equatable, Identifiable {
+    let id: String
+    let name: String
+    let light: SodaPalette
+    let dark: SodaPalette
+
+    func palette(isDark: Bool) -> SodaPalette {
+        isDark ? dark : light
+    }
+}
+
 enum SodaThemes {
     static let cream = SodaPalette(
         id: "cream", name: "奶油汽水", isDark: false,
@@ -212,43 +225,100 @@ enum SodaThemes {
         id: "vinyl", name: "午夜黑胶", isDark: true,
         background: "101113", card: "1E1E20", accent: "F06A60",
         text: "F5F2EE", secondary: "A7A29B")
-    static let all: [SodaPalette] = [
-        cream,
-        vinyl,
-        SodaPalette(id: "sea-salt", name: "海盐蓝", isDark: false,
-                    background: "ECF4F7", card: "FFFFFF", accent: "0E7FA8",
-                    text: "16242B", secondary: "637983"),
-        SodaPalette(id: "sakura", name: "樱花粉", isDark: false,
-                    background: "FEF2F4", card: "FFFFFF", accent: "E75480",
-                    text: "2B1A20", secondary: "8A6B74"),
-        SodaPalette(id: "mint", name: "薄荷绿", isDark: false,
-                    background: "EEF8F0", card: "FFFFFF", accent: "12A150",
-                    text: "17251B", secondary: "64786A"),
-        SodaPalette(id: "amber", name: "落日琥珀", isDark: true,
-                    background: "181310", card: "2A211A", accent: "F08C1E",
-                    text: "F7EFE6", secondary: "B3A08E"),
-        SodaPalette(id: "pure-white", name: "纯白极简", isDark: false,
-                    background: "FFFFFF", card: "F2F2F4", accent: "111111",
-                    text: "111111", secondary: "76767C"),
-        SodaPalette(id: "deep-sea", name: "深海夜蓝", isDark: true,
-                    background: "081325", card: "14263E", accent: "35A7E8",
-                    text: "EDF4FB", secondary: "93A9BF"),
-        SodaPalette(id: "milk-tea", name: "奶茶棕", isDark: false,
-                    background: "FAF3EB", card: "FFFFFF", accent: "A9713F",
-                    text: "2E2118", secondary: "8A7663"),
-        SodaPalette(id: "lime", name: "青柠汽水", isDark: false,
-                    background: "F2F9DC", card: "FFFFFF", accent: "6FA800",
-                    text: "222B12", secondary: "75825C"),
-        SodaPalette(id: "coral", name: "珊瑚橙", isDark: false,
-                    background: "FFF2EC", card: "FFFFFF", accent: "F06423",
-                    text: "2E1B12", secondary: "8F7163"),
-        SodaPalette(id: "graphite-gold", name: "石墨金", isDark: true,
-                    background: "1C1C1E", card: "2A292E", accent: "D9A62E",
-                    text: "F5F1E8", secondary: "A79E8F"),
+    static let all: [SodaTheme] = [
+        SodaTheme(id: "cream", name: "奶油汽水",
+                  light: SodaPalette(id: "cream", name: "奶油汽水", isDark: false,
+            background: "F6F5F1", card: "FFFFFF", accent: "D94B43",
+            text: "1D1B19", secondary: "7A756E"),
+                  dark: SodaPalette(id: "cream", name: "奶油汽水", isDark: true,
+            background: "171212", card: "261C1C", accent: "F06A60",
+            text: "F7EDEA", secondary: "B8A49E")),
+        SodaTheme(id: "vinyl", name: "午夜黑胶",
+                  light: SodaPalette(id: "vinyl", name: "午夜黑胶", isDark: false,
+            background: "F2F2F0", card: "FFFFFF", accent: "D94B43",
+            text: "171717", secondary: "6E6E73"),
+                  dark: SodaPalette(id: "vinyl", name: "午夜黑胶", isDark: true,
+            background: "101113", card: "1E1E20", accent: "F06A60",
+            text: "F5F2EE", secondary: "A7A29B")),
+        SodaTheme(id: "sea-salt", name: "海盐蓝",
+                  light: SodaPalette(id: "sea-salt", name: "海盐蓝", isDark: false,
+            background: "ECF4F7", card: "FFFFFF", accent: "0E7FA8",
+            text: "16242B", secondary: "637983"),
+                  dark: SodaPalette(id: "sea-salt", name: "海盐蓝", isDark: true,
+            background: "0B1B23", card: "152A35", accent: "3FB3D9",
+            text: "E8F3F7", secondary: "9DB8C2")),
+        SodaTheme(id: "sakura", name: "樱花粉",
+                  light: SodaPalette(id: "sakura", name: "樱花粉", isDark: false,
+            background: "FEF2F4", card: "FFFFFF", accent: "E75480",
+            text: "2B1A20", secondary: "8A6B74"),
+                  dark: SodaPalette(id: "sakura", name: "樱花粉", isDark: true,
+            background: "1E1216", card: "2E1C23", accent: "F2789C",
+            text: "FBEDEF", secondary: "C4A3AE")),
+        SodaTheme(id: "mint", name: "薄荷绿",
+                  light: SodaPalette(id: "mint", name: "薄荷绿", isDark: false,
+            background: "EEF8F0", card: "FFFFFF", accent: "12A150",
+            text: "17251B", secondary: "64786A"),
+                  dark: SodaPalette(id: "mint", name: "薄荷绿", isDark: true,
+            background: "0E1B13", card: "1A2B20", accent: "2FC46B",
+            text: "EAF6EE", secondary: "A3BCA9")),
+        SodaTheme(id: "amber", name: "落日琥珀",
+                  light: SodaPalette(id: "amber", name: "落日琥珀", isDark: false,
+            background: "FBF1E4", card: "FFFFFF", accent: "D97706",
+            text: "33200E", secondary: "8A6D4F"),
+                  dark: SodaPalette(id: "amber", name: "落日琥珀", isDark: true,
+            background: "181310", card: "2A211A", accent: "F08C1E",
+            text: "F7EFE6", secondary: "B3A08E")),
+        SodaTheme(id: "pure-white", name: "纯白极简",
+                  light: SodaPalette(id: "pure-white", name: "纯白极简", isDark: false,
+            background: "FFFFFF", card: "F2F2F4", accent: "111111",
+            text: "111111", secondary: "76767C"),
+                  dark: SodaPalette(id: "pure-white", name: "纯白极简", isDark: true,
+            background: "000000", card: "1C1C1E", accent: "FFFFFF",
+            text: "FFFFFF", secondary: "A1A1A6")),
+        SodaTheme(id: "deep-sea", name: "深海夜蓝",
+                  light: SodaPalette(id: "deep-sea", name: "深海夜蓝", isDark: false,
+            background: "EAF2FA", card: "FFFFFF", accent: "0B76B7",
+            text: "10233A", secondary: "5F748C"),
+                  dark: SodaPalette(id: "deep-sea", name: "深海夜蓝", isDark: true,
+            background: "081325", card: "14263E", accent: "35A7E8",
+            text: "EDF4FB", secondary: "93A9BF")),
+        SodaTheme(id: "milk-tea", name: "奶茶棕",
+                  light: SodaPalette(id: "milk-tea", name: "奶茶棕", isDark: false,
+            background: "FAF3EB", card: "FFFFFF", accent: "A9713F",
+            text: "2E2118", secondary: "8A7663"),
+                  dark: SodaPalette(id: "milk-tea", name: "奶茶棕", isDark: true,
+            background: "1D150F", card: "2C2016", accent: "D29A5B",
+            text: "F6EBDD", secondary: "BFA78D")),
+        SodaTheme(id: "lime", name: "青柠汽水",
+                  light: SodaPalette(id: "lime", name: "青柠汽水", isDark: false,
+            background: "F2F9DC", card: "FFFFFF", accent: "6FA800",
+            text: "222B12", secondary: "75825C"),
+                  dark: SodaPalette(id: "lime", name: "青柠汽水", isDark: true,
+            background: "161D0C", card: "232E15", accent: "A8D93A",
+            text: "F0F7DC", secondary: "B3C08F")),
+        SodaTheme(id: "coral", name: "珊瑚橙",
+                  light: SodaPalette(id: "coral", name: "珊瑚橙", isDark: false,
+            background: "FFF2EC", card: "FFFFFF", accent: "F06423",
+            text: "2E1B12", secondary: "8F7163"),
+                  dark: SodaPalette(id: "coral", name: "珊瑚橙", isDark: true,
+            background: "201310", card: "2F1E18", accent: "FF8552",
+            text: "FDEEE6", secondary: "C9A894")),
+        SodaTheme(id: "graphite-gold", name: "石墨金",
+                  light: SodaPalette(id: "graphite-gold", name: "石墨金", isDark: false,
+            background: "F4F1EA", card: "FFFFFF", accent: "A87B14",
+            text: "24221E", secondary: "767065"),
+                  dark: SodaPalette(id: "graphite-gold", name: "石墨金", isDark: true,
+            background: "1C1C1E", card: "2A292E", accent: "D9A62E",
+            text: "F5F1E8", secondary: "A79E8F")),
     ]
 
-    static func preset(id: String) -> SodaPalette? {
+    static func preset(id: String) -> SodaTheme? {
         all.first { $0.id == id }
+    }
+
+    /// Every light and dark palette, for contrast checks.
+    static var allPalettes: [SodaPalette] {
+        all.flatMap { [$0.light, $0.dark] }
     }
 
     /// Custom theme: the user picks an accent and a background;
@@ -307,6 +377,7 @@ final class ThemeStore: ObservableObject {
     static let shared = ThemeStore()
 
     static let selectionKey = "soda.themeSelection"
+    static let appearanceKey = "soda.themeAppearance"
     static let customAccentKey = "soda.themeCustomAccent"
     static let customBackgroundKey = "soda.themeCustomBackground"
     static let systemSelection = "system"
@@ -314,9 +385,16 @@ final class ThemeStore: ObservableObject {
 
     private let defaults: UserDefaults
 
-    /// "system", a preset id, or "custom".
+    /// A preset id or "custom". (Older builds also stored
+    /// "system" here; that migrates to the cream theme with a
+    /// follow-system appearance.)
     @Published var selection: String {
         didSet { defaults.set(selection, forKey: Self.selectionKey) }
+    }
+    /// "system", "light" or "dark": which palette of the
+    /// picked theme is live.
+    @Published var appearance: String {
+        didSet { defaults.set(appearance, forKey: Self.appearanceKey) }
     }
     @Published var customAccentHex: String {
         didSet { defaults.set(customAccentHex, forKey: Self.customAccentKey) }
@@ -359,13 +437,36 @@ final class ThemeStore: ObservableObject {
         // the cream pair. Valid stored values pass through
         // untouched, so existing choices survive the upgrade.
         let storedSelection = defaults.string(forKey: Self.selectionKey)
-        if let storedSelection,
-           storedSelection == Self.systemSelection
-            || storedSelection == Self.customSelection
-            || SodaThemes.preset(id: storedSelection) != nil {
+        let storedAppearance = defaults.string(forKey: Self.appearanceKey)
+        if storedSelection == Self.systemSelection
+            || storedSelection == nil {
+            // Fresh install, or the old follow-system entry:
+            // cream theme, scheme follows the device (its dark
+            // palette takes over at night, as vinyl used to).
+            selection = SodaThemes.cream.id
+            appearance = Self.systemSelection
+        } else if let storedSelection,
+                  storedSelection == Self.customSelection
+                    || SodaThemes.preset(id: storedSelection) != nil {
             selection = storedSelection
+            if let storedAppearance,
+               [Self.systemSelection, "light", "dark"]
+                .contains(storedAppearance) {
+                appearance = storedAppearance
+            } else if storedSelection == Self.customSelection {
+                appearance = Self.systemSelection
+            } else {
+                // A theme picked before themes had both
+                // schemes fixed the scheme to its own nature;
+                // keep exactly that until the user changes
+                // the appearance choice.
+                let wasDark = ["vinyl", "amber", "deep-sea",
+                               "graphite-gold"].contains(storedSelection)
+                appearance = wasDark ? "dark" : "light"
+            }
         } else {
-            selection = Self.systemSelection
+            selection = SodaThemes.cream.id
+            appearance = Self.systemSelection
         }
         let storedAccent = defaults.string(forKey: Self.customAccentKey)
         customAccentHex = storedAccent.flatMap { SodaRGB.parse($0)?.hex }
@@ -377,37 +478,48 @@ final class ThemeStore: ObservableObject {
             ?? SodaThemes.cream.backgroundRGB.hex
     }
 
+    /// Whether the dark palette is live right now.
+    var effectiveIsDark: Bool {
+        switch appearance {
+        case "dark": return true
+        case "light": return false
+        default: return systemIsDark
+        }
+    }
+
     var palette: SodaPalette {
-        switch selection {
-        case Self.customSelection:
+        if selection == Self.customSelection {
             return SodaThemes.custom(accentHex: customAccentHex,
                                      backgroundHex: customBackgroundHex)
-        case Self.systemSelection:
-            return systemIsDark ? SodaThemes.vinyl : SodaThemes.cream
-        default:
-            return SodaThemes.preset(id: selection)
-                ?? (systemIsDark ? SodaThemes.vinyl : SodaThemes.cream)
         }
+        let theme = SodaThemes.preset(id: selection)
+            ?? SodaThemes.preset(id: SodaThemes.cream.id)!
+        return theme.palette(isDark: effectiveIsDark)
     }
 
     /// Always the palette's own scheme, never nil: returning
     /// preferredColorScheme to nil does not reliably lift a
     /// previously forced scheme, which left the app stuck
-    /// light or dark after picking a theme and then choosing
-    /// "follow system" again. While following the system the
-    /// palette already is the cream or vinyl theme matching
-    /// the device, so forcing its scheme changes nothing the
-    /// user sees except keeping system controls in step.
+    /// light or dark after forcing one scheme and then
+    /// choosing "follow system" again. While following the
+    /// system the palette already matches the device scheme,
+    /// so forcing it changes nothing the user sees except
+    /// keeping system controls in step.
     var preferredScheme: ColorScheme {
         palette.isDark ? .dark : .light
     }
 
-    func select(_ palette: SodaPalette) {
-        selection = palette.id
+    func select(_ theme: SodaTheme) {
+        selection = theme.id
     }
 
     func selectSystem() {
-        selection = Self.systemSelection
+        appearance = Self.systemSelection
+    }
+
+    func setAppearance(_ value: String) {
+        appearance = value
+        refreshSystemScheme()
     }
 
     func setCustomAccent(_ color: Color) {
@@ -459,7 +571,7 @@ struct ThemeBackground: View {
         .ignoresSafeArea()
         .animation(SodaMotion.animation(reduceMotion: reduceMotion,
                                         kind: .theme),
-                   value: palette.id)
+                   value: "\(palette.id)-\(palette.isDark)")
         .accessibilityHidden(true)
     }
 }
@@ -541,6 +653,9 @@ struct ThemedRoot<Content: View>: View {
             .preferredColorScheme(store.preferredScheme)
             .onAppear { store.refreshSystemScheme() }
             .onChange(of: store.selection) { _ in
+                store.refreshSystemScheme()
+            }
+            .onChange(of: store.appearance) { _ in
                 store.refreshSystemScheme()
             }
             .onChange(of: scenePhase) { phase in
