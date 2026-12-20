@@ -31,6 +31,14 @@ struct SearchView: View {
     @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "soda.searchHistory") ?? []
     @State private var hotWords: [String] = []
     @State private var hotLoaded = false
+    // Result cards already draw their own chevron inside the card.
+    // A NavigationLink in a List adds a second system disclosure
+    // chevron outside the card, so rows are Buttons that set one
+    // route and a single navigationDestination pushes it.
+    private enum SearchRoute {
+        case artist(ArtistHit), album(AlbumHit), playlist(PlaylistHit)
+    }
+    @State private var route: SearchRoute?
     /// Screenshot fixture: seeded results, no network load runs.
     private var isFixture = false
     init(fixtureKeyword: String? = nil, fixtureResults: [Song] = [],
@@ -80,6 +88,16 @@ struct SearchView: View {
                 content
             }
             .ambientBackground()
+            .navigationDestination(isPresented: Binding(
+                get: { route != nil },
+                set: { if !$0 { route = nil } })) {
+                switch route {
+                case .artist(let artist): ArtistView(artist: artist)
+                case .album(let album): AlbumView(album: album)
+                case .playlist(let hit): PlaylistHitView(hit: hit)
+                case nil: EmptyView()
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: keyword) { _ in
                 // One cancellable debounce: fast typing cancels
@@ -171,21 +189,21 @@ struct SearchView: View {
                 case 1:
                     if artists.isEmpty && !searching { SodaEmptyState(title: "没搜到歌手", icon: "person.crop.circle.badge.questionmark", message: "换个名字或去掉版本后缀再试。") }
                     ForEach(artists) { artist in
-                        NavigationLink { ArtistView(artist: artist) } label: {
+                        Button { route = .artist(artist) } label: {
                             SodaResultCard(title: artist.name, subtitle: artist.detail, cover: artist.cover, circular: true, badge: "歌手")
                         }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
                 case 2:
                     if albums.isEmpty && !searching { SodaEmptyState(title: "没搜到专辑", icon: "square.stack", message: "换个专辑名再试。") }
                     ForEach(albums) { album in
-                        NavigationLink { AlbumView(album: album) } label: {
+                        Button { route = .album(album) } label: {
                             SodaResultCard(title: album.name, subtitle: album.artist + " · " + album.detail, cover: album.cover, badge: "专辑")
                         }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
                 case 3:
                     if playlists.isEmpty && !searching { SodaEmptyState(title: "没搜到歌单", icon: "music.note.list", message: "换个关键词再试。") }
                     ForEach(playlists) { hit in
-                        NavigationLink { PlaylistHitView(hit: hit) } label: {
+                        Button { route = .playlist(hit) } label: {
                             SodaResultCard(title: hit.name, subtitle: hit.detail, cover: hit.cover, badge: "歌单")
                         }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
