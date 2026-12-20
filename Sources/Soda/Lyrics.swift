@@ -738,7 +738,7 @@ private struct LyricMainText: View {
             words.reduce(Text("")) { acc, word in
                 let sung = now >= word.end
                 let current = now >= word.start && now < word.end
-                return acc + Text(word.text).foregroundStyle(current ? sodaLight : tint.opacity(sung ? 1 : 0.35))
+                return acc + Text(word.text).foregroundColor(current ? sodaLight : tint.opacity(sung ? 1 : 0.35))
             }.font(.system(size: size, weight: .bold, design: serif ? .serif : .default))
         } else {
             Text(line.text.isEmpty ? "♪" : line.text)
