@@ -1,10 +1,68 @@
 import SwiftUI
 
 #if DEBUG
+/// Real cover art and synced lyrics fetched over the network for
+/// CI screenshots, so pages show the actual song instead of
+/// fixture art and placeholder lines. Debug only.
+enum ScreenshotRealData {
+    struct Payload {
+        var cover: String?
+        var lyrics: SodaLyrics?
+    }
+    private struct ITunes: Decodable {
+        struct Result: Decodable {
+            var trackName: String?
+            var artworkUrl100: String?
+        }
+        var results: [Result]
+    }
+    private struct LRCLib: Decodable {
+        var syncedLyrics: String?
+    }
+    static func load() async -> Payload {
+        async let cover = fetchCover()
+        async let lyrics = fetchLyrics()
+        return await Payload(cover: cover, lyrics: lyrics)
+    }
+    private static func fetchCover() async -> String? {
+        var comps = URLComponents(string: "https://itunes.apple.com/search")
+        comps?.queryItems = [
+            URLQueryItem(name: "term", value: "Cruel Summer Taylor Swift"),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "limit", value: "5"),
+        ]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let decoded = try? JSONDecoder().decode(ITunes.self, from: data)
+        else { return nil }
+        let hit = decoded.results.first { $0.trackName == "Cruel Summer" }
+            ?? decoded.results.first
+        return hit?.artworkUrl100?
+            .replacingOccurrences(of: "100x100bb", with: "1000x1000bb")
+    }
+    private static func fetchLyrics() async -> SodaLyrics? {
+        var comps = URLComponents(string: "https://lrclib.net/api/get")
+        comps?.queryItems = [
+            URLQueryItem(name: "artist_name", value: "Taylor Swift"),
+            URLQueryItem(name: "track_name", value: "Cruel Summer"),
+            URLQueryItem(name: "album_name", value: "Lover"),
+            URLQueryItem(name: "duration", value: "178"),
+        ]
+        guard let url = comps?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let decoded = try? JSONDecoder().decode(LRCLib.self, from: data),
+              let synced = decoded.syncedLyrics, !synced.isEmpty
+        else { return nil }
+        let parsed = SodaLyricsParser.parse(lrc: synced, yrc: "", translation: "")
+        return parsed.isEmpty ? nil : parsed
+    }
+}
+
 /// Deterministic same-song fixture used only by CI screenshots.
 /// Release builds never include this entry point.
 struct ScreenshotModeView: View {
     @EnvironmentObject var player: Player
+    @State private var cover: String?
     let style: LyricsPresentationStyle
 
     var body: some View {
@@ -19,6 +77,18 @@ struct ScreenshotModeView: View {
             .padding(.top, SodaSpacing.xl)
         }
         .onAppear { installFixture() }
+        .task {
+            let payload = await ScreenshotRealData.load()
+            if let realCover = payload.cover {
+                cover = realCover
+                player.current?.cover = realCover
+            }
+            if let realLyrics = payload.lyrics {
+                player.lyrics = realLyrics
+                player.position = 55
+                player.activeLyricIndex = realLyrics.activeIndex(at: 55)
+            }
+        }
     }
 
     private var styleName: String {
@@ -40,6 +110,21 @@ struct ScreenshotModeView: View {
     }
 
     @ViewBuilder private var background: some View {
+        if let cover, style != .turntable, style != .vinyl {
+            ZStack {
+                CoverImage(cover: cover, large: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .blur(radius: 36)
+                Color.black.opacity(0.45)
+            }
+            .ignoresSafeArea()
+        } else {
+            gradientBackground
+        }
+    }
+
+    @ViewBuilder private var gradientBackground: some View {
         switch style {
         case .classic:
             LinearGradient(colors: [Color(red: 0.16, green: 0.10, blue: 0.22), .black],
@@ -110,7 +195,15 @@ enum ScreenshotMode {
 struct ScreenshotPageView: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
+    @State private var cover: String?
     let page: String
+    private var songs: [Song] {
+        Self.songs.map { song in
+            var song = song
+            song.cover = cover
+            return song
+        }
+    }
     static let songs: [Song] = [
         Song(name: "Cruel Summer", artist: "Taylor Swift", album: "Lover", durationMS: 178_000, platform: .local, handle: "shot1"),
         Song(name: "Cruel Summer", artist: "Taylor Swift", album: "Lover", durationMS: 178_000, platform: .local, handle: "shot2"),
@@ -129,22 +222,22 @@ struct ScreenshotPageView: View {
         Group {
             switch page {
             case "onboarding": OnboardingView()
-            case "search": SearchView(fixtureKeyword: "Cruel Summer", fixtureResults: Self.songs,
-                                      fixtureArtists: [ArtistHit(id: "shot", name: "Taylor Swift", cover: nil, detail: "歌手")],
-                                      fixtureAlbums: [AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: nil, detail: "专辑")],
-                                      fixturePlaylists: [PlaylistHit(id: "shot", name: "Cruel Summer", cover: nil, detail: "歌单")])
+            case "search": SearchView(fixtureKeyword: "Cruel Summer", fixtureResults: songs,
+                                      fixtureArtists: [ArtistHit(id: "shot", name: "Taylor Swift", cover: cover, detail: "歌手")],
+                                      fixtureAlbums: [AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: cover, detail: "专辑")],
+                                      fixturePlaylists: [PlaylistHit(id: "shot", name: "Cruel Summer", cover: cover, detail: "歌单")])
             case "roam": NavigationStack { RoamView() }
             case "library": NavigationStack { LibraryView() }
             case "settings": NavigationStack { SettingsView() }
-            case "liked": NavigationStack { SongListView(title: "我喜欢的音乐", songs: Self.songs, live: .liked) }
-            case "recent": NavigationStack { SongListView(title: "最近播放", songs: Self.songs, live: .recent) }
+            case "liked": NavigationStack { SongListView(title: "我喜欢的音乐", songs: songs, live: .liked) }
+            case "recent": NavigationStack { SongListView(title: "最近播放", songs: songs, live: .recent) }
             case "downloads": NavigationStack { DownloadsView() }
             case "import": ImportView()
-            case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Taylor Swift", cover: nil, detail: "歌手"), fixtureSongs: Self.songs) }
-            case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: nil, detail: "专辑"), fixtureSongs: Self.songs) }
-            case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "Cruel Summer", cover: nil, detail: "歌单"), fixtureSongs: Self.songs) }
+            case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Taylor Swift", cover: cover, detail: "歌手"), fixtureSongs: songs) }
+            case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: cover, detail: "专辑"), fixtureSongs: songs) }
+            case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "Cruel Summer", cover: cover, detail: "歌单"), fixtureSongs: songs) }
             case "hotsearch": SearchView(fixtureKeyword: "", fixtureHotWords: Array(repeating: "Cruel Summer", count: 8))
-            case "comments": CommentsView(song: Self.songs[0], fixtureComments: Self.comments)
+            case "comments": CommentsView(song: songs[0], fixtureComments: Self.comments)
             case "report": NavigationStack { ReportView() }
             case "diagnostics": NavigationStack { DiagnosticsView() }
             case "storage": NavigationStack { StorageSpaceView() }
@@ -157,16 +250,49 @@ struct ScreenshotPageView: View {
             }
         }
         .onAppear { installFixture() }
+        .task {
+            let payload = await ScreenshotRealData.load()
+            if let realCover = payload.cover {
+                cover = realCover
+                func stamp(_ list: [Song]) -> [Song] {
+                    list.map { song in
+                        var song = song
+                        song.cover = realCover
+                        return song
+                    }
+                }
+                library.liked = stamp(library.liked)
+                library.recent = stamp(library.recent)
+                library.downloads = stamp(library.downloads)
+                library.playlists = library.playlists.map { playlist in
+                    var playlist = playlist
+                    playlist.songs = stamp(playlist.songs)
+                    return playlist
+                }
+                library.stats = library.stats.map { stat in
+                    var stat = stat
+                    stat.song.cover = realCover
+                    return stat
+                }
+                player.current?.cover = realCover
+                player.queue = stamp(player.queue)
+            }
+            if let realLyrics = payload.lyrics {
+                player.lyrics = realLyrics
+                player.position = 55
+                player.activeLyricIndex = realLyrics.activeIndex(at: 55)
+            }
+        }
     }
     private func installFixture() {
-        if library.liked.isEmpty { library.liked = Self.songs }
-        if library.recent.isEmpty { library.recent = Self.songs }
+        if library.liked.isEmpty { library.liked = songs }
+        if library.recent.isEmpty { library.recent = songs }
         if library.downloads.isEmpty {
             // Real local files so downloads/offline pages list them.
             let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("Downloads")
             try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
-            library.downloads = Self.songs.prefix(2).enumerated().map { index, song in
+            library.downloads = songs.prefix(2).enumerated().map { index, song in
                 var song = song
                 let name = "cruel-summer-\(index + 1).m4a"
                 try? Data().write(to: docs.appendingPathComponent(name))
@@ -175,10 +301,10 @@ struct ScreenshotPageView: View {
             }
         }
         if library.playlists.isEmpty {
-            library.playlists = [Playlist(id: "shot-list", name: "Cruel Summer", songs: Self.songs)]
+            library.playlists = [Playlist(id: "shot-list", name: "Cruel Summer", songs: songs)]
         }
         if library.stats.isEmpty {
-            library.stats = Self.songs.enumerated().map { index, song in
+            library.stats = songs.enumerated().map { index, song in
                 PlayStat(song: song, count: 36 - index * 7,
                          lastMS: 1_735_862_400_000 - index * 86_400_000)
             }
@@ -188,10 +314,10 @@ struct ScreenshotPageView: View {
             SodaDiagnostics.shared.record(category: "搜索", message: "一次搜索超时，结果已用缓存补齐")
         }
         if player.current == nil {
-            player.current = Self.songs[0]
+            player.current = songs[0]
             player.position = 42.4
             player.duration = 178
-            player.queue = Self.songs
+            player.queue = songs
         }
     }
 }
