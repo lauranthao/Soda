@@ -123,6 +123,11 @@ Tap Update Line Configuration in settings to pull the latest line configuration 
 
 **Requirements**: iOS 16.0 or later. Install updates over the old version; favorites, playlists, and downloads are kept.
 
+## Contributors
+
+- HAo Studio
+- Muse
+
 ## License
 
 This project is open source under the [AGPL-3.0](LICENSE) license.
