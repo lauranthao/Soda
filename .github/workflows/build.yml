@@ -25,7 +25,14 @@ jobs:
           flutter create --platforms=android,windows --project-name soda --org com.haostudio .
           cp /tmp/pubspec.bak pubspec.yaml && rm -rf lib test && cp -r /tmp/lib.bak lib && cp -r /tmp/test.bak test
       - run: flutter pub get
-      - run: flutter analyze
+      - name: Analyze
+        shell: bash
+        run: flutter analyze 2>&1 | tee analyze.log; test ${PIPESTATUS[0]} -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: analyze-log
+          path: analyze.log
       - run: flutter test
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
@@ -48,7 +55,14 @@ jobs:
           flutter create --platforms=android,windows --project-name soda --org com.haostudio .
           cp /tmp/pubspec.bak pubspec.yaml && rm -rf lib test && cp -r /tmp/lib.bak lib && cp -r /tmp/test.bak test
       - run: flutter pub get
-      - run: flutter build windows --release
+      - name: Build Windows
+        shell: bash
+        run: flutter build windows --release 2>&1 | tee windows.log; test ${PIPESTATUS[0]} -eq 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-log
+          path: windows.log
       - name: Zip Windows build
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Soda-windows.zip
