@@ -1,0 +1,875 @@
+part of 'main.dart';
+
+// Extra catalog surfaces: grouped search, artist / album / playlist
+// pages, roam feed, comments, playlist import, line-config refresh and
+// release check. Visible copy names lines only (线路一 / 线路二 / 线路三).
+
+class SongComment {
+  SongComment({
+    required this.user,
+    required this.content,
+    required this.timeText,
+    this.likedCount = 0,
+    this.avatar,
+  });
+
+  final String user;
+  final String content;
+  final String timeText;
+  final int likedCount;
+  final String? avatar;
+}
+
+class ArtistItem {
+  ArtistItem({
+    required this.id,
+    required this.name,
+    this.cover,
+    required this.line,
+  });
+
+  final String id;
+  final String name;
+  final String? cover;
+  final Line line;
+}
+
+class AlbumItem {
+  AlbumItem({
+    required this.id,
+    required this.name,
+    this.artist = '',
+    this.cover,
+    required this.line,
+  });
+
+  final String id;
+  final String name;
+  final String artist;
+  final String? cover;
+  final Line line;
+}
+
+class PlaylistItem {
+  PlaylistItem({
+    required this.id,
+    required this.name,
+    this.cover,
+    this.count = 0,
+    required this.line,
+  });
+
+  final String id;
+  final String name;
+  final String? cover;
+  final int count;
+  final Line line;
+}
+
+class SearchBundle {
+  SearchBundle({
+    this.songs = const [],
+    this.artists = const [],
+    this.albums = const [],
+    this.playlists = const [],
+  });
+
+  final List<Song> songs;
+  final List<ArtistItem> artists;
+  final List<AlbumItem> albums;
+  final List<PlaylistItem> playlists;
+}
+
+class ApiExtra {
+  // --------------------------- grouped search ---------------------------
+
+  /// Songs come from all three lines (same merge as [Api.search]);
+  /// artists / albums / playlists come from line one grouped search.
+  /// Any failing part degrades to an empty list, never throws.
+  static Future<SearchBundle> searchAll(String keyword) async {
+    final kw = keyword.trim();
+    if (kw.isEmpty) return SearchBundle();
+    final parts = await Future.wait<Object>([
+      Api.search(kw).catchError((_) => <Song>[]),
+      _wyArtists(kw).catchError((_) => <ArtistItem>[]),
+      _wyAlbums(kw).catchError((_) => <AlbumItem>[]),
+      _wyPlaylists(kw).catchError((_) => <PlaylistItem>[]),
+    ]);
+    return SearchBundle(
+      songs: parts[0] as List<Song>,
+      artists: parts[1] as List<ArtistItem>,
+      albums: parts[2] as List<AlbumItem>,
+      playlists: parts[3] as List<PlaylistItem>,
+    );
+  }
+
+  static Future<Map<String, dynamic>> _cloudSearch(
+    String kw,
+    String type,
+  ) async {
+    final url = Uri.parse('https://music.163.com/api/cloudsearch/pc').replace(
+      queryParameters: {'s': kw, 'type': type, 'offset': '0', 'limit': '20'},
+    );
+    final json = Api._m(await Api._json(url, headers: Api._wyHeaders));
+    return Api._m(json['result']);
+  }
+
+  static Future<List<ArtistItem>> _wyArtists(String kw) async {
+    final result = await _cloudSearch(kw, '100');
+    return Api._l(result['artists'])
+        .map((raw) {
+          final item = Api._m(raw);
+          final pic = Api._s(item['picUrl']).isNotEmpty
+              ? Api._s(item['picUrl'])
+              : Api._s(item['img1v1Url']);
+          return ArtistItem(
+            id: Api._s(item['id']),
+            name: Api._s(item['name']),
+            cover: pic.isEmpty ? null : pic,
+            line: Line.one,
+          );
+        })
+        .where((a) => a.id.isNotEmpty && a.name.isNotEmpty)
+        .toList();
+  }
+
+  static Future<List<AlbumItem>> _wyAlbums(String kw) async {
+    final result = await _cloudSearch(kw, '10');
+    return Api._l(result['albums'])
+        .map((raw) {
+          final item = Api._m(raw);
+          final pic = Api._s(item['picUrl']).isNotEmpty
+              ? Api._s(item['picUrl'])
+              : Api._s(item['blurPicUrl']);
+          var artist = Api._s(Api._m(item['artist'])['name']);
+          if (artist.isEmpty) {
+            artist = Api._l(item['artists'])
+                .map((a) => Api._s(Api._m(a)['name']))
+                .join(' / ');
+          }
+          return AlbumItem(
+            id: Api._s(item['id']),
+            name: Api._s(item['name']),
+            artist: artist,
+            cover: pic.isEmpty ? null : pic,
+            line: Line.one,
+          );
+        })
+        .where((a) => a.id.isNotEmpty && a.name.isNotEmpty)
+        .toList();
+  }
+
+  static Future<List<PlaylistItem>> _wyPlaylists(String kw) async {
+    final result = await _cloudSearch(kw, '1000');
+    return Api._l(result['playlists'])
+        .map((raw) {
+          final item = Api._m(raw);
+          final pic = Api._s(item['coverImgUrl']);
+          return PlaylistItem(
+            id: Api._s(item['id']),
+            name: Api._s(item['name']),
+            cover: pic.isEmpty ? null : pic,
+            count: Api._i(item['trackCount']),
+            line: Line.one,
+          );
+        })
+        .where((p) => p.id.isNotEmpty && p.name.isNotEmpty)
+        .toList();
+  }
+
+  // ------------------------- line-one song rows -------------------------
+
+  /// Parses both row shapes line one returns (ar/al/dt and
+  /// artists/album/duration).
+  static Song _wySong(Map<String, dynamic> item) {
+    final album = Api._m(item['al'] ?? item['album']);
+    final pic = Api._s(album['picUrl']);
+    return Song(
+      name: Api._s(item['name']),
+      artist: Api._l(item['ar'] ?? item['artists'])
+          .map((a) => Api._s(Api._m(a)['name']))
+          .join(' / '),
+      album: Api._s(album['name']),
+      cover: pic.isEmpty ? null : pic,
+      durationMS: Api._i(item['dt'] ?? item['duration']),
+      line: Line.one,
+      handle: Api._s(item['id']),
+    );
+  }
+
+  static List<Song> _wySongs(dynamic rows) =>
+      Api._l(rows)
+          .map((raw) => _wySong(Api._m(raw)))
+          .where((s) => s.handle.isNotEmpty && s.name.isNotEmpty)
+          .toList();
+
+  // --------------------------- artist / album ---------------------------
+
+  static Future<List<Song>> artistSongs(ArtistItem artist) async {
+    try {
+      switch (artist.line) {
+        case Line.one:
+          final url = Uri.parse('https://music.163.com/api/v1/artist/songs')
+              .replace(
+                queryParameters: {
+                  'id': artist.id,
+                  'order': 'hot',
+                  'offset': '0',
+                  'limit': '50',
+                },
+              );
+          var songs = _wySongs(
+            Api._m(await Api._json(url, headers: Api._wyHeaders))['songs'],
+          );
+          if (songs.isEmpty) {
+            final detail = Api._m(
+              await Api._json(
+                Uri.parse('https://music.163.com/api/artist/${artist.id}'),
+                headers: Api._wyHeaders,
+              ),
+            );
+            songs = _wySongs(detail['hotSongs']);
+          }
+          return songs;
+        case Line.two:
+          final found = await Api._qq(artist.name);
+          return found
+              .where((s) => _norm(s.artist).contains(_norm(artist.name)))
+              .toList();
+        case Line.three:
+          final found = await Api._kugou(artist.name);
+          return found
+              .where((s) => _norm(s.artist).contains(_norm(artist.name)))
+              .toList();
+        case Line.local:
+          return const [];
+      }
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<List<Song>> albumSongs(AlbumItem album) async {
+    try {
+      switch (album.line) {
+        case Line.one:
+          var json = Api._m(
+            await Api._json(
+              Uri.parse('https://music.163.com/api/v1/album/${album.id}'),
+              headers: Api._wyHeaders,
+            ),
+          );
+          var songs = _wySongs(json['songs']);
+          if (songs.isEmpty) {
+            json = Api._m(
+              await Api._json(
+                Uri.parse('https://music.163.com/api/album/${album.id}'),
+                headers: Api._wyHeaders,
+              ),
+            );
+            songs = _wySongs(Api._m(json['album'])['songs']);
+          }
+          return songs;
+        case Line.two:
+          final found = await Api._qq('${album.name} ${album.artist}');
+          return found
+              .where((s) => _norm(s.album) == _norm(album.name))
+              .toList();
+        case Line.three:
+          final found = await Api._kugou('${album.name} ${album.artist}');
+          return found
+              .where((s) => _norm(s.album) == _norm(album.name))
+              .toList();
+        case Line.local:
+          return const [];
+      }
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<List<Song>> playlistSongs(PlaylistItem item) async {
+    try {
+      switch (item.line) {
+        case Line.one:
+          return await _wyPlaylistSongs(item.id);
+        case Line.two:
+          return (await _qqPlaylist(item.id)).songs;
+        case Line.three:
+          return (await _kgPlaylist(item.id)).songs;
+        case Line.local:
+          return const [];
+      }
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Full line-one playlist: detail rows first, then any track ids the
+  /// detail page truncated are filled in from the song-detail endpoint.
+  static Future<List<Song>> _wyPlaylistSongs(String id) async {
+    final url = Uri.parse('https://music.163.com/api/v6/playlist/detail')
+        .replace(queryParameters: {'id': id});
+    final json = Api._m(
+      await Api._json(
+        url,
+        headers: Api._wyHeaders,
+        timeout: const Duration(seconds: 8),
+      ),
+    );
+    final playlist = Api._m(json['playlist']);
+    var songs = _wySongs(playlist['tracks']);
+    final trackIds = Api._l(playlist['trackIds'])
+        .map((e) => Api._s(Api._m(e)['id']))
+        .where((e) => e.isNotEmpty)
+        .toList();
+    if (trackIds.length > songs.length) {
+      final byId = {for (final s in songs) s.handle: s};
+      final missing = trackIds.where((t) => !byId.containsKey(t)).toList();
+      for (var i = 0; i < missing.length; i += 200) {
+        final batch = missing.sublist(i, min(i + 200, missing.length));
+        try {
+          final detailUrl = Uri.parse('https://music.163.com/api/song/detail/')
+              .replace(queryParameters: {'ids': '[${batch.join(',')}]'});
+          final detail = Api._m(
+            await Api._json(
+              detailUrl,
+              headers: Api._wyHeaders,
+              timeout: const Duration(seconds: 8),
+            ),
+          );
+          for (final song in _wySongs(detail['songs'])) {
+            byId[song.handle] = song;
+          }
+        } catch (_) {
+          break;
+        }
+      }
+      final ordered = <Song>[];
+      for (final trackId in trackIds) {
+        final song = byId[trackId];
+        if (song != null) ordered.add(song);
+      }
+      if (ordered.length > songs.length) songs = ordered;
+    }
+    return songs;
+  }
+
+  // -------------------------------- roam --------------------------------
+
+  /// Recommended / roam feed from line one's anonymous endpoints.
+  /// Returns an empty list when every source fails.
+  static Future<List<Song>> roam() async {
+    try {
+      final url = Uri.parse('https://music.163.com/api/personalized/newsong')
+          .replace(queryParameters: {'limit': '30'});
+      final json = Api._m(await Api._json(url, headers: Api._wyHeaders));
+      final songs = Api._l(json['result'])
+          .map((raw) => _wySong(Api._m(Api._m(raw)['song'])))
+          .where((s) => s.handle.isNotEmpty && s.name.isNotEmpty)
+          .toList();
+      if (songs.isNotEmpty) return songs..shuffle();
+    } catch (_) {}
+    try {
+      final json = Api._m(
+        await Api._json(
+          Uri.parse('https://music.163.com/api/toplist/detail'),
+          headers: Api._wyHeaders,
+        ),
+      );
+      final charts = Api._l(json['list']);
+      if (charts.isNotEmpty) {
+        final pick = Api._m(charts[Random().nextInt(min(charts.length, 8))]);
+        final songs = await _wyPlaylistSongs(Api._s(pick['id']));
+        if (songs.isNotEmpty) {
+          return (songs..shuffle()).take(30).toList();
+        }
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  // ------------------------------ comments ------------------------------
+
+  /// Line-one comments. Songs from other lines are matched to the same
+  /// song on line one first (tight name / artist / duration match).
+  static Future<List<SongComment>> comments(Song song) async {
+    try {
+      final id = song.line == Line.one
+          ? song.handle
+          : await _matchLineOneId(song);
+      if (id == null || id.isEmpty) return const [];
+      var rows = await _commentRows(
+        'https://music.163.com/api/v1/resource/comments/R_SO_4_$id',
+      );
+      if (rows.isEmpty) {
+        rows = await _commentRows(
+          'https://music.163.com/api/comment/music/$id',
+        );
+      }
+      return rows;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<List<SongComment>> _commentRows(String base) async {
+    try {
+      final url = Uri.parse(base)
+          .replace(queryParameters: {'limit': '50', 'offset': '0'});
+      final json = Api._m(
+        await Api._json(
+          url,
+          headers: Api._wyHeaders,
+          timeout: const Duration(seconds: 8),
+        ),
+      );
+      final seen = <String>{};
+      final out = <SongComment>[];
+      for (final raw in [
+        ...Api._l(json['hotComments']),
+        ...Api._l(json['comments']),
+      ]) {
+        final item = Api._m(raw);
+        final user = Api._m(item['user']);
+        final content = Api._s(item['content']).trim();
+        if (content.isEmpty) continue;
+        final key = '${Api._s(item['commentId'])}|$content';
+        if (!seen.add(key)) continue;
+        final avatar = Api._s(user['avatarUrl']);
+        out.add(
+          SongComment(
+            user: Api._s(user['nickname']).isEmpty
+                ? '听众'
+                : Api._s(user['nickname']),
+            content: content,
+            timeText: _timeText(item),
+            likedCount: Api._i(item['likedCount']),
+            avatar: avatar.isEmpty ? null : avatar,
+          ),
+        );
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static String _timeText(Map<String, dynamic> item) {
+    final given = Api._s(item['timeStr']);
+    if (given.isNotEmpty) return given;
+    final ms = Api._i(item['time']);
+    if (ms <= 0) return '';
+    final at = DateTime.fromMillisecondsSinceEpoch(ms);
+    final diff = DateTime.now().difference(at);
+    if (diff.inMinutes < 1) return '刚刚';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}分钟前';
+    if (diff.inHours < 24) return '${diff.inHours}小时前';
+    if (diff.inDays < 30) return '${diff.inDays}天前';
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${at.year}-${two(at.month)}-${two(at.day)}';
+  }
+
+  static Future<String?> _matchLineOneId(Song song) async {
+    final found = await Api._netease('${song.name} ${song.artist}');
+    Song? best;
+    var bestScore = 0;
+    for (final candidate in found) {
+      var score = 0;
+      if (_norm(candidate.name) == _norm(song.name)) {
+        score += 4;
+      } else if (_norm(candidate.name).contains(_norm(song.name)) ||
+          _norm(song.name).contains(_norm(candidate.name))) {
+        score += 2;
+      } else {
+        continue;
+      }
+      if (_artistOverlap(candidate.artist, song.artist)) score += 2;
+      if (song.durationMS > 0 && candidate.durationMS > 0) {
+        if ((candidate.durationMS - song.durationMS).abs() <= 5000) {
+          score += 2;
+        } else {
+          score -= 3;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate;
+      }
+    }
+    return bestScore >= 4 ? best?.handle : null;
+  }
+
+  // ------------------------------- import -------------------------------
+
+  /// Imports a playlist from a line-one / line-two / line-three link, a
+  /// short share link, or a plain-text list of song names (one per line,
+  /// at most 50, each matched by search).
+  static Future<Playlist> importAny(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) throw Exception('先粘贴歌单链接或歌名');
+
+    final urlMatch = RegExp(r'https?://[^\s，。；;]+').firstMatch(trimmed);
+    if (urlMatch != null) {
+      final link = urlMatch.group(0)!;
+      final direct = await _importLink(link);
+      if (direct != null) return direct;
+      final resolved = await _resolveShortLink(link);
+      if (resolved != null && resolved != link) {
+        final followed = await _importLink(resolved);
+        if (followed != null) return followed;
+      }
+      throw Exception('没认出这个歌单链接，换个链接试试');
+    }
+    if (trimmed.contains('music.163.com') ||
+        trimmed.contains('y.qq.com') ||
+        trimmed.contains('kugou.com')) {
+      final direct = await _importLink(trimmed);
+      if (direct != null) return direct;
+      throw Exception('没认出这个歌单链接，换个链接试试');
+    }
+    return _importTextList(trimmed);
+  }
+
+  static Future<Playlist?> _importLink(String link) async {
+    if (link.contains('music.163.com')) {
+      final id =
+          RegExp(r'playlist[/\?&#]id=(\d+)').firstMatch(link)?.group(1) ??
+          RegExp(r'playlist/(\d+)').firstMatch(link)?.group(1) ??
+          RegExp(r'(?<![A-Za-z])id=(\d+)').firstMatch(link)?.group(1);
+      if (id == null) return null;
+      final songs = await _wyPlaylistSongs(id);
+      if (songs.isEmpty) throw Exception('这个歌单暂时读不了，换个链接试试');
+      return Playlist(
+        id: '${DateTime.now().millisecondsSinceEpoch}',
+        name: '导入歌单',
+        songs: songs,
+      );
+    }
+    if (link.contains('y.qq.com')) {
+      final id =
+          RegExp(r'(?:playlist|playsquare|songlist)/(\d+)')
+              .firstMatch(link)
+              ?.group(1) ??
+          RegExp(r'(?:disstid|id)=(\d+)').firstMatch(link)?.group(1);
+      if (id == null) return null;
+      return _qqPlaylist(id);
+    }
+    if (link.contains('kugou.com')) {
+      final id =
+          RegExp(r'(?:special/single|songlist|plist/list)/(\d+)')
+              .firstMatch(link)
+              ?.group(1) ??
+          RegExp(r'(?:specialid|id)=(\d+)').firstMatch(link)?.group(1);
+      if (id == null) return null;
+      return _kgPlaylist(id);
+    }
+    return null;
+  }
+
+  /// Follows a short share link to its final address, or null.
+  static Future<String?> _resolveShortLink(String link) async {
+    final client = http.Client();
+    try {
+      final res = await client
+          .send(http.Request('GET', Uri.parse(link)))
+          .timeout(const Duration(seconds: 8));
+      await res.stream.drain<void>();
+      return res.request?.url.toString();
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
+  static Future<Playlist> _qqPlaylist(String id) async {
+    final url =
+        Uri.parse(
+          'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg',
+        ).replace(
+          queryParameters: {
+            'type': '1',
+            'json': '1',
+            'utf8': '1',
+            'onlysong': '0',
+            'new_format': '1',
+            'disstid': id,
+            'loginUin': '0',
+            'hostUin': '0',
+            'format': 'json',
+            'inCharset': 'utf8',
+            'outCharset': 'utf-8',
+            'notice': '0',
+            'platform': 'yqq.json',
+            'needNewCode': '0',
+          },
+        );
+    final json = Api._m(
+      await Api._json(
+        url,
+        headers: Api._txHeaders,
+        timeout: const Duration(seconds: 8),
+      ),
+    );
+    final cdlist = Api._l(json['cdlist']);
+    if (cdlist.isEmpty) throw Exception('这个歌单暂时读不了，换个链接试试');
+    final cd = Api._m(cdlist.first);
+    final songs = Api._l(cd['songlist'])
+        .map((raw) {
+          final item = Api._m(raw);
+          final album = Api._m(item['album']);
+          final albumMid = Api._s(album['mid']).isNotEmpty
+              ? Api._s(album['mid'])
+              : Api._s(item['albummid']);
+          final name = Api._s(item['name']).isNotEmpty
+              ? Api._s(item['name'])
+              : Api._s(item['songname']);
+          final handle = Api._s(item['mid']).isNotEmpty
+              ? Api._s(item['mid'])
+              : Api._s(item['songmid']);
+          return Song(
+            name: name,
+            artist: Api._l(item['singer'])
+                .map((a) => Api._s(Api._m(a)['name']))
+                .join(' / '),
+            album: Api._s(album['name']).isNotEmpty
+                ? Api._s(album['name'])
+                : Api._s(item['albumname']),
+            cover: albumMid.isEmpty
+                ? null
+                : 'https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumMid.jpg',
+            durationMS: Api._i(item['interval']) * 1000,
+            line: Line.two,
+            handle: handle,
+            numericID: Api._s(item['id']).isNotEmpty
+                ? Api._s(item['id'])
+                : Api._s(item['songid']),
+          );
+        })
+        .where((s) => s.handle.isNotEmpty && s.name.isNotEmpty)
+        .toList();
+    if (songs.isEmpty) throw Exception('这个歌单暂时读不了，换个链接试试');
+    final name = Api._s(cd['dissname']);
+    return Playlist(
+      id: '${DateTime.now().millisecondsSinceEpoch}',
+      name: name.isEmpty ? '导入歌单' : name,
+      songs: songs,
+    );
+  }
+
+  static Future<Playlist> _kgPlaylist(String id) async {
+    final songs = <Song>[];
+    final seen = <String>{};
+    var name = '';
+    for (var page = 1; page <= 10; page++) {
+      final url = Uri.parse('https://mobilecdn.kugou.com/api/v3/special/song')
+          .replace(
+            queryParameters: {
+              'specialid': id,
+              'page': '$page',
+              'pagesize': '100',
+              'plat': '2',
+              'version': '9108',
+            },
+          );
+      final json = Api._m(
+        await Api._json(url, timeout: const Duration(seconds: 8)),
+      );
+      final data = Api._m(json['data']);
+      if (name.isEmpty) {
+        name = Api._s(Api._m(data['special'])['specialname']).isNotEmpty
+            ? Api._s(Api._m(data['special'])['specialname'])
+            : Api._s(data['specialname']);
+      }
+      final rows = Api._l(data['info']);
+      var added = 0;
+      for (final raw in rows) {
+        final item = Api._m(raw);
+        final hash = Api._s(item['hash']).isNotEmpty
+            ? Api._s(item['hash'])
+            : Api._s(item['FileHash']);
+        if (hash.isEmpty || !seen.add(hash)) continue;
+        var title = Api._s(item['remark']).isNotEmpty
+            ? Api._s(item['remark'])
+            : Api._s(item['SongName']);
+        var artist = Api._s(item['SingerName']);
+        final filename = Api._s(item['filename']);
+        if (filename.contains(' - ')) {
+          final split = filename.indexOf(' - ');
+          if (artist.isEmpty) artist = filename.substring(0, split).trim();
+          if (title.isEmpty) title = filename.substring(split + 3).trim();
+        }
+        if (title.isEmpty) title = filename;
+        final cover = Api._s(item['Image']).replaceAll('{size}', '400');
+        songs.add(
+          Song(
+            name: title,
+            artist: artist,
+            album: Api._s(item['AlbumName']),
+            cover: cover.isEmpty ? null : cover,
+            durationMS: Api._i(item['duration'] ?? item['Duration']) * 1000,
+            line: Line.three,
+            handle: hash,
+          ),
+        );
+        added++;
+      }
+      if (rows.length < 100 || added == 0) break;
+    }
+    if (songs.isEmpty) throw Exception('这个歌单暂时读不了，换个链接试试');
+    return Playlist(
+      id: '${DateTime.now().millisecondsSinceEpoch}',
+      name: name.isEmpty ? '导入歌单' : name,
+      songs: songs,
+    );
+  }
+
+  static Future<Playlist> _importTextList(String text) async {
+    final lines = <String>[];
+    final seen = <String>{};
+    for (final raw in text.split(RegExp(r'[\r\n]+'))) {
+      final line = raw
+          .trim()
+          .replaceFirst(RegExp(r'^\d+\s*[.、)）:：-]\s*'), '')
+          .replaceFirst(RegExp(r'^[-•·*]\s*'), '')
+          .trim();
+      if (line.isEmpty || !seen.add(line)) continue;
+      lines.add(line);
+      if (lines.length >= 50) break;
+    }
+    if (lines.isEmpty) throw Exception('先粘贴歌单链接或歌名');
+
+    final picked = List<Song?>.filled(lines.length, null);
+    for (var i = 0; i < lines.length; i += 5) {
+      final end = min(i + 5, lines.length);
+      final batch = await Future.wait(
+        lines.sublist(i, end).map((line) async {
+          try {
+            final found = await Api.search(line);
+            return _bestMatch(line, found);
+          } catch (_) {
+            return null;
+          }
+        }),
+      );
+      for (var j = 0; j < batch.length; j++) {
+        picked[i + j] = batch[j];
+      }
+    }
+    final songs = picked.whereType<Song>().toList();
+    if (songs.isEmpty) throw Exception('这些歌名没搜到，检查一下再试');
+    return Playlist(
+      id: '${DateTime.now().millisecondsSinceEpoch}',
+      name: '导入歌单',
+      songs: songs,
+    );
+  }
+
+  static Song? _bestMatch(String line, List<Song> found) {
+    if (found.isEmpty) return null;
+    var title = line;
+    var artist = '';
+    final dash = line.indexOf(' - ');
+    if (dash > 0) {
+      title = line.substring(0, dash).trim();
+      artist = line.substring(dash + 3).trim();
+    }
+    Song? best;
+    var bestScore = -1;
+    for (final song in found) {
+      var score = 0;
+      if (_norm(song.name) == _norm(title)) {
+        score += 4;
+      } else if (_norm(song.name).contains(_norm(title)) ||
+          _norm(title).contains(_norm(song.name))) {
+        score += 2;
+      }
+      if (artist.isNotEmpty && _artistOverlap(song.artist, artist)) {
+        score += 3;
+      }
+      if (_norm(line).contains(_norm(song.artist)) && song.artist.isNotEmpty) {
+        score += 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = song;
+      }
+    }
+    return best;
+  }
+
+  // ------------------------- config / update ----------------------------
+
+  /// Pulls the published line config and returns its version label
+  /// (for example `v8`). Throws when the config cannot be read.
+  static Future<String> updateLineConfig() async {
+    final json = Api._m(
+      await Api._json(
+        Uri.parse(
+          'https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json',
+        ),
+        headers: const {'User-Agent': 'Soda'},
+        timeout: const Duration(seconds: 10),
+      ),
+    );
+    final version =
+        json['version'] ??
+        Api._m(json['config'])['version'] ??
+        Api._m(json['payload'])['version'];
+    final label = Api._s(version).trim();
+    if (label.isEmpty) throw Exception('线路配置里没有版本号');
+    return label.startsWith('v') ? label : 'v$label';
+  }
+
+  /// Latest published release tag, or null when there is none / the
+  /// check fails.
+  static Future<String?> checkUpdate() async {
+    try {
+      final json = Api._m(
+        await Api._json(
+          Uri.parse(
+            'https://api.github.com/repos/lauranthao/Soda/releases/latest',
+          ),
+          headers: const {
+            'Accept': 'application/vnd.github+json',
+            'User-Agent': 'Soda',
+          },
+          timeout: const Duration(seconds: 10),
+        ),
+      );
+      final tag = Api._s(json['tag_name']).trim();
+      return tag.isEmpty ? null : tag;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ------------------------------ matching ------------------------------
+
+  static String _norm(String value) => value.toLowerCase().replaceAll(
+    RegExp(
+      r'[\s\-_·•/\\()（）\[\]「」『』《》<>:：;；,，.。!！?？'
+      "'\"“”‘’&+]",
+    ),
+    '',
+  );
+
+  static bool _artistOverlap(String a, String b) {
+    final left = a
+        .split(RegExp(r'[/、,&]'))
+        .map(_norm)
+        .where((e) => e.isNotEmpty);
+    final right = b
+        .split(RegExp(r'[/、,&]'))
+        .map(_norm)
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    return left.any(
+      (name) => right.any(
+        (other) =>
+            name == other || name.contains(other) || other.contains(name),
+      ),
+    );
+  }
+}
