@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, flutter]
   workflow_dispatch:
 
 jobs:
@@ -18,6 +18,12 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Generate platform folders
+        shell: bash
+        run: |
+          cp pubspec.yaml /tmp/pubspec.bak && cp -r lib /tmp/lib.bak && cp -r test /tmp/test.bak
+          flutter create --platforms=android,windows --project-name soda --org com.haostudio .
+          cp /tmp/pubspec.bak pubspec.yaml && rm -rf lib test && cp -r /tmp/lib.bak lib && cp -r /tmp/test.bak test
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
@@ -35,6 +41,12 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Generate platform folders
+        shell: bash
+        run: |
+          cp pubspec.yaml /tmp/pubspec.bak && cp -r lib /tmp/lib.bak && cp -r test /tmp/test.bak
+          flutter create --platforms=android,windows --project-name soda --org com.haostudio .
+          cp /tmp/pubspec.bak pubspec.yaml && rm -rf lib test && cp -r /tmp/lib.bak lib && cp -r /tmp/test.bak test
       - run: flutter pub get
       - run: flutter build windows --release
       - name: Zip Windows build
