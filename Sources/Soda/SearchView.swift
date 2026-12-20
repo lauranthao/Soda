@@ -35,7 +35,7 @@ struct SearchView: View {
     private var isFixture = false
     init(fixtureKeyword: String? = nil, fixtureResults: [Song] = [],
          fixtureArtists: [ArtistHit] = [], fixtureAlbums: [AlbumHit] = [],
-         fixturePlaylists: [PlaylistHit] = []) {
+         fixturePlaylists: [PlaylistHit] = [], fixtureHotWords: [String] = []) {
         guard let fixtureKeyword else { return }
         isFixture = true
         _keyword = State(initialValue: fixtureKeyword)
@@ -44,7 +44,8 @@ struct SearchView: View {
         _artists = State(initialValue: fixtureArtists)
         _albums = State(initialValue: fixtureAlbums)
         _playlists = State(initialValue: fixturePlaylists)
-        _searched = State(initialValue: true)
+        _searched = State(initialValue: !fixtureKeyword.isEmpty)
+        _hotWords = State(initialValue: fixtureHotWords)
         _hotLoaded = State(initialValue: true)
     }
     var body: some View {

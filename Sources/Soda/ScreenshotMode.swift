@@ -142,7 +142,8 @@ struct ScreenshotPageView: View {
             case "import": ImportView()
             case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Taylor Swift", cover: nil, detail: "歌手"), fixtureSongs: Self.songs) }
             case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: nil, detail: "专辑"), fixtureSongs: Self.songs) }
-            case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "Cruel Summer", cover: nil, detail: "歌单")) }
+            case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "Cruel Summer", cover: nil, detail: "歌单"), fixtureSongs: Self.songs) }
+            case "hotsearch": SearchView(fixtureKeyword: "", fixtureHotWords: Array(repeating: "Cruel Summer", count: 8))
             case "comments": CommentsView(song: Self.songs[0], fixtureComments: Self.comments)
             case "report": NavigationStack { ReportView() }
             case "diagnostics": NavigationStack { DiagnosticsView() }
@@ -160,7 +161,19 @@ struct ScreenshotPageView: View {
     private func installFixture() {
         if library.liked.isEmpty { library.liked = Self.songs }
         if library.recent.isEmpty { library.recent = Self.songs }
-        if library.downloads.isEmpty { library.downloads = Array(Self.songs.prefix(2)) }
+        if library.downloads.isEmpty {
+            // Real local files so downloads/offline pages list them.
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Downloads")
+            try? FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+            library.downloads = Self.songs.prefix(2).enumerated().map { index, song in
+                var song = song
+                let name = "cruel-summer-\(index + 1).m4a"
+                try? Data().write(to: docs.appendingPathComponent(name))
+                song.localFile = name
+                return song
+            }
+        }
         if library.playlists.isEmpty {
             library.playlists = [Playlist(id: "shot-list", name: "Cruel Summer", songs: Self.songs)]
         }

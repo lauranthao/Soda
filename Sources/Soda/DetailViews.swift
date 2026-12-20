@@ -93,8 +93,16 @@ struct AlbumView: View {
 struct PlaylistHitView: View {
     @EnvironmentObject var library: Library
     let hit: PlaylistHit
+    /// Screenshot fixture: when set, no network load runs.
+    var fixtureSongs: [Song]? = nil
     @State private var songs: [Song] = []
     @State private var loading = true
+    init(hit: PlaylistHit, fixtureSongs: [Song]? = nil) {
+        self.hit = hit
+        self.fixtureSongs = fixtureSongs
+        _songs = State(initialValue: fixtureSongs ?? [])
+        _loading = State(initialValue: fixtureSongs == nil)
+    }
     @State private var saved = false
     var body: some View {
         Group {
@@ -123,6 +131,7 @@ struct PlaylistHitView: View {
         .ambientBackground()
         .navigationTitle(hit.name)
         .task {
+            guard fixtureSongs == nil else { return }
             songs = (try? await SearchService.neteasePlaylist(hit.id))?.songs ?? []
             loading = false
         }
