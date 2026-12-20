@@ -29,6 +29,16 @@ struct LibraryView: View {
     @State private var importTotal = 0
     @State private var showCoverPicker = false
     @State private var coverItem: PhotosPickerItem?
+    // One route value for the whole quick-action grid. Four
+    // NavigationLinks inside a single List row share the row's
+    // activation: one tap pushed several destinations at once
+    // (wrong page, or every page stacked). Buttons set exactly
+    // one route and a single navigationDestination pushes it.
+    private enum LibraryRoute: String, Identifiable {
+        case liked, recent, downloads, report
+        var id: String { rawValue }
+    }
+    @State private var route: LibraryRoute?
     var body: some View {
         NavigationStack {
             List {
@@ -38,17 +48,21 @@ struct LibraryView: View {
                                        subtitle: "喜欢、歌单、下载和本地音乐都在这里。")
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: SodaSpacing.md),
                                             GridItem(.flexible(), spacing: SodaSpacing.md)], spacing: SodaSpacing.md) {
-                            NavigationLink { SongListView(title: "我喜欢的音乐", songs: library.liked) } label: {
+                            Button { route = .liked } label: {
                                 SodaQuickAction(title: "我喜欢的音乐", detail: "点亮的歌曲", icon: "heart.fill", count: library.liked.count, emphasized: true)
+                                    .contentShape(Rectangle())
                             }.buttonStyle(.plain)
-                            NavigationLink { SongListView(title: "最近播放", songs: library.recent) } label: {
+                            Button { route = .recent } label: {
                                 SodaQuickAction(title: "最近播放", detail: "刚刚听过", icon: "clock.fill", count: library.recent.count)
+                                    .contentShape(Rectangle())
                             }.buttonStyle(.plain)
-                            NavigationLink { DownloadsView() } label: {
+                            Button { route = .downloads } label: {
                                 SodaQuickAction(title: "已下载 / 本地", detail: "断网也能听", icon: "arrow.down.circle.fill", count: library.downloads.count)
+                                    .contentShape(Rectangle())
                             }.buttonStyle(.plain)
-                            NavigationLink { ReportView() } label: {
+                            Button { route = .report } label: {
                                 SodaQuickAction(title: "听歌报告", detail: "你的听歌足迹", icon: "chart.bar.fill")
+                                    .contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }
                     }
@@ -64,7 +78,7 @@ struct LibraryView: View {
                             .listRowSeparator(.hidden)
                     }
                     ForEach(library.playlists) { playlist in
-                        NavigationLink { SongListView(title: playlist.name, songs: playlist.songs) } label: {
+                        NavigationLink { SongListView(title: playlist.name, songs: playlist.songs, live: .playlist(playlist.id)) } label: {
                             HStack(spacing: 12) {
                                 if let coverFile = playlist.coverFile {
                                     // Cached loader, not a synchronous
@@ -156,6 +170,18 @@ struct LibraryView: View {
             }
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(item: $route) { route in
+                switch route {
+                case .liked:
+                    SongListView(title: "我喜欢的音乐", songs: library.liked, live: .liked)
+                case .recent:
+                    SongListView(title: "最近播放", songs: library.recent, live: .recent)
+                case .downloads:
+                    DownloadsView()
+                case .report:
+                    ReportView()
+                }
+            }
             .sheet(isPresented: $showImport) { ImportView() }
             .photosPicker(isPresented: $showCoverPicker, selection: $coverItem, matching: .images)
             .onChange(of: coverItem) { item in
@@ -367,6 +393,31 @@ struct SongListView: View {
     @State private var downloadTotal = 0
     @State private var message: String?
     let title: String; let songs: [Song]
+    // Library-backed lists must read current library data, not
+    // the snapshot captured when the row was tapped: unliking or
+    // adding a song inside the page otherwise never shows until
+    // the page is reopened. Search/album/artist pages keep the
+    // static list they were handed.
+    enum LiveSource {
+        case liked, recent, playlist(String)
+    }
+    var live: LiveSource? = nil
+    private var liveSongs: [Song] {
+        switch live {
+        case .liked: return library.liked
+        case .recent: return library.recent
+        case .playlist(let id):
+            return library.playlists.first { $0.id == id }?.songs ?? []
+        case nil: return songs
+        }
+    }
+    private var displayTitle: String {
+        if case .playlist(let id) = live,
+           let name = library.playlists.first(where: { $0.id == id })?.name {
+            return name
+        }
+        return title
+    }
     var cover: String? = nil
     var subtitle: String? = nil
     var circular = false
@@ -374,16 +425,16 @@ struct SongListView: View {
     var loadingMore = false
     var body: some View {
         Group {
-            if songs.isEmpty {
+            if liveSongs.isEmpty {
                 SodaEmptyState(title: "还没有歌曲", icon: "music.note", message: "收藏或添加歌曲后会出现在这里。").frame(maxHeight: .infinity)
             } else {
                 List {
                     Section {
-                        DetailHero(cover: cover ?? songs.first?.cover, title: title,
+                        DetailHero(cover: cover ?? liveSongs.first?.cover, title: displayTitle,
                                    subtitle: subtitle,
-                                   metadata: "\(songs.count) 首歌曲",
+                                   metadata: "\(liveSongs.count) 首歌曲",
                                    circular: circular) {
-                            PlayShuffleActions(songs: songs)
+                            PlayShuffleActions(songs: liveSongs)
                         }
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets())
@@ -391,7 +442,7 @@ struct SongListView: View {
                     .listRowBackground(Color.clear)
                     if downloading {
                         Section {
-                            let current = max(0, songs.compactMap { player.downloadProgress[$0.id] }.first ?? 0)
+                            let current = max(0, liveSongs.compactMap { player.downloadProgress[$0.id] }.first ?? 0)
                             let overall = downloadTotal > 0
                                 ? (Double(downloadDone) + current) / Double(downloadTotal) : 0
                             VStack(alignment: .leading, spacing: 6) {
@@ -409,16 +460,19 @@ struct SongListView: View {
                         .listRowBackground(Color.clear)
                     }
                     Section {
-                        SodaSectionHeader(title: albumStyle ? "曲目" : "歌曲", subtitle: "共 \(songs.count) 首，点一首直接播放")
+                        SodaSectionHeader(title: albumStyle ? "曲目" : "歌曲", subtitle: "共 \(liveSongs.count) 首，点一首直接播放")
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: SodaSpacing.md, leading: SodaLayout.inset,
                                                       bottom: SodaSpacing.sm, trailing: SodaLayout.inset))
                         if albumStyle {
-                            ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
-                                SongRow(song: song, list: songs, index: i + 1)
+                            ForEach(Array(liveSongs.enumerated()),
+                                    id: \.offset) { i, song in
+                                SongRow(song: song, list: liveSongs, index: i + 1)
                             }
                         } else {
-                            ForEach(songs) { song in SongRow(song: song, list: songs) }
+                            ForEach(Array(liveSongs.enumerated()), id: \.offset) { _, song in
+                                SongRow(song: song, list: liveSongs)
+                            }
                         }
                     }
                     .listRowBackground(Color.clear)
@@ -439,14 +493,14 @@ struct SongListView: View {
             }
         }
         .ambientBackground()
-        .navigationTitle(title)
+        .navigationTitle(displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if albumStyle {
                         Button {
-                            library.addPlaylist(name: title, songs: songs)
+                            library.addPlaylist(name: displayTitle, songs: liveSongs)
                             message = "整张专辑已收藏到我的歌单"
                         } label: { Label("收藏整张专辑", systemImage: "heart") }
                     }
@@ -462,7 +516,7 @@ struct SongListView: View {
         } message: { Text(message ?? "") }
     }
     private func batchDownload() {
-        let pending = songs.filter { song in
+        let pending = liveSongs.filter { song in
             song.localFile == nil && !library.downloads.contains { $0.id == song.id }
         }
         guard !pending.isEmpty else { message = "这个歌单已经全部下载过了"; return }
@@ -497,7 +551,7 @@ struct DownloadsView: View {
                     .listRowBackground(Color.clear)
                     if !library.downloads.isEmpty {
                         Section {
-                            ForEach(library.downloads) { song in SongRow(song: song, list: library.downloads) }
+                            ForEach(Array(library.downloads.enumerated()), id: \.offset) { _, song in SongRow(song: song, list: library.downloads) }
                         } header: { SodaSectionHeader(title: "已下载 / 本地", subtitle: "共 \(library.downloads.count) 首").textCase(nil) }
                         .listRowBackground(Color.clear)
                     }
@@ -507,7 +561,7 @@ struct DownloadsView: View {
                 SodaEmptyState(title: "还没有本地歌曲", icon: "arrow.down.circle", message: "下载的歌和导入的音频都在这里，断网也能听。").frame(maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(library.downloads) { song in SongRow(song: song, list: library.downloads) }
+                    ForEach(Array(library.downloads.enumerated()), id: \.offset) { _, song in SongRow(song: song, list: library.downloads) }
                         .onDelete { offsets in
                             let songs = offsets.map { library.downloads[$0] }
                             songs.forEach { library.deleteDownload($0) }
