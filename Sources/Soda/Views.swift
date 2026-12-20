@@ -5390,6 +5390,19 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    HStack {
+                        Text("配置校验").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(NativeSourceProvider.lastConfigurationValidation == nil
+                             ? "内置配置" : "已通过地址校验")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(role: .destructive) {
+                        sourceConfig = NativeSourceConfig.resetToDefaults()
+                        message = "已恢复内置线路配置 v\(sourceConfig.version)，点更新线路配置可重新拉取。"
+                    } label: {
+                        Text("恢复内置线路配置")
+                    }
                     Button {
                         checkLines()
                     } label: {

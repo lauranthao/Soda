@@ -213,6 +213,64 @@ struct NativeSourceConfig: Codable, Sendable {
         return copy
     }
 
+    /// Hosts a published configuration may point requests at.
+    /// Exact hosts for third-party routes, suffixes for the
+    /// services whose subdomains rotate. Anything else falls
+    /// back to the built-in address, so a replaced mirror or a
+    /// tampered configuration cannot redirect search terms or
+    /// track identifiers to an unlisted host. A genuinely new
+    /// third-party host needs an app update to register here;
+    /// that trade is deliberate until signed configuration
+    /// lands.
+    static let allowedHostSuffixes: [String] = [
+        "music.163.com", "y.qq.com", "u.y.qq.com", "y.gtimg.cn",
+        "qq.com", "kugou.com", "kuwo.cn", "douyin.com",
+        "migu.cn", "bilibili.com", "spotify.com", "youtube.com",
+        "music-api.gdstudio.xyz", "api.vkeys.cn",
+        "haitangw.cc", "haitangw.net",
+        "hao-music-source.hao030610.workers.dev",
+    ]
+    static let allowedMirrorHosts: Set<String> = [
+        "gh-proxy.com", "cdn.jsdelivr.net", "fastly.jsdelivr.net",
+        "ghfast.top", "lauranthao.github.io",
+        "raw.githubusercontent.com",
+    ]
+
+    static func isAllowedHost(_ host: String) -> Bool {
+        let lowered = host.lowercased()
+        guard !lowered.isEmpty, lowered.count <= 253,
+              !lowered.contains(".."),
+              lowered.range(of: "^[a-z0-9.-]+$", options: .regularExpression) != nil,
+              lowered.contains(".")
+        else { return false }
+        // Bare addresses and local names are never line hosts.
+        if lowered == "localhost" || lowered.hasSuffix(".local") { return false }
+        let parts = lowered.split(separator: ".")
+        if parts.count == 4, parts.allSatisfy({ Int($0) != nil }) { return false }
+        return allowedHostSuffixes.contains {
+            lowered == $0 || lowered.hasSuffix("." + $0)
+        }
+    }
+
+    /// An endpoint is followed only when it is https, carries no
+    /// embedded credentials, uses the default port, and its host
+    /// is on the allowlist. The {host} placeholder is filled from
+    /// the parser host list, which is allowlist-checked itself.
+    static func isAllowedEndpoint(_ value: String) -> Bool {
+        guard value.hasPrefix("https://"), value.count <= 500 else { return false }
+        let probe = value
+            .replacingOccurrences(of: "{host}", with: "music.haitangw.cc")
+            .replacingOccurrences(of: "{id}", with: "1")
+            .replacingOccurrences(of: "{mid}", with: "1")
+        guard let components = URLComponents(string: probe),
+              components.scheme == "https",
+              components.user == nil, components.password == nil,
+              components.port == nil || components.port == 443,
+              let host = components.host
+        else { return false }
+        return isAllowedHost(host)
+    }
+
     var clamped: NativeSourceConfig {
         var copy = self
         copy.version = max(0, version)
@@ -227,15 +285,10 @@ struct NativeSourceConfig: Codable, Sendable {
         copy.tierHoldMS = min(5000, max(0, tierHoldMS))
         copy.preresolveLeadSeconds = min(120, max(5, preresolveLeadSeconds))
         copy.cacheMinutes = min(60, max(1, cacheMinutes))
-        // Only https endpoints are ever followed; anything else
-        // falls back to the built-in address for that key.
+        // Only allowlisted https endpoints are ever followed;
+        // anything else falls back to the built-in address.
         for (key, value) in copy.endpoints {
-            let probe = value
-                .replacingOccurrences(of: "{host}", with: "example.com")
-                .replacingOccurrences(of: "{id}", with: "1")
-                .replacingOccurrences(of: "{mid}", with: "1")
-            if !value.hasPrefix("https://") || value.count > 500
-                || URL(string: probe) == nil {
+            if key.count > 40 || !Self.isAllowedEndpoint(value) {
                 if let fallback = NativeSourceConfig.defaults.endpoints[key] {
                     copy.endpoints[key] = fallback
                 } else {
@@ -243,16 +296,45 @@ struct NativeSourceConfig: Codable, Sendable {
                 }
             }
         }
+        // Credential-bearing fields never arrive by configuration.
+        let bannedFields: Set<String> = ["authorization", "cookie", "proxy-authorization"]
         copy.query = query.filter { $0.key.count <= 40 }
-            .mapValues { $0.filter { $0.key.count <= 60 && $0.value.count <= 300 } }
+            .mapValues { $0.filter {
+                $0.key.count <= 60 && $0.value.count <= 300
+                    && !bannedFields.contains($0.key.lowercased())
+                    && !$0.value.contains("\r") && !$0.value.contains("\n")
+            } }
         copy.headers = headers.filter { $0.key.count <= 40 }
-            .mapValues { $0.filter { $0.key.count <= 60 && $0.value.count <= 500 } }
+            .mapValues { $0.filter {
+                $0.key.count <= 60 && $0.value.count <= 500
+                    && !bannedFields.contains($0.key.lowercased())
+                    && !$0.value.contains("\r") && !$0.value.contains("\n")
+            } }
         copy.tiers = tiers.mapValues {
             $0.filter { $0.value.count <= 60 }
         }
         copy.lists = lists.mapValues {
             Array($0.filter { !$0.isEmpty && $0.count <= 500 }.prefix(24))
         }
+        // Host-bearing lists get the same allowlist treatment;
+        // an emptied list falls back to the built-in one through
+        // list(_:_:) at the call site.
+        if let hosts = copy.lists["parserHosts"] {
+            copy.lists["parserHosts"] = hosts.filter { Self.isAllowedHost($0) }
+        }
+        if let mirrors = copy.lists["configMirrors"] {
+            copy.lists["configMirrors"] = mirrors.filter { value in
+                guard value.hasPrefix("https://"),
+                      let host = URLComponents(string: value)?.host
+                else { return false }
+                return Self.allowedMirrorHosts.contains(host.lowercased())
+            }
+        }
+        if let cdn = copy.lists["qqCDN"] {
+            copy.lists["qqCDN"] = cdn.filter { Self.isAllowedEndpoint($0) }
+        }
+        copy.probe = probe.filter { $0.key.count <= 40 }
+            .mapValues { $0.filter { $0.key.count <= 40 && $0.value.count <= 200 } }
         copy.timeouts = timeouts.mapValues { min(60_000, max(500, $0)) }
         copy.numbers = numbers.mapValues { min(10_000_000, max(0, $0)) }
         copy.aliases = aliases.filter { $0.key.count <= 80 && $0.value.count <= 80 }
@@ -260,9 +342,21 @@ struct NativeSourceConfig: Codable, Sendable {
     }
 
     func save() {
+        // Version only moves forward: a stale mirror answering
+        // late can never roll the stored configuration back.
+        guard version >= NativeSourceConfig.current.version else { return }
         if let data = try? JSONEncoder().encode(clamped) {
             UserDefaults.standard.set(data, forKey: Self.key)
         }
+    }
+
+    /// Drop the stored configuration and return to the built-in
+    /// defaults; the settings page offers this when an update
+    /// left the lines worse than they were.
+    @discardableResult
+    static func resetToDefaults() -> NativeSourceConfig {
+        UserDefaults.standard.removeObject(forKey: key)
+        return .defaults
     }
 
     // MARK: - Accessors used by every line
@@ -1919,16 +2013,42 @@ struct NativeSourceProvider {
     }
     private static let lastUpdateKey = "nativeSource.lastUpdatedAt"
     private static let lastLinesKey = "nativeSource.lines"
+    private static let lastValidatedKey = "nativeSource.lastValidatedAt"
 
     static var lastConfigurationUpdate: Date? {
         let stamp = UserDefaults.standard.double(forKey: lastUpdateKey)
         return stamp > 0 ? Date(timeIntervalSince1970: stamp) : nil
     }
 
+    /// When a fetched configuration last passed validation
+    /// (version, size and host allowlist) and was stored.
+    static var lastConfigurationValidation: Date? {
+        let stamp = UserDefaults.standard.double(forKey: lastValidatedKey)
+        return stamp > 0 ? Date(timeIntervalSince1970: stamp) : nil
+    }
+
     /// Fetches the line configuration the update service publishes and
     /// records when it was checked. A failure throws with the reason;
     /// nothing is recorded as updated unless the service answered.
+    /// Launch, settings and retry can all ask at once; one
+    /// in-flight refresh serves every caller.
+    private actor ConfigRefreshGate {
+        static let shared = ConfigRefreshGate()
+        private var inFlight: Task<NativeSourceUpdate, Error>?
+        func run() async throws -> NativeSourceUpdate {
+            if let inFlight { return try await inFlight.value }
+            let task = Task { try await NativeSourceProvider.refreshConfigurationOnce() }
+            inFlight = task
+            defer { inFlight = nil }
+            return try await task.value
+        }
+    }
+
     static func refreshConfiguration() async throws -> NativeSourceUpdate {
+        try await ConfigRefreshGate.shared.run()
+    }
+
+    private static func refreshConfigurationOnce() async throws -> NativeSourceUpdate {
         var data: [String: Any]?
         var bestVersion = NativeSourceConfig.current.version
         var lastError: Error?
@@ -1941,11 +2061,18 @@ struct NativeSourceProvider {
                       (candidate["ok"] as? Bool) == true,
                       !array(candidate["sources"]).isEmpty
                 else { continue }
-                var version = NativeSourceConfig.current.version
-                if let raw = dict(candidate["config"]),
-                   let rawVersion = number(raw["version"]) {
-                    version = Int(rawVersion)
-                }
+                // A configuration is small; anything oversized is
+                // not one, whatever the mirror claims.
+                if let size = try? JSONSerialization.data(withJSONObject: candidate).count,
+                   size > 512 * 1024 { continue }
+                // An unversioned or implausibly versioned config
+                // object never overwrites the stored one.
+                guard let raw = dict(candidate["config"]),
+                      let rawVersion = number(raw["version"]),
+                      rawVersion >= 0, rawVersion <= 100_000,
+                      rawVersion == rawVersion.rounded()
+                else { continue }
+                let version = Int(rawVersion)
                 if version < NativeSourceConfig.current.version {
                     continue
                 }
@@ -1992,6 +2119,8 @@ struct NativeSourceProvider {
                    NativeSourceConfig.self, from: mergedData) {
                 config = decoded.clamped
                 config.save()
+                UserDefaults.standard.set(
+                    Date().timeIntervalSince1970, forKey: lastValidatedKey)
             }
         }
         let now = Date()

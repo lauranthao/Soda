@@ -22,3 +22,59 @@ final class SodaTests: XCTestCase {
         XCTAssertEqual(Quality.master.name, "母带")
     }
 }
+
+final class NativeSourceConfigTests: XCTestCase {
+    func testDefaultEndpointsAllAllowlisted() {
+        for (key, value) in NativeSourceConfig.defaults.endpoints {
+            XCTAssertTrue(NativeSourceConfig.isAllowedEndpoint(value), key)
+        }
+        XCTAssertEqual(NativeSourceConfig.defaults.clamped.endpoints,
+                       NativeSourceConfig.defaults.endpoints)
+    }
+    func testUnknownHostFallsBackToDefault() {
+        var config = NativeSourceConfig.defaults
+        config.endpoints["wySearch"] = "https://evil.example.com/api"
+        XCTAssertEqual(config.clamped.endpoints["wySearch"],
+                       NativeSourceConfig.defaults.endpoints["wySearch"])
+    }
+    func testHttpUserinfoAndPortRejected() {
+        XCTAssertFalse(NativeSourceConfig.isAllowedEndpoint("http://music.163.com/api"))
+        XCTAssertFalse(NativeSourceConfig.isAllowedEndpoint("https://user@music.163.com/api"))
+        XCTAssertFalse(NativeSourceConfig.isAllowedEndpoint("https://music.163.com:8443/api"))
+        XCTAssertFalse(NativeSourceConfig.isAllowedEndpoint("https://127.0.0.1/api"))
+        XCTAssertTrue(NativeSourceConfig.isAllowedEndpoint("https://music.163.com/api"))
+    }
+    func testCredentialHeadersStripped() {
+        var config = NativeSourceConfig.defaults
+        config.headers["wy"] = ["Referer": "https://music.163.com/",
+                                "Authorization": "Bearer x", "Cookie": "a=b"]
+        let clamped = config.clamped
+        XCTAssertNil(clamped.headers["wy"]?["Authorization"])
+        XCTAssertNil(clamped.headers["wy"]?["Cookie"])
+        XCTAssertNotNil(clamped.headers["wy"]?["Referer"])
+    }
+    func testUnknownMirrorAndParserHostDropped() {
+        var config = NativeSourceConfig.defaults
+        config.lists["configMirrors"] = ["https://evil.example.com/c.json",
+                                         "https://raw.githubusercontent.com/a/b.json"]
+        config.lists["parserHosts"] = ["evil.example.com", "music.haitangw.cc"]
+        let clamped = config.clamped
+        XCTAssertEqual(clamped.lists["configMirrors"],
+                       ["https://raw.githubusercontent.com/a/b.json"])
+        XCTAssertEqual(clamped.lists["parserHosts"], ["music.haitangw.cc"])
+    }
+    func testVersionNeverRollsBack() {
+        NativeSourceConfig.resetToDefaults()
+        var newer = NativeSourceConfig.defaults
+        newer.version = NativeSourceConfig.defaults.version + 5
+        newer.save()
+        XCTAssertEqual(NativeSourceConfig.current.version, newer.version)
+        var older = NativeSourceConfig.defaults
+        older.version = NativeSourceConfig.defaults.version
+        older.save()
+        XCTAssertEqual(NativeSourceConfig.current.version, newer.version)
+        NativeSourceConfig.resetToDefaults()
+        XCTAssertEqual(NativeSourceConfig.current.version,
+                       NativeSourceConfig.defaults.version)
+    }
+}
