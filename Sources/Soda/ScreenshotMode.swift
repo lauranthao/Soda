@@ -74,7 +74,7 @@ struct ScreenshotModeView: View {
         ZStack {
             background
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
-                SodaPageHeader(eyebrow: "Soda UI 2.0", title: "Cruel Summer",
+                SodaPageHeader(eyebrow: "Soda UI 3.0", title: "Cruel Summer",
                                subtitle: "\(styleName)歌词 · Taylor Swift")
                 LyricsView(presentation: style, tint: tint)
                     .padding(.horizontal, SodaLayout.inset)

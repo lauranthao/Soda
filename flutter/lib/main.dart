@@ -4826,8 +4826,10 @@ class _PlayerPageState extends State<PlayerPage> {
                           key: const ValueKey('lyrics'),
                           child: SizedBox(
                             width: controlsWidth,
-                            child: LyricsView(
-                                store: widget.store, player: widget.player),
+                            child: ClipRect(
+                              child: LyricsView(
+                                  store: widget.store, player: widget.player),
+                            ),
                           ),
                         )
                       : Center(
@@ -4849,6 +4851,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         ),
                 ),
               ),
+              const SizedBox(height: 12),
               Center(
                 child: SizedBox(
                   width: controlsWidth,
