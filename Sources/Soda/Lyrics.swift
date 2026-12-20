@@ -530,6 +530,11 @@ struct LyricsView: View {
                     guard !browsing else { return }
                     follow(index, proxy: proxy, animated: true)
                 }
+                .onChange(of: player.lyrics.lines.count) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        if !browsing { follow(activeIndex, proxy: proxy, animated: false) }
+                    }
+                }
                 .onChange(of: player.current?.id) { _ in
                     browsing = false
                     seekTarget = nil
