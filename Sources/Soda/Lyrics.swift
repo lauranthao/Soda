@@ -684,9 +684,7 @@ struct LyricsView: View {
               }
               .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
             }
-            .padding(presentation == .glass && isActive ? 18 : 0)
-            .background { if presentation == .glass && isActive { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial).overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.25), lineWidth: 0.5)) } }
-            .overlay(alignment: .bottom) { if presentation == .vinyl || presentation == .turntable { Rectangle().fill(tint.opacity(0.12)).frame(height: 0.5) } }
+            .modifier(LyricRowDecoration(presentation: presentation, isActive: isActive, tint: tint))
             .foregroundStyle(tint)
             .multilineTextAlignment(presentation.centered ? .center : .leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -732,15 +730,21 @@ private struct LyricMainText: View {
     let fontSize: CGFloat
     var tint: Color = .white
     var serif: Bool = false
-    var presentation: LyricsPresentationStyle = .classic
-
+    var karaoke: Bool = false
+    var now: TimeInterval = 0
     private var size: CGFloat { line.isBackground ? fontSize * 0.72 : fontSize }
-
     var body: some View {
-        Text(line.text.isEmpty ? "♪" : line.text)
-            .font(.system(size: size, weight: .bold,
-                          design: serif ? .serif : .default))
-            .foregroundStyle(tint)
+        if karaoke, isActive, line.hasWordTiming, let words = line.words, !words.isEmpty {
+            words.reduce(Text("")) { acc, word in
+                let sung = now >= word.end
+                let current = now >= word.start && now < word.end
+                return acc + Text(word.text).foregroundStyle(current ? sodaLight : tint.opacity(sung ? 1 : 0.35))
+            }.font(.system(size: size, weight: .bold, design: serif ? .serif : .default))
+        } else {
+            Text(line.text.isEmpty ? "♪" : line.text)
+                .font(.system(size: size, weight: .bold, design: serif ? .serif : .default))
+                .foregroundStyle(tint)
+        }
     }
 }
 
@@ -798,5 +802,14 @@ private struct LyricInterludeRow: View {
             .foregroundStyle(tint.opacity(isCurrent ? 0.65 : 0.35))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+}
+
+private struct LyricRowDecoration: ViewModifier {
+    let presentation: LyricsPresentationStyle; let isActive: Bool; let tint: Color
+    func body(content: Content) -> some View {
+        content.padding(presentation == .glass && isActive ? 18 : 0)
+            .background { if presentation == .glass && isActive { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial).overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.25), lineWidth: 0.5)) } }
+            .overlay(alignment: .bottom) { if presentation == .vinyl || presentation == .turntable { Rectangle().fill(tint.opacity(0.12)).frame(height: 0.5) } }
     }
 }
