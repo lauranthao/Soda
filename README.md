@@ -26,29 +26,29 @@ Soda 是一款为 iPhone 设计的音乐播放器。它不要求注册或登录�
 
 | 经典 | 全屏封面 | 海报 |
 | --- | --- | --- |
-| <img src="docs/screenshots/classic.jpg" alt="经典" width="220"> | <img src="docs/screenshots/fullscreen.jpg" alt="全屏封面" width="220"> | <img src="docs/screenshots/poster.jpg" alt="海报" width="220"> |
+| <img src="docs/screenshots/classic-132.jpg" alt="经典" width="220"> | <img src="docs/screenshots/fullscreen-132.jpg" alt="全屏封面" width="220"> | <img src="docs/screenshots/poster-132.jpg" alt="海报" width="220"> |
 
 | 唱机俯视 | 黑胶唱片 | 毛玻璃卡片 |
 | --- | --- | --- |
-| <img src="docs/screenshots/turntable.jpg" alt="唱机俯视" width="220"> | <img src="docs/screenshots/vinyl.jpg" alt="黑胶唱片" width="220"> | <img src="docs/screenshots/glass.jpg" alt="毛玻璃卡片" width="220"> |
+| <img src="docs/screenshots/turntable-132.jpg" alt="唱机俯视" width="220"> | <img src="docs/screenshots/vinyl-132.jpg" alt="黑胶唱片" width="220"> | <img src="docs/screenshots/glass-132.jpg" alt="毛玻璃卡片" width="220"> |
 
 ## 界面
 
 | 搜索 | 漫游 | 资料库 | 设置 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/search.jpg" alt="搜索" width="220"> | <img src="docs/screenshots/roam.jpg" alt="漫游" width="220"> | <img src="docs/screenshots/library.jpg" alt="资料库" width="220"> | <img src="docs/screenshots/settings.jpg" alt="设置" width="220"> |
+| <img src="docs/screenshots/search-132.jpg" alt="搜索" width="220"> | <img src="docs/screenshots/roam-132.jpg" alt="漫游" width="220"> | <img src="docs/screenshots/library-132.jpg" alt="资料库" width="220"> | <img src="docs/screenshots/settings-132.jpg" alt="设置" width="220"> |
 
 | 我喜欢的音乐 | 最近播放 | 已下载 / 本地 | 导入歌单 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/liked.jpg" alt="我喜欢的音乐" width="220"> | <img src="docs/screenshots/recent.jpg" alt="最近播放" width="220"> | <img src="docs/screenshots/downloads.jpg" alt="已下载" width="220"> | <img src="docs/screenshots/import-playlist.jpg" alt="导入歌单" width="220"> |
+| <img src="docs/screenshots/liked-132.jpg" alt="我喜欢的音乐" width="220"> | <img src="docs/screenshots/recent-132.jpg" alt="最近播放" width="220"> | <img src="docs/screenshots/downloads-132.jpg" alt="已下载" width="220"> | <img src="docs/screenshots/import-playlist-132.jpg" alt="导入歌单" width="220"> |
 
 | 首次引导 | 歌单 | 离线 | 截取铃声 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/onboarding.jpg" alt="首次引导" width="220"> | <img src="docs/screenshots/playlist.jpg" alt="歌单" width="220"> | <img src="docs/screenshots/offline.jpg" alt="离线" width="220"> | <img src="docs/screenshots/ringtone.jpg" alt="截取铃声" width="220"> |
+| <img src="docs/screenshots/onboarding-132.jpg" alt="首次引导" width="220"> | <img src="docs/screenshots/playlist-132.jpg" alt="歌单" width="220"> | <img src="docs/screenshots/offline-132.jpg" alt="离线" width="220"> | <img src="docs/screenshots/ringtone-132.jpg" alt="截取铃声" width="220"> |
 
 | 歌词海报 | 深色搜索 |  |  |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/lyric-poster.jpg" alt="歌词海报" width="220"> | <img src="docs/screenshots/search-dark.jpg" alt="深色搜索" width="220"> |  |  |
+| <img src="docs/screenshots/lyric-poster-132.jpg" alt="歌词海报" width="220"> | <img src="docs/screenshots/search-dark-132.jpg" alt="深色搜索" width="220"> |  |  |
 
 ## 六套歌词
 
@@ -56,11 +56,11 @@ Soda 是一款为 iPhone 设计的音乐播放器。它不要求注册或登录�
 
 | 经典 | 全屏逐字 | 海报字幕 |
 | --- | --- | --- |
-| <img src="docs/screenshots/lyrics-classic.jpg" alt="经典歌词" width="220"> | <img src="docs/screenshots/lyrics-karaoke.jpg" alt="全屏逐字歌词" width="220"> | <img src="docs/screenshots/lyrics-poster.jpg" alt="海报字幕歌词" width="220"> |
+| <img src="docs/screenshots/lyrics-classic-132.jpg" alt="经典歌词" width="220"> | <img src="docs/screenshots/lyrics-karaoke-132.jpg" alt="全屏逐字歌词" width="220"> | <img src="docs/screenshots/lyrics-poster-132.jpg" alt="海报字幕歌词" width="220"> |
 
 | 唱机时间线 | 毛玻璃 | 唱片内页 |
 | --- | --- | --- |
-| <img src="docs/screenshots/lyrics-turntable.jpg" alt="唱机时间线歌词" width="220"> | <img src="docs/screenshots/lyrics-glass.jpg" alt="毛玻璃歌词" width="220"> | <img src="docs/screenshots/lyrics-vinyl.jpg" alt="唱片内页歌词" width="220"> |
+| <img src="docs/screenshots/lyrics-turntable-132.jpg" alt="唱机时间线歌词" width="220"> | <img src="docs/screenshots/lyrics-glass-132.jpg" alt="毛玻璃歌词" width="220"> | <img src="docs/screenshots/lyrics-vinyl-132.jpg" alt="唱片内页歌词" width="220"> |
 
 ## 功能
 

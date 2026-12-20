@@ -26,39 +26,39 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 
 | Classic | Full-Screen Artwork | Poster |
 | --- | --- | --- |
-| ![Classic](docs/screenshots/classic.jpg) | ![Full-Screen Artwork](docs/screenshots/fullscreen.jpg) | ![Poster](docs/screenshots/poster.jpg) |
+| <img src="docs/screenshots/classic-132.jpg" alt="Classic" width="220"> | <img src="docs/screenshots/fullscreen-132.jpg" alt="Full-Screen Artwork" width="220"> | <img src="docs/screenshots/poster-132.jpg" alt="Poster" width="220"> |
 
 | Turntable | Vinyl | Frosted Glass |
 | --- | --- | --- |
-| ![Turntable](docs/screenshots/turntable.jpg) | ![Vinyl](docs/screenshots/vinyl.jpg) | ![Frosted Glass](docs/screenshots/glass.jpg) |
+| <img src="docs/screenshots/turntable-132.jpg" alt="Turntable" width="220"> | <img src="docs/screenshots/vinyl-132.jpg" alt="Vinyl" width="220"> | <img src="docs/screenshots/glass-132.jpg" alt="Frosted Glass" width="220"> |
 
 ## Screens
 
 | Search | Roam | Library | Settings |
 | --- | --- | --- | --- |
-| ![Search](docs/screenshots/search.jpg) | ![Roam](docs/screenshots/roam.jpg) | ![Library](docs/screenshots/library.jpg) | ![Settings](docs/screenshots/settings.jpg) |
+| <img src="docs/screenshots/search-132.jpg" alt="Search" width="220"> | <img src="docs/screenshots/roam-132.jpg" alt="Roam" width="220"> | <img src="docs/screenshots/library-132.jpg" alt="Library" width="220"> | <img src="docs/screenshots/settings-132.jpg" alt="Settings" width="220"> |
 
 | Liked | Recent | Downloads | Playlist Import |
 | --- | --- | --- | --- |
-| ![Liked](docs/screenshots/liked.jpg) | ![Recent](docs/screenshots/recent.jpg) | ![Downloads](docs/screenshots/downloads.jpg) | ![Playlist Import](docs/screenshots/import-playlist.jpg) |
+| <img src="docs/screenshots/liked-132.jpg" alt="Liked" width="220"> | <img src="docs/screenshots/recent-132.jpg" alt="Recent" width="220"> | <img src="docs/screenshots/downloads-132.jpg" alt="Downloads" width="220"> | <img src="docs/screenshots/import-playlist-132.jpg" alt="Playlist Import" width="220"> |
 
 | First Launch | Playlist | Offline | Ringtone |
 | --- | --- | --- | --- |
-| ![First Launch](docs/screenshots/onboarding.jpg) | ![Playlist](docs/screenshots/playlist.jpg) | ![Offline](docs/screenshots/offline.jpg) | ![Ringtone](docs/screenshots/ringtone.jpg) |
+| <img src="docs/screenshots/onboarding-132.jpg" alt="First Launch" width="220"> | <img src="docs/screenshots/playlist-132.jpg" alt="Playlist" width="220"> | <img src="docs/screenshots/offline-132.jpg" alt="Offline" width="220"> | <img src="docs/screenshots/ringtone-132.jpg" alt="Ringtone" width="220"> |
 
-| Lyric Poster | Dark Search | Lock Screen |
+| Lyric Poster | Dark Search |  |  |
 | --- | --- | --- |
-| ![Lyric Poster](docs/screenshots/lyric-poster.jpg) | ![Dark Search](docs/screenshots/search-dark.jpg) | ![Lock Screen](docs/screenshots/lock-screen.jpg) |
+| <img src="docs/screenshots/lyric-poster-132.jpg" alt="Lyric Poster" width="220"> | <img src="docs/screenshots/search-dark-132.jpg" alt="Dark Search" width="220"> |  |  |
 
 ## Six Lyric Layouts
 
 | Classic | Karaoke | Poster |
 | --- | --- | --- |
-| ![Classic lyrics](docs/screenshots/lyrics-classic.jpg) | ![Karaoke lyrics](docs/screenshots/lyrics-karaoke.jpg) | ![Poster lyrics](docs/screenshots/lyrics-poster.jpg) |
+| <img src="docs/screenshots/lyrics-classic-132.jpg" alt="Classic lyrics" width="220"> | <img src="docs/screenshots/lyrics-karaoke-132.jpg" alt="Karaoke lyrics" width="220"> | <img src="docs/screenshots/lyrics-poster-132.jpg" alt="Poster lyrics" width="220"> |
 
 | Turntable | Glass | Vinyl |
 | --- | --- | --- |
-| ![Turntable lyrics](docs/screenshots/lyrics-turntable.jpg) | ![Glass lyrics](docs/screenshots/lyrics-glass.jpg) | ![Vinyl lyrics](docs/screenshots/lyrics-vinyl.jpg) |
+| <img src="docs/screenshots/lyrics-turntable-132.jpg" alt="Turntable lyrics" width="220"> | <img src="docs/screenshots/lyrics-glass-132.jpg" alt="Glass lyrics" width="220"> | <img src="docs/screenshots/lyrics-vinyl-132.jpg" alt="Vinyl lyrics" width="220"> |
 
 ## Features
 
