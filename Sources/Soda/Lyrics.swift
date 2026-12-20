@@ -516,6 +516,11 @@ struct LyricsView: View {
                     DispatchQueue.main.async {
                         follow(activeIndex, proxy: proxy, animated: false)
                     }
+                    // Lazy rows estimate heights first; settle once
+                    // real heights land so the active line is centred.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        if !browsing { follow(activeIndex, proxy: proxy, animated: false) }
+                    }
                 }
                 .onChange(of: activeIndex) { index in
                     if let seekTarget {
@@ -902,7 +907,7 @@ struct LyricRowLayout<Content: View>: View {
                     }
                     .frame(width: 18, height: 18)
                     Rectangle().fill(tint.opacity(0.2)).frame(width: 1)
-                        .frame(minHeight: 36)
+                        .frame(minHeight: 24)
                 }
                 content()
             }
