@@ -28,7 +28,7 @@ struct ArtistView: View {
                     .padding(.bottom, 110)
                 }
             }
-            else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "person") }
+            else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "person", message: "这位歌手暂时没有可播放歌曲。").frame(maxHeight: .infinity) }
             else {
                 SongListView(title: artist.name, songs: songs, cover: artist.cover,
                              subtitle: artist.detail, circular: true,
@@ -55,8 +55,13 @@ struct AlbumView: View {
     @State private var loading = true
     var body: some View {
         Group {
-            if loading { ProgressView("加载中") }
-            else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "square.stack") }
+            if loading {
+                ScrollView { VStack(spacing: SodaSpacing.lg) {
+                    DetailHero(cover: album.cover, title: album.name, subtitle: album.artist, metadata: album.detail) { EmptyView() }
+                    SodaLoadingState(text: "加载专辑歌曲")
+                }.padding(.bottom, 110) }
+            }
+            else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "square.stack", message: "这张专辑暂时没有可播放歌曲。").frame(maxHeight: .infinity) }
             else { SongListView(title: album.name, songs: songs, cover: album.cover, subtitle: album.artist, albumStyle: true) }
         }
         .ambientBackground()
@@ -73,15 +78,26 @@ struct PlaylistHitView: View {
     @State private var saved = false
     var body: some View {
         Group {
-            if loading { ProgressView("加载中") }
-            else if songs.isEmpty { EmptyState(title: "暂无歌曲", icon: "music.note.list") }
+            if loading {
+                ScrollView { VStack(spacing: SodaSpacing.lg) {
+                    DetailHero(cover: hit.cover, title: hit.name, subtitle: hit.detail) { EmptyView() }
+                    SodaLoadingState(text: "加载歌单歌曲")
+                }.padding(.bottom, 110) }
+            }
+            else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "music.note.list", message: "这个歌单暂时没有可播放歌曲。").frame(maxHeight: .infinity) }
             else {
-                VStack {
-                    SongListView(title: hit.name, songs: songs, cover: hit.cover, subtitle: hit.detail)
-                    Button(saved ? "已收藏到我的歌单" : "收藏到我的歌单") {
-                        library.addPlaylist(name: hit.name, songs: songs); saved = true
-                    }.disabled(saved).padding()
-                }
+                SongListView(title: hit.name, songs: songs, cover: hit.cover, subtitle: hit.detail)
+                    .safeAreaInset(edge: .bottom) {
+                        Button(saved ? "已收藏到我的歌单" : "收藏到我的歌单") {
+                            library.addPlaylist(name: hit.name, songs: songs); saved = true
+                        }
+                        .font(.body.weight(.semibold)).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .background(saved ? AnyShapeStyle(Color.secondary) : AnyShapeStyle(sodaGradient), in: Capsule())
+                        .disabled(saved)
+                        .padding(.horizontal, SodaLayout.inset).padding(.vertical, SodaSpacing.sm)
+                        .background(.ultraThinMaterial)
+                    }
             }
         }
         .ambientBackground()
@@ -101,10 +117,15 @@ struct CommentsView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if loading { ProgressView("加载评论") }
-                else if comments.isEmpty { EmptyState(title: "暂无评论", icon: "text.bubble") }
+                if loading { SodaLoadingState(text: "加载评论").frame(maxHeight: .infinity) }
+                else if comments.isEmpty { SodaEmptyState(title: "暂无评论", icon: "text.bubble", message: "这首歌还没有评论。").frame(maxHeight: .infinity) }
                 else {
-                    List(comments) { comment in
+                    List {
+                        Section {
+                            SodaPageHeader(eyebrow: "Soda · Comments", title: song.name, subtitle: song.artist)
+                                .listRowSeparator(.hidden)
+                        }.listRowBackground(Color.clear)
+                        ForEach(comments) { comment in
                         HStack(alignment: .top, spacing: 10) {
                             CoverImage(cover: comment.avatar)
                                 .frame(width: 36, height: 36).clipped().clipShape(Circle())
@@ -118,8 +139,14 @@ struct CommentsView: View {
                                 Text(comment.content).font(.body)
                                 Text(comment.timeText).font(.caption).foregroundStyle(.secondary)
                             }
-                        }.padding(.vertical, 2)
+                        }
+                        .padding(SodaSpacing.md)
+                        .background(Color.primary.opacity(0.035),
+                                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+                        .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
+                        }
+                        Color.clear.frame(height: 90).listRowSeparator(.hidden).listRowBackground(Color.clear)
                     }.listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }

@@ -193,6 +193,8 @@ enum RoamService {
 struct RoamView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
+    var onSearch: () -> Void = {}
+    var onLibrary: () -> Void = {}
     @State private var items: [RoamItem] = []
     @State private var artists: [String] = []
     @State private var loading = false
@@ -204,99 +206,183 @@ struct RoamView: View {
         !library.stats.isEmpty || !library.liked.isEmpty || !library.recent.isEmpty
     }
     private var songs: [Song] { items.map(\.song) }
+    private var continueSong: Song? { player.current ?? library.recent.first }
+    private var greeting: String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<11: return "早上好"
+        case 11..<14: return "中午好"
+        case 14..<18: return "下午好"
+        default: return "晚上好"
+        }
+    }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                PageTitleHeader(title: "漫游")
-                    .padding(.horizontal, SodaLayout.inset)
-                    .padding(.top, 4).padding(.bottom, 8)
-                content
+            ScrollView {
+                VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
+                    header
+                    searchEntry
+                    if let continueSong { continueCard(continueSong) }
+                    if !library.recent.isEmpty { recentSection }
+                    recommendationSection
+                    quickSection
+                    Color.clear.frame(height: 96)
+                }
+                .padding(.horizontal, SodaLayout.inset)
+                .padding(.top, SodaSpacing.sm)
             }
             .ambientBackground()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        batch += 1
-                        load()
-                    } label: {
+                    Button { batch += 1; load() } label: {
                         Label("换一批", systemImage: "arrow.triangle.2.circlepath")
                     }
                     .disabled(loading || !hasHistory)
                 }
             }
+            .refreshable { batch += 1; await loadAndWait() }
         }
         .onAppear {
-            // First entry loads; coming back after playing something
-            // for the first time loads too. Playing a roam song must
-            // not reload the list under the listener, so a loaded
-            // page only changes on 换一批 / pull to refresh.
             if !loaded || (items.isEmpty && hasHistory && !loading) { load() }
         }
     }
 
-    @ViewBuilder private var content: some View {
-        if loading && items.isEmpty {
-            ProgressView("按你常听的歌找歌").frame(maxHeight: .infinity)
-        } else if !hasHistory {
-            EmptyState(title: "先播几首歌", icon: "dot.radiowaves.left.and.right",
-                       detail: "漫游会按你平时播放的歌推荐其他的歌曲")
-        } else if items.isEmpty {
-            VStack(spacing: 14) {
-                EmptyState(title: failed ? "没找着推荐" : "暂时没有新推荐",
-                           icon: "dot.radiowaves.left.and.right",
-                           detail: "点换一批再试一次")
-                Button("换一批") { batch += 1; load() }
-                    .font(.body.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 22).padding(.vertical, 12)
-                    .background(sodaGradient, in: Capsule())
-            }
-            .frame(maxHeight: .infinity)
-        } else {
-            List {
-                Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(artists.isEmpty ? "根据你平时播放的歌推荐"
-                             : "根据你常听的 \(artists.joined(separator: "、")) 推荐")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                        PlayShuffleActions(songs: songs)
-                    }
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 8, leading: SodaLayout.inset,
-                                              bottom: 8, trailing: SodaLayout.inset))
+    private var header: some View {
+        SodaPageHeader(eyebrow: "Soda · Roam", title: greeting,
+                       subtitle: hasHistory ? "从你常听的歌出发，继续往下听。" : "先播几首，Soda 会逐渐整理你的漫游。")
+    }
+
+    private var searchEntry: some View {
+        Button(action: onSearch) {
+            HStack(spacing: SodaSpacing.md) {
+                Image(systemName: "magnifyingglass").font(.headline.weight(.semibold)).foregroundStyle(sodaColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("想听什么？").font(.headline).foregroundStyle(.primary)
+                    Text("歌曲、歌手、专辑、歌单").font(.caption).foregroundStyle(.secondary)
                 }
-                .listRowBackground(Color.clear)
-                Section {
-                    ForEach(items) { item in
-                        VStack(alignment: .leading, spacing: 0) {
-                            SongRow(song: item.song, list: songs)
-                            Text(item.reason)
-                                .font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
-                                .padding(.leading, SodaLayout.trackArtwork + 22).padding(.bottom, 4)
+                Spacer()
+                Image(systemName: "arrow.up.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+            }
+            .padding(SodaSpacing.lg)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("打开搜索")
+    }
+
+    private func continueCard(_ song: Song) -> some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: player.current == nil ? "继续播放" : "正在播放", subtitle: "接着刚才的音乐")
+            HStack(spacing: SodaSpacing.lg) {
+                CoverView(song: song, size: 76)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(song.name).font(.title3.weight(.bold)).tracking(-0.3).lineLimit(2)
+                    Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    if !song.album.isEmpty {
+                        Text(song.album).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Button {
+                    if player.current?.id == song.id { player.toggle() }
+                    else { player.play(song, in: library.recent.isEmpty ? [song] : library.recent) }
+                } label: {
+                    Image(systemName: player.current?.id == song.id && player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3.weight(.bold)).foregroundStyle(.white)
+                        .frame(width: 52, height: 52).background(sodaGradient, in: Circle())
+                        .shadow(color: sodaColor.opacity(0.28), radius: 12, y: 6)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(player.current?.id == song.id && player.isPlaying ? "暂停" : "继续播放 \(song.name)")
+            }
+            .padding(SodaSpacing.lg)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        }
+    }
+
+    private var recentSection: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: "最近播放", subtitle: "点封面直接播放")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: SodaSpacing.md) {
+                    ForEach(Array(library.recent.prefix(12))) { song in
+                        Button { player.play(song, in: library.recent) } label: {
+                            VStack(alignment: .leading, spacing: SodaSpacing.sm) {
+                                CoverView(song: song, size: 118)
+                                Text(song.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                                Text(song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            .frame(width: 118, alignment: .leading)
                         }
-                        .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
+                        .buttonStyle(.plain)
                     }
-                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
-                } header: {
-                    SodaSectionHeader(title: "为你推荐", subtitle: "共 \(items.count) 首，按你常听的歌推荐")
-                        .padding(.horizontal, SodaLayout.inset)
-                        .textCase(nil)
                 }
-                .listRowBackground(Color.clear)
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .refreshable {
-                batch += 1
-                await loadAndWait()
+                .padding(.vertical, 2)
             }
         }
     }
 
-    private func load() {
-        Task { await loadAndWait() }
+    @ViewBuilder private var recommendationSection: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: "为你漫游",
+                              subtitle: artists.isEmpty ? "按你平时播放的歌推荐" : "根据你常听的 \(artists.joined(separator: "、")) 推荐")
+            if loading && items.isEmpty {
+                SodaLoadingState(text: "按你常听的歌找歌")
+            } else if !hasHistory {
+                SodaEmptyState(title: "先播放几首歌", icon: "dot.radiowaves.left.and.right",
+                               message: "有播放记录后，这里会出现更合口味的推荐。")
+                Button(action: onSearch) { SodaChip(title: "去搜索", icon: "magnifyingglass", selected: true) }
+                    .buttonStyle(.plain)
+            } else if items.isEmpty {
+                SodaEmptyState(title: failed ? "没找着推荐" : "暂时没有新推荐",
+                               icon: "dot.radiowaves.left.and.right", message: "换一批再试一次。")
+                Button { batch += 1; load() } label: { SodaChip(title: "换一批", icon: "arrow.triangle.2.circlepath", selected: true) }
+                    .buttonStyle(.plain)
+            } else {
+                PlayShuffleActions(songs: songs)
+                VStack(spacing: SodaSpacing.sm) {
+                    ForEach(items) { item in
+                        VStack(alignment: .leading, spacing: 0) {
+                            SongRow(song: item.song, list: songs)
+                            Text(item.reason).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                                .padding(.leading, SodaLayout.trackArtwork + 22).padding(.bottom, 4)
+                        }
+                        .padding(.horizontal, SodaSpacing.xs)
+                        .background(Color.primary.opacity(0.025),
+                                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+                    }
+                }
+            }
+        }
     }
+
+    private var quickSection: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: "快捷入口", subtitle: "收藏、歌单和离线音乐")
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: SodaSpacing.md),
+                                GridItem(.flexible(), spacing: SodaSpacing.md)], spacing: SodaSpacing.md) {
+                Button(action: onLibrary) {
+                    SodaQuickAction(title: "我喜欢", detail: "收藏的歌曲", icon: "heart.fill", count: library.liked.count, emphasized: true)
+                }.buttonStyle(.plain)
+                Button(action: onLibrary) {
+                    SodaQuickAction(title: "我的歌单", detail: "整理你的收藏", icon: "music.note.list", count: library.playlists.count)
+                }.buttonStyle(.plain)
+                Button(action: onLibrary) {
+                    SodaQuickAction(title: "已下载", detail: "断网也能听", icon: "arrow.down.circle.fill", count: library.downloads.count)
+                }.buttonStyle(.plain)
+                Button(action: onLibrary) {
+                    SodaQuickAction(title: "听歌报告", detail: "看看最近听了什么", icon: "chart.bar.fill")
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func load() { Task { await loadAndWait() } }
 
     private func loadAndWait() async {
         guard hasHistory, !loading else { return }
@@ -304,8 +390,6 @@ struct RoamView: View {
         let result = await RoamService.recommend(
             stats: library.stats, liked: library.liked,
             recent: library.recent, downloads: library.downloads, batch: batch)
-        // Keep the current list if a refresh came back empty (network
-        // hiccup) instead of blanking a working page.
         if !result.items.isEmpty {
             items = result.items
             artists = result.artists

@@ -33,21 +33,36 @@ struct LibraryView: View {
         NavigationStack {
             List {
                 Section {
-                    NavigationLink { SongListView(title: "我喜欢的音乐", songs: library.liked) } label: {
-                        libraryRow("我喜欢的音乐", icon: "heart.fill", color: sodaColor, count: library.liked.count)
+                    VStack(alignment: .leading, spacing: SodaSpacing.lg) {
+                        SodaPageHeader(eyebrow: "Soda · Library", title: "资料库",
+                                       subtitle: "喜欢、歌单、下载和本地音乐都在这里。")
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: SodaSpacing.md),
+                                            GridItem(.flexible(), spacing: SodaSpacing.md)], spacing: SodaSpacing.md) {
+                            NavigationLink { SongListView(title: "我喜欢的音乐", songs: library.liked) } label: {
+                                SodaQuickAction(title: "我喜欢的音乐", detail: "点亮的歌曲", icon: "heart.fill", count: library.liked.count, emphasized: true)
+                            }.buttonStyle(.plain)
+                            NavigationLink { SongListView(title: "最近播放", songs: library.recent) } label: {
+                                SodaQuickAction(title: "最近播放", detail: "刚刚听过", icon: "clock.fill", count: library.recent.count)
+                            }.buttonStyle(.plain)
+                            NavigationLink { DownloadsView() } label: {
+                                SodaQuickAction(title: "已下载 / 本地", detail: "断网也能听", icon: "arrow.down.circle.fill", count: library.downloads.count)
+                            }.buttonStyle(.plain)
+                            NavigationLink { ReportView() } label: {
+                                SodaQuickAction(title: "听歌报告", detail: "你的听歌足迹", icon: "chart.bar.fill")
+                            }.buttonStyle(.plain)
+                        }
                     }
-                    NavigationLink { SongListView(title: "最近播放", songs: library.recent) } label: {
-                        libraryRow("最近播放", icon: "clock.fill", color: .gray, count: library.recent.count)
-                    }
-                    NavigationLink { DownloadsView() } label: {
-                        libraryRow("已下载 / 本地", icon: "arrow.down.circle.fill", color: .blue, count: library.downloads.count)
-                    }
-                    NavigationLink { ReportView() } label: {
-                        libraryRow("听歌报告", icon: "chart.bar.fill", color: .orange, count: nil)
-                    }
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: SodaSpacing.sm, leading: SodaLayout.inset,
+                                              bottom: SodaSpacing.md, trailing: SodaLayout.inset))
                 }
                 .listRowBackground(Color.clear)
-                Section("我的歌单") {
+                Section {
+                    if library.playlists.isEmpty {
+                        SodaEmptyState(title: "还没有歌单", icon: "music.note.list",
+                                       message: "新建一个，或导入现成歌单。")
+                            .listRowSeparator(.hidden)
+                    }
                     ForEach(library.playlists) { playlist in
                         NavigationLink { SongListView(title: playlist.name, songs: playlist.songs) } label: {
                             HStack(spacing: 12) {
@@ -88,12 +103,38 @@ struct LibraryView: View {
                         let ids = offsets.map { library.playlists[$0].id }
                         ids.forEach { library.deletePlaylist($0) }
                     }
+                } header: {
+                    SodaSectionHeader(title: "我的歌单", subtitle: library.playlists.isEmpty ? "从这里开始整理" : "共 \(library.playlists.count) 个，长按换封面，左滑删除")
+                        .textCase(nil)
                 }
                 .listRowBackground(Color.clear)
                 Section {
-                    Button { showImport = true } label: { Label("导入歌单", systemImage: "link") }
-                    Button { showCreate = true } label: { Label("新建歌单", systemImage: "plus") }
-                    Button { presentLocalAudioPicker() } label: { Label(importTotal > 0 ? "正在导入 \(importDone)/\(importTotal)" : "导入本地音频", systemImage: "folder") }.disabled(importTotal > 0)
+                    VStack(spacing: SodaSpacing.sm) {
+                        Button { showCreate = true } label: {
+                            Label("新建歌单", systemImage: "plus")
+                                .font(.body.weight(.semibold)).foregroundStyle(.white)
+                                .frame(maxWidth: .infinity, minHeight: 52)
+                                .background(sodaGradient, in: Capsule())
+                        }.buttonStyle(.plain)
+                        HStack(spacing: SodaSpacing.sm) {
+                            Button { showImport = true } label: {
+                                Label("导入歌单", systemImage: "link")
+                                    .frame(maxWidth: .infinity, minHeight: SodaLayout.touchTarget)
+                            }.buttonStyle(.bordered)
+                            Button { presentLocalAudioPicker() } label: {
+                                Label(importTotal > 0 ? "导入中 \(importDone)/\(importTotal)" : "本地音频", systemImage: "folder")
+                                    .frame(maxWidth: .infinity, minHeight: SodaLayout.touchTarget)
+                            }.buttonStyle(.bordered).disabled(importTotal > 0)
+                        }
+                        Text("删除歌单只移除列表，不会删除已下载的本地文件。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: SodaSpacing.md, leading: SodaLayout.inset,
+                                              bottom: 110, trailing: SodaLayout.inset))
+                } header: {
+                    SodaSectionHeader(title: "添加音乐", subtitle: "新建、导入或添加本地文件").textCase(nil)
                 }
                 .listRowBackground(Color.clear)
             }
@@ -114,7 +155,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("资料库")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showImport) { ImportView() }
             .photosPicker(isPresented: $showCoverPicker, selection: $coverItem, matching: .images)
             .onChange(of: coverItem) { item in
@@ -334,7 +375,7 @@ struct SongListView: View {
     var body: some View {
         Group {
             if songs.isEmpty {
-                EmptyState(title: "还没有歌曲", icon: "music.note")
+                SodaEmptyState(title: "还没有歌曲", icon: "music.note", message: "收藏或添加歌曲后会出现在这里。").frame(maxHeight: .infinity)
             } else {
                 List {
                     Section {
@@ -368,6 +409,10 @@ struct SongListView: View {
                         .listRowBackground(Color.clear)
                     }
                     Section {
+                        SodaSectionHeader(title: albumStyle ? "曲目" : "歌曲", subtitle: "共 \(songs.count) 首，点一首直接播放")
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: SodaSpacing.md, leading: SodaLayout.inset,
+                                                      bottom: SodaSpacing.sm, trailing: SodaLayout.inset))
                         if albumStyle {
                             ForEach(Array(songs.enumerated()), id: \.element.id) { i, song in
                                 SongRow(song: song, list: songs, index: i + 1)
@@ -444,22 +489,22 @@ struct DownloadsView: View {
         Group {
             if !player.downloadSongs.isEmpty {
                 List {
-                    Section("下载中") {
+                    Section {
                         ForEach(Array(player.downloadSongs.values), id: \.id) { song in
                             SongRow(song: song, list: Array(player.downloadSongs.values))
                         }
-                    }
+                    } header: { SodaSectionHeader(title: "下载中", subtitle: "完成后自动进入本地").textCase(nil) }
                     .listRowBackground(Color.clear)
                     if !library.downloads.isEmpty {
-                        Section("已下载 / 本地") {
+                        Section {
                             ForEach(library.downloads) { song in SongRow(song: song, list: library.downloads) }
-                        }
+                        } header: { SodaSectionHeader(title: "已下载 / 本地", subtitle: "共 \(library.downloads.count) 首").textCase(nil) }
                         .listRowBackground(Color.clear)
                     }
                 }.listStyle(.plain)
                 .scrollContentBackground(.hidden)
             } else if library.downloads.isEmpty {
-                EmptyState(title: "还没有本地歌曲", icon: "arrow.down.circle", detail: "下载的歌和导入的音频都在这里")
+                SodaEmptyState(title: "还没有本地歌曲", icon: "arrow.down.circle", message: "下载的歌和导入的音频都在这里，断网也能听。").frame(maxHeight: .infinity)
             } else {
                 List {
                     ForEach(library.downloads) { song in SongRow(song: song, list: library.downloads) }

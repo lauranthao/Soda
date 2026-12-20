@@ -101,7 +101,7 @@ struct ContentView: View {
         if #available(iOS 26.0, *) {
             TabView(selection: $selectedTab) {
                 Tab("搜索", systemImage: "magnifyingglass", value: 0) { offlineAware { SearchView() }.adaptiveContent() }
-                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { offlineAware { RoamView() }.adaptiveContent() }
+                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 2 }) }.adaptiveContent() }
                 Tab("资料库", systemImage: "music.note.list", value: 2) { LibraryView().adaptiveContent() }
                 Tab("设置", systemImage: "gearshape", value: 3) { SettingsView().adaptiveContent() }
             }
@@ -109,7 +109,7 @@ struct ContentView: View {
         } else {
             TabView(selection: $selectedTab) {
                 offlineAware { SearchView() }.adaptiveContent().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
-                offlineAware { RoamView() }.adaptiveContent().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
+                offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 2 }) }.adaptiveContent().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
                 LibraryView().adaptiveContent().tabItem { Label("资料库", systemImage: "music.note.list") }.tag(2)
                 SettingsView().adaptiveContent().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
             }

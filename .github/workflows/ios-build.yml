@@ -161,7 +161,14 @@ jobs:
           xcrun simctl ui "$UDID" appearance dark
           sleep 2
           xcrun simctl io "$UDID" screenshot /tmp/soda-screenshots/first-screen-dark.png
+          for style in classic karaoke poster turntable glass vinyl; do
+            xcrun simctl terminate "$UDID" com.haostudio.soda || true
+            xcrun simctl launch "$UDID" com.haostudio.soda -sodaScreenshotLyrics "$style"
+            sleep 3
+            xcrun simctl io "$UDID" screenshot "/tmp/soda-screenshots/lyrics-$style.png"
+          done
           ls -la /tmp/soda-screenshots
+          test "$(find /tmp/soda-screenshots -name 'lyrics-*.png' | wc -l | tr -d ' ')" = "6"
       - name: Upload screenshots
         uses: actions/upload-artifact@v4
         with:

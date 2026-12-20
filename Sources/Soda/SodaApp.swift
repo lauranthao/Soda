@@ -6,7 +6,17 @@ struct SodaApp: App {
     @StateObject private var player = Player.shared
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            Group {
+                #if DEBUG
+                if let style = ScreenshotMode.lyricsStyle {
+                    ScreenshotModeView(style: style)
+                } else {
+                    ContentView()
+                }
+                #else
+                ContentView()
+                #endif
+            }
                 .environmentObject(library)
                 .environmentObject(player)
                 .onAppear {

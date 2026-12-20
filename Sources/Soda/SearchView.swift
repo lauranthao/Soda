@@ -34,19 +34,23 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                PageTitleHeader(title: "搜索")
+                SodaPageHeader(eyebrow: "Soda · Search", title: "搜索",
+                               subtitle: searched ? "结果按单曲、歌手、专辑和歌单整理。" : "输入歌名或歌手，马上开听。")
                     .padding(.horizontal, SodaLayout.inset)
-                    .padding(.top, 4).padding(.bottom, 8)
+                    .padding(.top, SodaSpacing.sm).padding(.bottom, SodaSpacing.md)
                 if searched {
-                    Picker("", selection: $tab) {
-                        Text("单曲").tag(0)
-                        Text("歌手").tag(1)
-                        Text("专辑").tag(2)
-                        Text("歌单").tag(3)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: SodaSpacing.sm) {
+                            ForEach(Array(["单曲", "歌手", "专辑", "歌单"].enumerated()), id: \.offset) { index, title in
+                                Button { withAnimation(.easeInOut(duration: 0.2)) { tab = index } } label: {
+                                    SodaChip(title: title, selected: tab == index)
+                                }.buttonStyle(.plain)
+                                .accessibilityAddTraits(tab == index ? [.isSelected] : [])
+                            }
+                        }
+                        .padding(.horizontal, SodaLayout.inset)
                     }
-                    .pickerStyle(.segmented).controlSize(.large).labelsHidden()
-                    .padding(.horizontal, SodaLayout.inset)
-                    .padding(.vertical, 8)
+                    .padding(.bottom, SodaSpacing.sm)
                 }
                 if !failedPlatforms.isEmpty {
                     Button("\(failedPlatforms.joined(separator: "、")) 搜索失败，结果不完整，点重试") {
@@ -95,27 +99,20 @@ struct SearchView: View {
             List {
                 if !history.isEmpty {
                     Section {
-                        ForEach(history, id: \.self) { word in
-                            Button {
-                                pickWord(word)
-                            } label: {
-                                Label(word, systemImage: "clock.arrow.circlepath")
-                                    .foregroundStyle(.primary)
-                            }
-                        }
-                        .onDelete { offsets in
-                            history.remove(atOffsets: offsets)
+                        FlowChips(words: history, onPick: pickWord) { word in
+                            history.removeAll { $0 == word }
                             UserDefaults.standard.set(history, forKey: "soda.searchHistory")
                         }
+                        .listRowSeparator(.hidden)
                     } header: {
                         HStack {
-                            Text("搜索历史")
+                            SodaSectionHeader(title: "搜索历史", subtitle: "点词条直接搜索")
                             Spacer()
                             Button("清空") {
                                 history = []
                                 UserDefaults.standard.removeObject(forKey: "soda.searchHistory")
-                            }.font(.caption)
-                        }
+                            }.font(.caption.weight(.semibold))
+                        }.textCase(nil)
                     }
                     .listRowBackground(Color.clear)
                 }
@@ -140,7 +137,7 @@ struct SearchView: View {
                             }
                         }
                     } header: {
-                        Text("热门搜索")
+                        SodaSectionHeader(title: "热门搜索", subtitle: "大家最近在听什么").textCase(nil)
                     }
                     .listRowBackground(Color.clear)
                 } else if !hotLoaded {
@@ -150,7 +147,7 @@ struct SearchView: View {
                             Text("加载热门搜索").foregroundStyle(.secondary)
                         }
                     } header: {
-                        Text("热门搜索")
+                        SodaSectionHeader(title: "热门搜索", subtitle: "正在整理").textCase(nil)
                     }
                     .listRowBackground(Color.clear)
                 }
@@ -166,52 +163,28 @@ struct SearchView: View {
               Section {
                 switch tab {
                 case 1:
-                    if artists.isEmpty && !searching { Text("没搜到歌手").foregroundStyle(.secondary) }
+                    if artists.isEmpty && !searching { SodaEmptyState(title: "没搜到歌手", icon: "person.crop.circle.badge.questionmark", message: "换个名字或去掉版本后缀再试。") }
                     ForEach(artists) { artist in
                         NavigationLink { ArtistView(artist: artist) } label: {
-                            HStack(spacing: 12) {
-                                CoverImage(cover: artist.cover)
-                                    .frame(width: 52, height: 52).clipped().clipShape(Circle())
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(artist.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
-                                    Text(artist.detail).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                            SodaResultCard(title: artist.name, subtitle: artist.detail, cover: artist.cover, circular: true, badge: "歌手")
+                        }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
                 case 2:
-                    if albums.isEmpty && !searching { Text("没搜到专辑").foregroundStyle(.secondary) }
+                    if albums.isEmpty && !searching { SodaEmptyState(title: "没搜到专辑", icon: "square.stack", message: "换个专辑名再试。") }
                     ForEach(albums) { album in
                         NavigationLink { AlbumView(album: album) } label: {
-                            HStack(spacing: 12) {
-                                CoverImage(cover: album.cover)
-                                    .frame(width: 52, height: 52).clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(album.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
-                                    Text(album.artist + " · " + album.detail)
-                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                            }
-                        }
+                            SodaResultCard(title: album.name, subtitle: album.artist + " · " + album.detail, cover: album.cover, badge: "专辑")
+                        }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
                 case 3:
-                    if playlists.isEmpty && !searching { Text("没搜到歌单").foregroundStyle(.secondary) }
+                    if playlists.isEmpty && !searching { SodaEmptyState(title: "没搜到歌单", icon: "music.note.list", message: "换个关键词再试。") }
                     ForEach(playlists) { hit in
                         NavigationLink { PlaylistHitView(hit: hit) } label: {
-                            HStack(spacing: 12) {
-                                CoverImage(cover: hit.cover)
-                                    .frame(width: 52, height: 52).clipped()
-                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(hit.name).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
-                                    Text(hit.detail).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                            SodaResultCard(title: hit.name, subtitle: hit.detail, cover: hit.cover, badge: "歌单")
+                        }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
                 default:
-                    if results.isEmpty && !searching { Text("没搜到歌曲").foregroundStyle(.secondary) }
+                    if results.isEmpty && !searching { SodaEmptyState(title: "没搜到歌曲", icon: "magnifyingglass", message: "检查关键词，或去掉 Live、伴奏等后缀。") }
                     if searching && !results.isEmpty {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
@@ -345,6 +318,34 @@ struct SearchView: View {
                 hasMore = found.hasMore
                 failedPlatforms = found.failedPlatforms
                 loadingMore = false
+            }
+        }
+    }
+}
+
+private struct FlowChips: View {
+    let words: [String]
+    let onPick: (String) -> Void
+    let onDelete: (String) -> Void
+    var body: some View {
+        // Two-column chips keep long histories compact while each
+        // word still has its own delete target.
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: SodaSpacing.sm),
+                            GridItem(.flexible(), spacing: SodaSpacing.sm)], spacing: SodaSpacing.sm) {
+            ForEach(words, id: \.self) { word in
+                HStack(spacing: 4) {
+                    Button { onPick(word) } label: {
+                        Label(word, systemImage: "clock.arrow.circlepath")
+                            .font(.subheadline.weight(.medium)).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }.buttonStyle(.plain)
+                    Button { onDelete(word) } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                            .frame(width: 32, height: SodaLayout.touchTarget)
+                    }.buttonStyle(.plain).accessibilityLabel("删除搜索历史 \(word)")
+                }
+                .padding(.leading, 12)
+                .background(Color.primary.opacity(0.045), in: Capsule())
             }
         }
     }

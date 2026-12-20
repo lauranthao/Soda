@@ -282,12 +282,12 @@ struct DetailHero<Actions: View>: View {
                 CoverImage(cover: cover, large: true)
                     .frame(width: side, height: side).clipped()
                     .clipShape(circular ? SodaAnyShape(Circle())
-                               : SodaAnyShape(RoundedRectangle(cornerRadius: 18, style: .continuous)))
+                               : SodaAnyShape(RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous)))
                     .overlay {
                         if circular {
                             Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
                         } else {
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous)
                                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
                         }
                     }
@@ -403,4 +403,111 @@ struct SodaLoadingState: View { var text = "正在加载"; var body: some View {
 struct SodaErrorState: View {
     let message: String; var retry: (() -> Void)? = nil
     var body: some View { VStack(spacing: SodaSpacing.md) { Image(systemName: "exclamationmark.triangle").foregroundStyle(sodaColor); Text(message).font(.subheadline).multilineTextAlignment(.center); if let retry { Button("重试", action: retry).buttonStyle(.bordered).frame(minHeight: SodaLayout.touchTarget) } }.padding(SodaSpacing.xxl).frame(maxWidth: .infinity) }
+}
+
+// MARK: - UI 2.0 page components
+struct SodaPageHeader: View {
+    let eyebrow: String
+    let title: String
+    var subtitle: String? = nil
+    var body: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.xs) {
+            Text(eyebrow).font(.caption.weight(.bold)).tracking(1.6)
+                .foregroundStyle(sodaColor).textCase(.uppercase)
+            Text(title).font(SodaTypography.pageTitle).tracking(-0.8)
+                .lineLimit(1).minimumScaleFactor(0.72)
+            if let subtitle {
+                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct SodaQuickAction: View {
+    let title: String
+    let detail: String
+    let icon: String
+    var count: Int? = nil
+    var emphasized = false
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            HStack {
+                Image(systemName: icon).font(.headline.weight(.semibold))
+                    .foregroundStyle(emphasized ? .white : sodaColor)
+                    .frame(width: 38, height: 38)
+                    .background(emphasized ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaTheme.accentSoft.opacity(scheme == .dark ? 0.22 : 0.75)),
+                                in: RoundedRectangle(cornerRadius: SodaRadius.control, style: .continuous))
+                Spacer()
+                if let count {
+                    Text("\(count)").font(.caption.weight(.bold)).monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline).foregroundStyle(.primary).lineLimit(1)
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .padding(SodaSpacing.lg)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
+        .background(SodaTheme.card(scheme).opacity(0.88),
+                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
+            .strokeBorder(SodaTheme.separator(scheme), lineWidth: 0.5))
+        .contentShape(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+    }
+}
+
+struct SodaChip: View {
+    let title: String
+    var icon: String? = nil
+    var selected = false
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        HStack(spacing: 6) {
+            if let icon { Image(systemName: icon).font(.caption.weight(.semibold)) }
+            Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+        }
+        .foregroundStyle(selected ? .white : .primary)
+        .padding(.horizontal, 14).frame(minHeight: SodaLayout.touchTarget)
+        .background(selected ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaTheme.card(scheme).opacity(0.9)), in: Capsule())
+        .overlay(Capsule().strokeBorder(selected ? Color.clear : SodaTheme.separator(scheme), lineWidth: 0.5))
+    }
+}
+
+struct SodaResultCard: View {
+    let title: String
+    let subtitle: String
+    let cover: String?
+    var circular = false
+    var badge: String? = nil
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        HStack(spacing: SodaSpacing.md) {
+            CoverImage(cover: cover)
+                .frame(width: 58, height: 58).clipped()
+                .clipShape(circular ? SodaAnyShape(Circle()) : SodaAnyShape(RoundedRectangle(cornerRadius: 14, style: .continuous)))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if let badge {
+                Text(badge).font(.caption2.weight(.bold)).foregroundStyle(sodaColor)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(SodaTheme.accentSoft.opacity(scheme == .dark ? 0.25 : 0.8), in: Capsule())
+            }
+            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+        }
+        .padding(SodaSpacing.md)
+        .background(SodaTheme.card(scheme).opacity(0.88),
+                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
+            .strokeBorder(SodaTheme.separator(scheme), lineWidth: 0.5))
+        .contentShape(Rectangle())
+    }
 }
