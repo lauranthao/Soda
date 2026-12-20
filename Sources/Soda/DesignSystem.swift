@@ -9,7 +9,7 @@ import CoreImage
 import PhotosUI
 
 
-let sodaColor = Color(red: 0.898, green: 0.278, blue: 0.302) // accent #E5474D
+let sodaColor = Color(red: 0.851, green: 0.294, blue: 0.263) // UI 2.0 accent #D94B43
 let sodaDeep = Color(red: 0.761, green: 0.180, blue: 0.220) // #C22E38
 let sodaLight = Color(red: 0.937, green: 0.388, blue: 0.408) // #EF6368
 // Settings controls use a muted version of the accent: the full
@@ -140,7 +140,7 @@ struct AmbientBackground: View {
     private var intensity: Double { theme.intensity }
     var body: some View {
         ZStack {
-            Color(.systemBackground)
+            SodaTheme.page(scheme)
             if intensity > 0.01 {
                 // One smooth pale gradient over the whole page, no
                 // blobs and no hard edge. Even at 100% the wash
@@ -218,10 +218,10 @@ enum SodaLayout {
     // Shared shape and touch tokens: cards, covers and rows
     // round the same way on every page, and tappable rows
     // never shrink below the system touch target.
-    static let cardRadius: CGFloat = 16
-    static let coverRadius: CGFloat = 10
+    static let cardRadius: CGFloat = 18
+    static let coverRadius: CGFloat = 12
     static let touchTarget: CGFloat = 44
-    static let sectionSpacing: CGFloat = 20
+    static let sectionSpacing: CGFloat = 24
 }
 
 private struct AdaptiveContentModifier: ViewModifier {
@@ -359,3 +359,48 @@ struct PlayShuffleActions: View {
     }
 }
 
+
+// MARK: - Soda UI 2.0 tokens (Modern Hi-Fi Editorial)
+enum SodaTheme {
+    static let pageLight = Color(red: 0.965, green: 0.961, blue: 0.949) // #F6F5F2
+    static let pageDark = Color(red: 0.063, green: 0.067, blue: 0.071) // #101112
+    static let cardLight = Color.white
+    static let cardDark = Color(red: 0.102, green: 0.110, blue: 0.122) // #1A1C1F
+    static let inkLight = Color(red: 0.098, green: 0.102, blue: 0.110)
+    static let inkDark = Color(red: 0.961, green: 0.961, blue: 0.949)
+    static let secondaryLight = Color(red: 0.467, green: 0.478, blue: 0.502)
+    static let secondaryDark = Color(red: 0.647, green: 0.659, blue: 0.682)
+    static let separatorLight = Color(red: 0.902, green: 0.894, blue: 0.875)
+    static let separatorDark = Color(red: 0.188, green: 0.200, blue: 0.216)
+    static let accentDark = Color(red: 0.941, green: 0.416, blue: 0.376) // #F06A60
+    static let accentSoft = Color(red: 0.976, green: 0.898, blue: 0.886) // #F9E5E2
+    static func page(_ scheme: ColorScheme) -> Color { scheme == .dark ? pageDark : pageLight }
+    static func card(_ scheme: ColorScheme) -> Color { scheme == .dark ? cardDark : cardLight }
+    static func ink(_ scheme: ColorScheme) -> Color { scheme == .dark ? inkDark : inkLight }
+    static func secondary(_ scheme: ColorScheme) -> Color { scheme == .dark ? secondaryDark : secondaryLight }
+    static func separator(_ scheme: ColorScheme) -> Color { scheme == .dark ? separatorDark : separatorLight }
+    static func accent(_ scheme: ColorScheme) -> Color { scheme == .dark ? accentDark : sodaColor }
+}
+enum SodaSpacing { static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: CGFloat = 16, xl: CGFloat = 20, xxl: CGFloat = 24, xxxl: CGFloat = 32 }
+enum SodaRadius { static let control: CGFloat = 10, card: CGFloat = 18, cover: CGFloat = 24, sheet: CGFloat = 22 }
+enum SodaTypography {
+    static let pageTitle = Font.system(.largeTitle, design: .default, weight: .bold)
+    static let sectionTitle = Font.system(.title2, design: .default, weight: .bold)
+    static let songTitle = Font.system(.headline, design: .default, weight: .semibold)
+    static let body = Font.system(.body)
+    static let caption = Font.system(.caption)
+}
+struct SodaCard<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
+    @ViewBuilder var content: () -> Content
+    var body: some View { content().background(SodaTheme.card(scheme), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)).overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(SodaTheme.separator(scheme), lineWidth: 0.5)) }
+}
+struct SodaEmptyState: View {
+    let title: String; let icon: String; var message: String? = nil
+    var body: some View { VStack(spacing: SodaSpacing.md) { Image(systemName: icon).font(.title2).foregroundStyle(sodaColor); Text(title).font(.headline); if let message { Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) } }.padding(SodaSpacing.xxl).frame(maxWidth: .infinity) }
+}
+struct SodaLoadingState: View { var text = "正在加载"; var body: some View { VStack(spacing: SodaSpacing.md) { ProgressView(); Text(text).font(.subheadline).foregroundStyle(.secondary) }.frame(maxWidth: .infinity).padding(SodaSpacing.xxl) } }
+struct SodaErrorState: View {
+    let message: String; var retry: (() -> Void)? = nil
+    var body: some View { VStack(spacing: SodaSpacing.md) { Image(systemName: "exclamationmark.triangle").foregroundStyle(sodaColor); Text(message).font(.subheadline).multilineTextAlignment(.center); if let retry { Button("重试", action: retry).buttonStyle(.bordered).frame(minHeight: SodaLayout.touchTarget) } }.padding(SodaSpacing.xxl).frame(maxWidth: .infinity) }
+}
