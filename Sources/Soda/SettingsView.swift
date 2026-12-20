@@ -343,7 +343,7 @@ struct SettingsView: View {
                         Text("配置校验").foregroundStyle(.secondary)
                         Spacer()
                         Text(NativeSourceProvider.lastConfigurationValidation == nil
-                             ? "内置配置" : "已通过地址校验")
+                             ? "内置配置" : "已通过签名校验")
                             .foregroundStyle(.secondary)
                     }
                     Button(role: .destructive) {

@@ -79,6 +79,45 @@ final class NativeSourceConfigTests: XCTestCase {
     }
 }
 
+final class LineConfigSignatureTests: XCTestCase {
+    // Fixture signed with the publisher key; the signature is
+    // public data, the private key is not in the repository.
+    private let payload = "eyJjb2RlIjoyMDAsImNvbmZpZyI6eyJ2ZXJzaW9uIjo4fSwib2siOnRydWUsInNvdXJjZXMiOlsid3kiXX0="
+    private let signature = "ZBEN577qTM6eqnXiMpm9AVr/avcqCVUZctB0TbHT710uoUNjkxDg0nMI3Hqh/G1wENUefJMP/IteTMwU/gi1CA=="
+
+    private func envelope(payload: String, signature: String,
+                          keyID: String = LineConfigSignature.keyID)
+        -> [String: Any] {
+        ["alg": "Ed25519", "keyID": keyID,
+         "payload": payload, "signature": signature]
+    }
+
+    func testSignedPayloadAccepted() {
+        let document = LineConfigSignature.verifiedDocument(
+            from: envelope(payload: payload, signature: signature))
+        XCTAssertNotNil(document)
+        XCTAssertEqual((document?["config"] as? [String: Any])?["version"]
+                       as? NSNumber, 8)
+    }
+    func testOneByteTamperRejected() {
+        var bytes = Data(base64Encoded: payload)!
+        bytes[10] ^= 1
+        let tampered = bytes.base64EncodedString()
+        XCTAssertNil(LineConfigSignature.verifiedDocument(
+            from: envelope(payload: tampered, signature: signature)))
+    }
+    func testUnsignedAndWrongKeyRejected() {
+        XCTAssertNil(LineConfigSignature.verifiedDocument(
+            from: ["code": 200, "ok": true, "sources": ["wy"],
+                   "config": ["version": 8]]))
+        XCTAssertNil(LineConfigSignature.verifiedDocument(
+            from: envelope(payload: payload, signature: signature,
+                           keyID: "0000000000000000")))
+        XCTAssertFalse(LineConfigSignature.verify(
+            payload: Data(payload.utf8), signatureBase64: "AAAA"))
+    }
+}
+
 final class ATSUpgradeTests: XCTestCase {
     func testHttpUpgradedToHttps() {
         let url = URL(string: "http://music.example.com/a.mp3?x=1")!

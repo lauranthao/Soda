@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The seven built-in lines, by the platform each one resolves for.
@@ -47,6 +48,49 @@ struct NativeSourceUpdate: Sendable {
     let config: NativeSourceConfig
 }
 
+/// Published line configuration is accepted only with a valid
+/// Ed25519 signature over the exact payload bytes. The public key
+/// is built in; the private key stays with the publisher and
+/// never ships in the app or the repository. Mirrors are only a
+/// transport for the same signed bytes: changing any payload
+/// byte, or serving an unsigned configuration, is rejected and
+/// the last verified configuration keeps working.
+enum LineConfigSignature {
+    /// Raw 32-byte Ed25519 public key, base64.
+    static let publicKeyBase64 = "HaAQ7dHzJKUsgzlTBJqmHTg4XxCO46kIp1P+mNqO0z0="
+    static let keyID = "7d275c27eef01428"
+
+    static func verify(payload: Data, signatureBase64: String) -> Bool {
+        guard let keyData = Data(base64Encoded: publicKeyBase64),
+              let key = try? Curve25519.Signing.PublicKey(
+                  rawRepresentation: keyData),
+              let signature = Data(base64Encoded: signatureBase64),
+              signature.count == 64,
+              !payload.isEmpty, payload.count <= 512 * 1024
+        else { return false }
+        return key.isValidSignature(signature, for: payload)
+    }
+
+    /// The signed inner document, or nil when the envelope is
+    /// unsigned, signed by another key, or tampered with. The
+    /// legacy unsigned fields beside the payload are never
+    /// trusted by current builds.
+    static func verifiedDocument(
+        from envelope: [String: Any]
+    ) -> [String: Any]? {
+        guard (envelope["alg"] as? String) == "Ed25519",
+              (envelope["keyID"] as? String) == keyID,
+              let payloadBase64 = envelope["payload"] as? String,
+              let signature = envelope["signature"] as? String,
+              let payload = Data(base64Encoded: payloadBase64),
+              verify(payload: payload, signatureBase64: signature),
+              let object = try? JSONSerialization.jsonObject(with: payload),
+              let document = object as? [String: Any]
+        else { return nil }
+        return document
+    }
+}
+
 /// Tuning the update service publishes, so lines can be repaired
 /// from the published configuration without a new package:
 /// endpoint addresses, extra query parameters, request headers,
@@ -57,7 +101,7 @@ struct NativeSourceUpdate: Sendable {
 /// the published configuration, so a fresh install works before
 /// the first update check.
 struct NativeSourceConfig: Codable, Sendable {
-    var version: Int = 7
+    var version: Int = 8
     var matchTier1Seconds: Int = 5
     var matchTier2Seconds: Int = 8
     var artistMode: String = "exact"
@@ -220,8 +264,8 @@ struct NativeSourceConfig: Codable, Sendable {
     /// tampered configuration cannot redirect search terms or
     /// track identifiers to an unlisted host. A genuinely new
     /// third-party host needs an app update to register here;
-    /// that trade is deliberate until signed configuration
-    /// lands.
+    /// signature verification decides who may publish, this
+    /// list still bounds where requests may go.
     static let allowedHostSuffixes: [String] = [
         "music.163.com", "y.qq.com", "u.y.qq.com", "y.gtimg.cn",
         "qq.com", "kugou.com", "kuwo.cn", "douyin.com",
@@ -2024,7 +2068,8 @@ struct NativeSourceProvider {
     }
 
     /// When a fetched configuration last passed validation
-    /// (version, size and host allowlist) and was stored.
+    /// (signature, version, size and host allowlist) and was
+    /// stored.
     static var lastConfigurationValidation: Date? {
         let stamp = UserDefaults.standard.double(forKey: lastValidatedKey)
         return stamp > 0 ? Date(timeIntervalSince1970: stamp) : nil
@@ -2059,7 +2104,13 @@ struct NativeSourceProvider {
             do {
                 let stamp = String(Int(Date().timeIntervalSince1970))
                 let url = try makeURL(endpoint, [("t", stamp)])
-                let candidate = try await fetchJSON(url, timeout: NativeSourceConfig.current.timeout("config", 6))
+                let envelope = try await fetchJSON(url, timeout: NativeSourceConfig.current.timeout("config", 6))
+                // Only the signed payload is trusted; an unsigned
+                // or tampered answer from any mirror is skipped
+                // and the stored configuration stays in force.
+                guard let candidate = LineConfigSignature
+                    .verifiedDocument(from: envelope)
+                else { continue }
                 guard number(candidate["code"]) == 200,
                       (candidate["ok"] as? Bool) == true,
                       !array(candidate["sources"]).isEmpty
