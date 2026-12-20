@@ -21,7 +21,12 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-fatal-warnings --no-fatal-infos
       - run: flutter test
-      - run: flutter build apk --release
+      - name: Build APK
+        shell: bash
+        run: |
+          flutter build apk --release > apk.log 2>&1; code=$?
+          tail -60 apk.log >> "$GITHUB_STEP_SUMMARY"
+          exit $code
       - uses: actions/upload-artifact@v4
         with:
           name: Soda-android
@@ -36,7 +41,12 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter build windows --release
+      - name: Build Windows
+        shell: bash
+        run: |
+          flutter build windows --release > windows.log 2>&1; code=$?
+          tail -60 windows.log >> "$GITHUB_STEP_SUMMARY"
+          exit $code
       - name: Zip Windows build
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Soda-windows.zip
