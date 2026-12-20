@@ -16,13 +16,18 @@ jobs:
         run: xcodebuild -version
       - name: Build for simulator (unsigned)
         run: |
+          set -o pipefail
           xcodebuild -project HAoMusic.xcodeproj \
             -scheme HAoMusic \
             -configuration Debug \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build 2>&1 | tee /tmp/build.log || {
+              grep -m 20 -E "error:|BUILD FAILED|Unable|not found" /tmp/build.log | while IFS= read -r line; do echo "::error::$line"; done
+              tail -n 30 /tmp/build.log | while IFS= read -r line; do echo "::error::tail: $line"; done
+              exit 1
+            }
 
   # SodaTests is a real unit-test target listed in the shared scheme TestAction.
   test:
