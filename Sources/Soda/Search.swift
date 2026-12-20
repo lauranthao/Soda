@@ -1,9 +1,57 @@
 import Foundation
 import AVFoundation
 
-enum SodaError: LocalizedError {
+enum SodaError: LocalizedError, Equatable {
     case message(String)
-    var errorDescription: String? { if case .message(let m) = self { return m }; return nil }
+    /// No route to the network at all (airplane mode, DNS,
+    /// connection refused): retrying immediately will not help.
+    case offline
+    case timeout
+    /// The service answered with an HTTP error status.
+    case server(Int)
+    /// The service answered, but not with data we can read.
+    case invalidData
+
+    var errorDescription: String? {
+        switch self {
+        case .message(let m): return m
+        case .offline: return "网络不可用，检查连接后重试"
+        case .timeout: return "请求超时，稍后重试"
+        case .server(let code): return "服务暂时不可用（\(code)）"
+        case .invalidData: return "数据无法识别"
+        }
+    }
+
+    /// Short label for a partial-failure banner.
+    var failureLabel: String {
+        switch self {
+        case .offline: return "网络不可用"
+        case .timeout: return "请求超时"
+        case .server: return "服务暂时不可用"
+        case .invalidData: return "数据无法识别"
+        case .message: return "搜索失败"
+        }
+    }
+
+    /// Classify a transport error. Cancellation stays
+    /// cancellation; anything unrecognised keeps its message.
+    static func from(_ error: Error) -> Error {
+        if error is CancellationError { return error }
+        if let soda = error as? SodaError { return soda }
+        guard let urlError = error as? URLError else { return error }
+        switch urlError.code {
+        case .timedOut:
+            return SodaError.timeout
+        case .notConnectedToInternet, .networkConnectionLost,
+             .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+             .internationalRoamingOff, .dataNotAllowed:
+            return SodaError.offline
+        case .cancelled:
+            return CancellationError()
+        default:
+            return error
+        }
+    }
 }
 
 enum Net {
@@ -28,21 +76,27 @@ enum Net {
             req.setValue(v, forHTTPHeaderField: k)
         }
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        let (data, response) = try await session.data(for: req)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw SodaError.from(error)
+        }
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw SodaError.message("请求失败（\(http.statusCode)）")
+            throw SodaError.server(http.statusCode)
         }
         if let obj = try? JSONSerialization.jsonObject(with: data),
            let dict = obj as? [String: Any] { return dict }
         // Some QQ legacy endpoints answer JSONP or prefix while(1);
         guard var text = String(data: data, encoding: .utf8) else {
-            throw SodaError.message("数据无法识别")
+            throw SodaError.invalidData
         }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("while(1);") { text = String(text.dropFirst("while(1);".count)) }
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}"),
               let obj = try? JSONSerialization.jsonObject(with: Data(text[start...end].utf8)),
-              let dict = obj as? [String: Any] else { throw SodaError.message("数据无法识别") }
+              let dict = obj as? [String: Any] else { throw SodaError.invalidData }
         return dict
     }
     static func text(_ url: URL, headers: [String: String] = [:],
@@ -54,12 +108,18 @@ enum Net {
             req.setValue(v, forHTTPHeaderField: k)
         }
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-        let (data, response) = try await session.data(for: req)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: req)
+        } catch {
+            throw SodaError.from(error)
+        }
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw SodaError.message("请求失败（\(http.statusCode)）")
+            throw SodaError.server(http.statusCode)
         }
         guard let text = String(data: data, encoding: .utf8) else {
-            throw SodaError.message("数据无法识别")
+            throw SodaError.invalidData
         }
         return text
     }
@@ -82,15 +142,25 @@ enum Net {
             if values[name] == nil { order.append(name) }
             values[name] = value
         }
-        var c = URLComponents(string: base)!
+        // A malformed configured endpoint must not crash the
+        // search: fall back to the bare base, then to an inert
+        // address the request layer will simply fail on.
+        guard var c = URLComponents(string: base) else {
+            return URL(string: base) ?? URL(string: "https://invalid.invalid/")!
+        }
         c.queryItems = order.map { URLQueryItem(name: $0, value: values[$0]) }
-        return c.url!
+        return c.url ?? URL(string: base)
+            ?? URL(string: "https://invalid.invalid/")!
     }
 }
 
 struct SearchPage {
     var songs: [Song] = []
     var failedPlatforms: [String] = []
+    /// Why the failed lines failed, when they share one cause
+    /// (offline, timeout, …), so the banner can say more than
+    /// a bare failure. Nil when nothing failed or causes differ.
+    var failureSummary: String? = nil
     var hasMore = false
     /// Next page to request per platform name; -1 means that platform is
     /// exhausted. A failed platform keeps its page so retrying load-more
@@ -142,24 +212,40 @@ enum SearchService {
                            onPartial: (@Sendable ([Song]) -> Void)? = nil) async -> SearchPage {
         let firstPage = pages.values.allSatisfy { $0 == 0 }
         if firstPage, let hit = cached(keyword) {
+            // Show the cached page at once, then still fetch:
+            // returning it as the final answer presented stale
+            // results as fresh, cleared real failures and
+            // claimed more pages even when every line was done.
             onPartial?(hit)
-            return SearchPage(songs: hit, failedPlatforms: [], hasMore: true,
-                              nextPages: pages.mapValues { _ in 1 })
         }
         var groups: [[Song]] = []
         var failed: [String] = []
+        var failureLabels: [String] = []
         var nextPages: [String: Int] = [:]
-        await withTaskGroup(of: (String, Int, PlatformPage?).self) { group in
+        await withTaskGroup(
+            of: (String, Int, PlatformPage?, String?).self) { group in
             for (name, page) in pages where page >= 0 {
                 group.addTask {
-                    switch name {
-                    case "线路一": return (name, page, try? await neteasePage(keyword, page: page))
-                    case "线路二": return (name, page, try? await qqPage(keyword, page: page))
-                    default: return (name, page, try? await kugouPage(keyword, page: page))
+                    do {
+                        let result: PlatformPage
+                        switch name {
+                        case "线路一":
+                            result = try await neteasePage(keyword, page: page)
+                        case "线路二":
+                            result = try await qqPage(keyword, page: page)
+                        default:
+                            result = try await kugouPage(keyword, page: page)
+                        }
+                        return (name, page, result, nil)
+                    } catch {
+                        let classified = SodaError.from(error)
+                        let label = (classified as? SodaError)?.failureLabel
+                            ?? "搜索失败"
+                        return (name, page, nil, label)
                     }
                 }
             }
-            for await (name, page, result) in group {
+            for await (name, page, result, failureLabel) in group {
                 if let result {
                     // hasMore is judged on the raw count before filtering,
                     // and on the platform total when it reports one, so a
@@ -171,6 +257,7 @@ enum SearchService {
                     if !result.songs.isEmpty { groups.append(result.songs); onPartial?(merge(groups)) }
                 } else {
                     failed.append(name)
+                    if let failureLabel { failureLabels.append(failureLabel) }
                     nextPages[name] = page
                 }
             }
@@ -184,10 +271,21 @@ enum SearchService {
         }
         let out = merge(groups)
         if firstPage, failed.isEmpty, !out.isEmpty {
-            cacheLock.lock(); cache[keyword.lowercased()] = (Date(), out); cacheLock.unlock()
+            cacheLock.lock()
+            cache[keyword.lowercased()] = (Date(), out)
+            // Bound the cache: one entry per keyword ever
+            // searched grew without limit over a long session.
+            while cache.count > 40,
+                  let oldest = cache.min(by: { $0.value.0 < $1.value.0 }) {
+                cache.removeValue(forKey: oldest.key)
+            }
+            cacheLock.unlock()
         }
         let hasMore = nextPages.values.contains { $0 >= 0 }
+        let summary = !failureLabels.isEmpty
+            && Set(failureLabels).count == 1 ? failureLabels[0] : nil
         return SearchPage(songs: out, failedPlatforms: failed.sorted(),
+                          failureSummary: summary,
                           hasMore: hasMore, nextPages: nextPages)
     }
 
@@ -1021,9 +1119,16 @@ extension SearchService {
     }
 
     static func searchArtists(_ keyword: String) async -> [ArtistHit] {
+        (try? await searchArtistsOrThrow(keyword)) ?? []
+    }
+
+    /// Throwing form so the search page can tell "no matches"
+    /// apart from "the request failed" instead of showing an
+    /// empty-state for a network error.
+    static func searchArtistsOrThrow(_ keyword: String) async throws -> [ArtistHit] {
         let url = Net.url(NativeSourceConfig.current.endpoint("wySearch", "https://music.163.com/api/cloudsearch/pc"),
                           [("s", keyword), ("type", "100"), ("offset", "0"), ("limit", "50")])
-        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5)) else { return [] }
+        let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5))
         return Net.list(Net.dict(json["result"])["artists"]).map { item in
             ArtistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),
                       cover: Net.str(item["img1v1Url"]).isEmpty ? Net.str(item["picUrl"]) : Net.str(item["img1v1Url"]),
@@ -1046,9 +1151,16 @@ extension SearchService {
     }
 
     static func searchAlbums(_ keyword: String) async -> [AlbumHit] {
+        (try? await searchAlbumsOrThrow(keyword)) ?? []
+    }
+
+    /// Throwing form so the search page can tell "no matches"
+    /// apart from "the request failed" instead of showing an
+    /// empty-state for a network error.
+    static func searchAlbumsOrThrow(_ keyword: String) async throws -> [AlbumHit] {
         let url = Net.url(NativeSourceConfig.current.endpoint("wySearch", "https://music.163.com/api/cloudsearch/pc"),
                           [("s", keyword), ("type", "10"), ("offset", "0"), ("limit", "50")])
-        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5)) else { return [] }
+        let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5))
         return Net.list(Net.dict(json["result"])["albums"]).map { item in
             let artist = Net.str(Net.dict(item["artist"])["name"])
             return AlbumHit(id: Net.str(item["id"]), name: Net.str(item["name"]), artist: artist,
@@ -1058,9 +1170,16 @@ extension SearchService {
     }
 
     static func searchPlaylists(_ keyword: String) async -> [PlaylistHit] {
+        (try? await searchPlaylistsOrThrow(keyword)) ?? []
+    }
+
+    /// Throwing form so the search page can tell "no matches"
+    /// apart from "the request failed" instead of showing an
+    /// empty-state for a network error.
+    static func searchPlaylistsOrThrow(_ keyword: String) async throws -> [PlaylistHit] {
         let url = Net.url(NativeSourceConfig.current.endpoint("wySearch", "https://music.163.com/api/cloudsearch/pc"),
                           [("s", keyword), ("type", "1000"), ("offset", "0"), ("limit", "50")])
-        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5)) else { return [] }
+        let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5))
         return Net.list(Net.dict(json["result"])["playlists"]).map { item in
             PlaylistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),
                         cover: Net.str(item["coverImgUrl"]).isEmpty ? nil : Net.str(item["coverImgUrl"]),

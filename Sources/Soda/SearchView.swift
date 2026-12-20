@@ -25,6 +25,8 @@ struct SearchView: View {
     @State private var loadingMore = false
     @State private var loadMoreStalled = false
     @State private var failedPlatforms: [String] = []
+    @State private var failureSummary: String?
+    @State private var metaFailed = false
     @State private var debounceTask: Task<Void, Never>?
     @State private var searchTasks: [Task<Void, Never>] = []
     @State private var loadMoreTask: Task<Void, Never>?
@@ -77,7 +79,7 @@ struct SearchView: View {
                         .padding(.bottom, SodaSpacing.sm)
                 }
                 if !failedPlatforms.isEmpty {
-                    Button("\(failedPlatforms.joined(separator: "、")) 搜索失败，结果不完整，点重试") {
+                    Button("\(failedPlatforms.joined(separator: "、")) \(failureSummary ?? "搜索失败")，结果不完整，点重试") {
                         runSearch()
                     }
                     .font(.caption).foregroundStyle(.orange)
@@ -187,21 +189,21 @@ struct SearchView: View {
               Section {
                 switch tab {
                 case 1:
-                    if artists.isEmpty && !searching { SodaEmptyState(title: "没搜到歌手", icon: "person.crop.circle.badge.questionmark", message: "换个名字或去掉版本后缀再试。") }
+                    if artists.isEmpty && !searching { metaEmptyState(title: "没搜到歌手", icon: "person.crop.circle.badge.questionmark", message: "换个名字或去掉版本后缀再试。") }
                     ForEach(artists) { artist in
                         Button { route = .artist(artist) } label: {
                             SodaResultCard(title: artist.name, subtitle: artist.detail, cover: artist.cover, circular: true, badge: "歌手")
                         }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
                 case 2:
-                    if albums.isEmpty && !searching { SodaEmptyState(title: "没搜到专辑", icon: "square.stack", message: "换个专辑名再试。") }
+                    if albums.isEmpty && !searching { metaEmptyState(title: "没搜到专辑", icon: "square.stack", message: "换个专辑名再试。") }
                     ForEach(albums) { album in
                         Button { route = .album(album) } label: {
                             SodaResultCard(title: album.name, subtitle: album.artist + " · " + album.detail, cover: album.cover, badge: "专辑")
                         }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
                 case 3:
-                    if playlists.isEmpty && !searching { SodaEmptyState(title: "没搜到歌单", icon: "music.note.list", message: "换个关键词再试。") }
+                    if playlists.isEmpty && !searching { metaEmptyState(title: "没搜到歌单", icon: "music.note.list", message: "换个关键词再试。") }
                     ForEach(playlists) { hit in
                         Button { route = .playlist(hit) } label: {
                             SodaResultCard(title: hit.name, subtitle: hit.detail, cover: hit.cover, badge: "歌单")
@@ -219,15 +221,15 @@ struct SearchView: View {
                         Text("已显示 \(results.count) 首\(hasMore ? "，下滑继续加载" : "")")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    ForEach(results) { song in
+                    ForEach(Array(results.enumerated()),
+                            id: \.element.id) { index, song in
                         SongRow(song: song, list: results)
                             .onAppear {
                                 // Infinite scroll: start the next page when
                                 // one of the last rows appears, no manual
                                 // button hunt under the mini player.
                                 if hasMore, !loadingMore, !loadMoreStalled,
-                                   let idx = results.firstIndex(where: { $0.id == song.id }),
-                                   idx >= results.count - 8 {
+                                   index >= results.count - 8 {
                                     loadMore()
                                 }
                             }
@@ -248,6 +250,17 @@ struct SearchView: View {
               .listRowBackground(Color.clear)
             }.listStyle(.plain)
             .scrollContentBackground(.hidden)
+        }
+    }
+    @ViewBuilder
+    private func metaEmptyState(title: String, icon: String,
+                                message: String) -> some View {
+        if metaFailed {
+            SodaErrorState(message: "这一栏加载失败，检查网络后重试。") {
+                runSearch()
+            }
+        } else {
+            SodaEmptyState(title: title, icon: icon, message: message)
         }
     }
     func loadHotWords(force: Bool = false) {
@@ -287,24 +300,34 @@ struct SearchView: View {
         guard !key.isEmpty else {
             results = []; artists = []; albums = []; playlists = []
             searched = false; searching = false
-            failedPlatforms = []; hasMore = false; platformPages = [:]
+            failedPlatforms = []; failureSummary = nil; metaFailed = false
+            hasMore = false; platformPages = [:]
             return
         }
         generation += 1
         let gen = generation
         searched = true
-        platformPages = [:]; hasMore = false; failedPlatforms = []; loadMoreStalled = false
+        platformPages = [:]; hasMore = false; failedPlatforms = []
+        failureSummary = nil; metaFailed = false; loadMoreStalled = false
         // Cached results show at once, marked as updating until
         // the fresh answer lands.
         if let hit = SearchService.cached(key) { results = hit; hasMore = true }
         searching = true
         let metaTask = Task {
-            async let foundArtists = SearchService.searchArtists(key)
-            async let foundAlbums = SearchService.searchAlbums(key)
-            async let foundPlaylists = SearchService.searchPlaylists(key)
-            let (a, al, pl) = await (foundArtists, foundAlbums, foundPlaylists)
-            guard !Task.isCancelled, gen == generation else { return }
-            artists = a; albums = al; playlists = pl
+            do {
+                async let foundArtists = SearchService.searchArtistsOrThrow(key)
+                async let foundAlbums = SearchService.searchAlbumsOrThrow(key)
+                async let foundPlaylists = SearchService.searchPlaylistsOrThrow(key)
+                let (a, al, pl) = try await (foundArtists, foundAlbums, foundPlaylists)
+                guard !Task.isCancelled, gen == generation else { return }
+                artists = a; albums = al; playlists = pl
+            } catch {
+                guard !Task.isCancelled, gen == generation,
+                      !(error is CancellationError) else { return }
+                // A failed request is not "no matches": the tabs
+                // show a retry state instead of an empty one.
+                metaFailed = true
+            }
         }
         let songsTask = Task {
             let found = await SearchService.searchPage(key, page: 0) { partial in
@@ -314,7 +337,8 @@ struct SearchView: View {
             }
             guard !Task.isCancelled, gen == generation else { return }
             results = found.songs; searching = false
-            failedPlatforms = found.failedPlatforms; hasMore = found.hasMore
+            failedPlatforms = found.failedPlatforms
+            failureSummary = found.failureSummary; hasMore = found.hasMore
             platformPages = found.nextPages
         }
         searchTasks = [metaTask, songsTask]
@@ -328,7 +352,12 @@ struct SearchView: View {
             ? ["线路一": 1, "线路二": 1, "线路三": 1] : platformPages
         loadMoreTask = Task {
             let found = await SearchService.searchPage(key, pages: pages)
-            if !Task.isCancelled, gen == generation {
+            // A cancelled load-more (leaving the page) used to
+            // leave loadingMore set forever, disabling the button
+            // and the infinite scroll on return.
+            if gen == generation, Task.isCancelled {
+                loadingMore = false
+            } else if !Task.isCancelled, gen == generation {
                 var seen = Set(results.map(\.id))
                 let added = found.songs.filter { seen.insert($0.id).inserted }
                 results += added
@@ -341,6 +370,7 @@ struct SearchView: View {
                 // its own page; exhausted ones are skipped).
                 hasMore = found.hasMore
                 failedPlatforms = found.failedPlatforms
+                failureSummary = found.failureSummary
                 loadingMore = false
             }
         }

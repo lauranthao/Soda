@@ -63,12 +63,24 @@ struct SodaLyrics: Equatable {
                 high = mid - 1
             }
         }
-        guard var index = result else { return nil }
-        while index > 0,
-              lines[index].isBackground || lines[index].time == lines[index - 1].time {
+        guard let found = result else { return nil }
+        if lines[found].isBackground {
+            // A harmony line never takes the highlight from the
+            // main line it sings over; with no main line yet
+            // there is nothing to highlight.
+            var index = found
+            while index > 0, lines[index].isBackground { index -= 1 }
+            return lines[index].isBackground ? nil : index
+        }
+        // Same-timestamp main lines: the first one stays lit
+        // instead of the second hiding it in the same instant.
+        // A background line at that timestamp does not count.
+        var index = found
+        while index > 0, lines[index - 1].time == lines[found].time,
+              !lines[index - 1].isBackground {
             index -= 1
         }
-        return lines[index].isBackground && index == result ? nil : index
+        return index
     }
 
     /// The sung gap before `lines[index]`, if it is long enough to
@@ -126,60 +138,83 @@ enum SodaLyricsParser {
             // and the offset it carried went with it.
             let offset = lrcOffset(lrc)
             if offset != 0 {
+                // Shift in place: rebuilding the line here used
+                // to drop hasWordTiming, so an offset tag silently
+                // killed the karaoke wipe for the whole song.
                 lines = lines.map { line in
-                    SodaLyricLine(
-                        id: line.id,
-                        time: max(0, line.time - offset),
-                        end: max(0, line.end - offset),
-                        text: line.text,
-                        words: line.words?.map {
-                            SodaLyricWord(text: $0.text, start: $0.start - offset,
-                                          duration: $0.duration)
-                        })
+                    var line = line
+                    line.time = max(0, line.time - offset)
+                    line.end = max(line.time, line.end - offset)
+                    line.words = line.words?.map {
+                        SodaLyricWord(text: $0.text,
+                                      start: max(0, $0.start - offset),
+                                      duration: $0.duration)
+                    }
+                    return line
                 }
             }
         }
         guard !lines.isEmpty else { return out }
 
-        // Translation pairing: a line and a translation line pair
-        // up when each is the other's nearest in time, within
-        // 1.5 s. Word-timed lines can start a few hundred ms off
-        // the grid a translation follows, so the window is wide;
-        // the mutual check keeps a stray translation line off a
-        // neighbour and one from serving two.
-        let secondary = parseLRC(translation).filter { !$0.text.isEmpty && !isCreditLine($0.text) }
-        if !secondary.isEmpty {
-            func nearest(to time: TimeInterval, in times: [TimeInterval]) -> Int? {
+        // Translation and romaji pairing: a line and a secondary
+        // line pair up when each is the other's nearest in time,
+        // within 1.5 s. Word-timed lines can start a few hundred
+        // ms off the grid a translation follows, so the window is
+        // wide; the mutual check keeps a stray secondary line off
+        // a neighbour and one from serving two lines (romaji used
+        // to pair one-to-many where translation did not).
+        func pair(_ secondary: [(time: TimeInterval, text: String)])
+            -> [(index: Int, text: String)] {
+            guard !secondary.isEmpty else { return [] }
+            func nearest(to time: TimeInterval,
+                         in times: [TimeInterval]) -> Int? {
                 var best: Int?
                 for (index, candidate) in times.enumerated() {
                     if let current = best,
-                       abs(times[current] - time) <= abs(candidate - time) { continue }
+                       abs(times[current] - time) <= abs(candidate - time) {
+                        continue
+                    }
                     best = index
                 }
                 return best
             }
             let lineTimes = lines.map(\.time)
             let secondaryTimes = secondary.map(\.time)
-            let lineForSecondary = secondaryTimes.map { nearest(to: $0, in: lineTimes) }
+            let lineForSecondary = secondaryTimes.map {
+                nearest(to: $0, in: lineTimes)
+            }
+            var paired: [(index: Int, text: String)] = []
             for (index, time) in lineTimes.enumerated() {
                 guard let match = nearest(to: time, in: secondaryTimes),
                       lineForSecondary[match] == index,
                       abs(secondaryTimes[match] - time) < 1.5,
-                      secondary[match].text != lines[index].text else { continue }
-                lines[index].translation = secondary[match].text
+                      secondary[match].text != lines[index].text
+                else { continue }
+                paired.append((index, secondary[match].text))
             }
+            return paired
         }
+        for hit in pair(parseLRC(translation).filter {
+            !$0.text.isEmpty && !isCreditLine($0.text)
+        }) { lines[hit.index].translation = hit.text }
+        // Romaji only when the service actually carries it;
+        // nothing is generated locally.
+        for hit in pair(parseLRC(romaji).filter {
+            !$0.text.isEmpty && !isCreditLine($0.text)
+        }) { lines[hit.index].romaji = hit.text }
 
-        // Romaji pairs the same way, only when the service
-        // actually carries it; nothing is generated locally.
-        let roma = parseLRC(romaji).filter { !$0.text.isEmpty && !isCreditLine($0.text) }
-        if !roma.isEmpty {
-            for index in lines.indices {
-                if let hit = roma.min(by: { abs($0.time - lines[index].time) < abs($1.time - lines[index].time) }),
-                   abs(hit.time - lines[index].time) < 1.5, hit.text != lines[index].text {
-                    lines[index].romaji = hit.text
-                }
+        // Background vocals arrive as a parenthesised line sung
+        // over a main line. Mark those (and only those: a lone
+        // parenthesised line is the lyric, not a harmony) so
+        // they render smaller and never steal the highlight.
+        for index in lines.indices where isParenthesised(lines[index].text) {
+            let line = lines[index]
+            let overlapsMain = lines.indices.contains { other in
+                other != index && !isParenthesised(lines[other].text)
+                    && lines[other].time < max(line.end, line.time + 0.5)
+                    && line.time < max(lines[other].end, lines[other].time + 0.5)
             }
+            if overlapsMain { lines[index].isBackground = true }
         }
         out.lines = lines.enumerated().map { index, line in
             var line = line
@@ -197,6 +232,13 @@ enum SodaLyricsParser {
         return prefixes.contains {
             t.hasPrefix($0 + "：") || t.hasPrefix($0 + ":") || t.hasPrefix($0 + " ")
         }
+    }
+
+    static func isParenthesised(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard t.count >= 2 else { return false }
+        return (t.hasPrefix("(") && t.hasSuffix(")"))
+            || (t.hasPrefix("（") && t.hasSuffix("）"))
     }
 
     /// The LRC body's global `[offset:]` tag in seconds (0 when
@@ -254,6 +296,7 @@ enum SodaLyricsParser {
         if secondParts.count > 1, let ms = Double(secondParts[1]) {
             fraction = ms / pow(10, Double(secondParts[1].count))
         }
+        guard minutes >= 0, seconds >= 0, fraction >= 0 else { return nil }
         let time = minutes * 60 + seconds + fraction
         return time.isFinite ? time : nil
     }
@@ -276,7 +319,7 @@ enum SodaLyricsParser {
             else { continue }
             let lineStart = startMs / 1000
             let lineDuration = durationMs / 1000
-            guard lineStart.isFinite, lineStart <= 3600 else { continue }
+            guard lineStart.isFinite, lineStart >= 0, lineStart <= 3600 else { continue }
 
             var rest = Substring(line[line.index(after: close)...])
             var words: [SodaLyricWord] = []
@@ -309,7 +352,7 @@ enum SodaLyricsParser {
                 rest = rest[textEnd...]
                 let start = wordStartMs / 1000
                 let duration = wordDurationMs / 1000
-                guard start.isFinite, start <= 3600 else { continue }
+                guard start.isFinite, start >= 0, start <= 3600 else { continue }
                 if piece.allSatisfy(\.isWhitespace) {
                     if let last = words.indices.last {
                         words[last].text += piece
@@ -336,8 +379,8 @@ enum SodaLyricsParser {
                 ? lineStart + min(lineDuration, 3600)
                 : (words.last?.end ?? lineStart)
             lines.append(SodaLyricLine(
-                id: lines.count, time: max(0, lineStart),
-                end: max(0, rawEnd.isFinite ? rawEnd : lineStart),
+                id: lines.count, time: lineStart,
+                end: max(lineStart, rawEnd.isFinite ? rawEnd : lineStart),
                 text: text, words: words, hasWordTiming: true))
         }
         lines.sort { $0.time < $1.time }
@@ -473,6 +516,7 @@ struct LyricsView: View {
 
     @State private var browsing = false
     @State private var resumeTask: Task<Void, Never>?
+    @State private var seekClearTask: Task<Void, Never>?
     @State private var seekTarget: Int?
     @State private var shareText: String?
     @State private var longPressAt: Date?
@@ -550,21 +594,37 @@ struct LyricsView: View {
                     guard !browsing else { return }
                     follow(index, proxy: proxy, animated: true)
                 }
-                .onChange(of: player.lyrics.lines.count) { _ in
+                .onChange(of: player.lyrics) { _ in
+                    // Lyrics landing after the song changed (the
+                    // usual case) must settle on the active line
+                    // even when the new sheet happens to have the
+                    // same line count as the old one.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         if !browsing { follow(activeIndex, proxy: proxy, animated: false) }
+                    }
+                }
+                .onChange(of: browsing) { isBrowsing in
+                    // Manual browsing timed out: return to the
+                    // sung line now. Waiting for the next line
+                    // change left the column stranded wherever
+                    // the reader let go, for a whole long line
+                    // or indefinitely while paused.
+                    if !isBrowsing, seekTarget == nil {
+                        follow(activeIndex, proxy: proxy, animated: true)
                     }
                 }
                 .onChange(of: player.current?.id) { _ in
                     browsing = false
                     seekTarget = nil
                     resumeTask?.cancel()
+                    seekClearTask?.cancel()
                     DispatchQueue.main.async {
                         follow(activeIndex, proxy: proxy, animated: false)
                     }
                 }
                 .onDisappear {
                     resumeTask?.cancel()
+                    seekClearTask?.cancel()
                     browsing = false
                 }
             }
@@ -704,9 +764,12 @@ struct LyricsView: View {
             resumeTask?.cancel()
             seekTarget = index
             player.seek(line.time)
-            Task { @MainActor in
+            // Stored and cancelled on the next tap: an earlier
+            // tap's timer must not clear a later tap's target.
+            seekClearTask?.cancel()
+            seekClearTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(reduceMotion ? 150 : 600))
-                if seekTarget == index { seekTarget = nil }
+                if !Task.isCancelled, seekTarget == index { seekTarget = nil }
             }
         } label: {
             // One shared engine (sync/scroll/seek/copy above and

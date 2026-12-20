@@ -40,7 +40,7 @@ struct OnboardingView: View {
                     VStack(spacing: 18) {
                         Image(systemName: item.icon)
                             .font(.system(size: 44, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(sodaOnAccent)
                             .frame(width: 104, height: 104)
                             .background(sodaGradient, in: Circle())
                             .shadow(color: sodaColor.opacity(0.30), radius: 18, y: 8)

@@ -263,7 +263,7 @@ struct ReportView: View {
                 Label("分享报告图片", systemImage: "square.and.arrow.up")
                     .font(.body.weight(.semibold))
                     .frame(maxWidth: .infinity).frame(height: 54)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(sodaOnAccent)
                     .background(sodaGradient, in: Capsule())
                     .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
                     .shadow(color: sodaColor.opacity(0.3), radius: 14, y: 6)

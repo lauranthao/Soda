@@ -28,6 +28,59 @@ struct SodaRGB: Equatable {
         0.2126 * red + 0.7152 * green + 0.0722 * blue
     }
 
+    /// WCAG relative luminance (linearised sRGB). The plain
+    /// gamma-space `luminance` above misjudges mid tones, which
+    /// is how white text ended up on light accents.
+    var relativeLuminance: Double {
+        func linear(_ value: Double) -> Double {
+            let v = min(max(value, 0), 1)
+            return v <= 0.03928 ? v / 12.92
+                : pow((v + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green)
+            + 0.0722 * linear(blue)
+    }
+
+    func contrastRatio(with other: SodaRGB) -> Double {
+        let mine = relativeLuminance
+        let theirs = other.relativeLuminance
+        return (max(mine, theirs) + 0.05) / (min(mine, theirs) + 0.05)
+    }
+
+    /// Black or white, whichever reads better on this colour.
+    /// One of the two always clears 4.5:1, so text placed on an
+    /// accent fill never lands white-on-light.
+    var bestForeground: SodaRGB {
+        contrastRatio(with: .black) >= contrastRatio(with: .white)
+            ? .black : .white
+    }
+
+    /// This colour shifted toward black or white (whichever
+    /// direction gains contrast) until it reads at `minimum`
+    /// against every background given, or the shift runs out.
+    /// Used to derive a text-safe variant of a brand accent
+    /// without changing the accent itself.
+    func adjustedForContrast(against backgrounds: [SodaRGB],
+                             minimum: Double = 4.5) -> SodaRGB {
+        func passes(_ candidate: SodaRGB) -> Bool {
+            backgrounds.allSatisfy {
+                candidate.contrastRatio(with: $0) >= minimum
+            }
+        }
+        if passes(self) { return self }
+        // Darken on light grounds, lighten on dark ones; judge
+        // by the ground this colour is closest to failing on.
+        let darkestGround = backgrounds.map(\.relativeLuminance).min() ?? 1
+        let target: SodaRGB = darkestGround > 0.18 ? .black : .white
+        var step = 0.04
+        while step <= 1.0 {
+            let candidate = mixed(with: target, amount: step)
+            if passes(candidate) { return candidate }
+            step += 0.04
+        }
+        return target
+    }
+
     func mixed(with other: SodaRGB, amount: Double) -> SodaRGB {
         let t = min(max(amount, 0), 1)
         return SodaRGB(red: red + (other.red - red) * t,
@@ -113,9 +166,25 @@ struct SodaPalette: Equatable, Identifiable {
     var separator: Color {
         backgroundRGB.mixed(with: textRGB, amount: isDark ? 0.16 : 0.10).color
     }
-    var accentSoft: Color {
-        accentRGB.mixed(with: backgroundRGB, amount: isDark ? 0.72 : 0.86).color
+    /// Selected-row / mini-player tint: the accent washed into
+    /// the page background. This is the one selected-state
+    /// colour every surface shares.
+    var selectedRGB: SodaRGB {
+        accentRGB.mixed(with: backgroundRGB, amount: isDark ? 0.72 : 0.86)
     }
+    var selected: Color { selectedRGB.color }
+    var accentSoft: Color { selected }
+    /// Text and icons placed on an accent fill.
+    var onAccentRGB: SodaRGB { accentRGB.bestForeground }
+    var onAccent: Color { onAccentRGB.color }
+    /// The accent made safe for small text on the page, card
+    /// and selected tint (the brand accent itself stays as-is
+    /// for fills and large marks).
+    var accentTextRGB: SodaRGB {
+        accentRGB.adjustedForContrast(
+            against: [backgroundRGB, cardRGB, selectedRGB])
+    }
+    var accentText: Color { accentTextRGB.color }
     var accentLight: Color {
         accentRGB.mixed(with: .white, amount: 0.28).color
     }
@@ -188,16 +257,47 @@ enum SodaThemes {
     static func custom(accentHex: String, backgroundHex: String) -> SodaPalette {
         let accent = SodaRGB.parse(accentHex) ?? cream.accentRGB
         let background = SodaRGB.parse(backgroundHex) ?? cream.backgroundRGB
-        let dark = background.luminance < 0.45
-        let text = dark ? SodaRGB(hex: "F5F2EE") : SodaRGB(hex: "1D1B19")
+        // Judge light/dark by WCAG luminance at the black/white
+        // crossover, and pick the text colour by measured
+        // contrast: a mid-tone background used to get near-black
+        // text at barely 4:1.
+        let dark = background.relativeLuminance < 0.18
+        // The warm tinted text where it clears 4.5:1; on a
+        // mid-tone background only pure black or white does.
+        let tintedText = background.bestForeground == .white
+            ? SodaRGB(hex: "F5F2EE") : SodaRGB(hex: "1D1B19")
+        let text = tintedText.contrastRatio(with: background) >= 4.5
+            ? tintedText : background.bestForeground
+        // The card steps away from the background for separation,
+        // but only as far as the text still clears 4.5:1 on it:
+        // on a mid-tone ground the step shrinks back instead of
+        // pushing the card further from the text's reach.
+        var cardStep = dark ? 0.10 : 0.045
+        var card = background.mixed(with: dark ? .white : .black,
+                                    amount: cardStep)
+        while text.contrastRatio(with: card) < 4.5, cardStep > 0 {
+            cardStep = max(0, cardStep - 0.025)
+            card = background.mixed(with: dark ? .white : .black,
+                                    amount: cardStep)
+        }
+        // Secondary text starts halfway to the text colour and
+        // moves closer until it clears 4.5:1 on both grounds.
+        var secondaryAmount = 0.52
+        var secondary = background.mixed(with: text, amount: secondaryAmount)
+        while (secondary.contrastRatio(with: background) < 4.5
+               || secondary.contrastRatio(with: card) < 4.5),
+              secondaryAmount < 1 {
+            secondaryAmount += 0.06
+            secondary = background.mixed(with: text,
+                                         amount: min(secondaryAmount, 1))
+        }
         return SodaPalette(
             id: "custom", name: "自定义", isDark: dark,
             backgroundRGB: background,
-            cardRGB: background.mixed(with: dark ? .white : .black,
-                                      amount: dark ? 0.10 : 0.045),
+            cardRGB: card,
             accentRGB: accent,
             textRGB: text,
-            secondaryRGB: background.mixed(with: text, amount: 0.52))
+            secondaryRGB: secondary)
     }
 }
 
@@ -232,11 +332,29 @@ final class ThemeStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        selection = defaults.string(forKey: Self.selectionKey)
-            ?? Self.systemSelection
-        customAccentHex = defaults.string(forKey: Self.customAccentKey)
+        // Normalise whatever an older build left behind: an
+        // unknown selection (a renamed or removed theme) falls
+        // back to following the system instead of fixing the
+        // scheme to a palette the settings page cannot show as
+        // selected, and unreadable custom hexes fall back to
+        // the cream pair. Valid stored values pass through
+        // untouched, so existing choices survive the upgrade.
+        let storedSelection = defaults.string(forKey: Self.selectionKey)
+        if let storedSelection,
+           storedSelection == Self.systemSelection
+            || storedSelection == Self.customSelection
+            || SodaThemes.preset(id: storedSelection) != nil {
+            selection = storedSelection
+        } else {
+            selection = Self.systemSelection
+        }
+        let storedAccent = defaults.string(forKey: Self.customAccentKey)
+        customAccentHex = storedAccent.flatMap { SodaRGB.parse($0)?.hex }
             ?? SodaThemes.cream.accentRGB.hex
-        customBackgroundHex = defaults.string(forKey: Self.customBackgroundKey)
+        let storedBackground = defaults.string(
+            forKey: Self.customBackgroundKey)
+        customBackgroundHex = storedBackground
+            .flatMap { SodaRGB.parse($0)?.hex }
             ?? SodaThemes.cream.backgroundRGB.hex
     }
 

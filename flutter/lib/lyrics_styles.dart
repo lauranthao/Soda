@@ -94,6 +94,7 @@ class _LyricsViewState extends State<LyricsView> {
   PlayerStyle? _lastStyle;
   int _lastLineCount = -1;
   int? _pressedIndex;
+  String? _songId;
 
   @override
   void dispose() {
@@ -105,9 +106,21 @@ class _LyricsViewState extends State<LyricsView> {
   double get _scale => widget.store.lyricScale.clamp(0.8, 1.6).toDouble();
   bool get _browsing => !_follow;
 
-  bool _isInstrumental(List<LyricLine> lines) =>
-      lines.length <= 3 &&
-      lines.any((l) => l.text.contains('纯音乐') || l.text.contains('暂无歌词'));
+  /// A new song starts following from the top: manual-scroll
+  /// browsing, its resume timer and the follow cursor never
+  /// carry over from the previous song.
+  void _resetForSong(String? songId) {
+    if (_songId == songId) return;
+    _songId = songId;
+    _follow = true;
+    _resumeTimer?.cancel();
+    _lastIndex = -2;
+    _lastLineCount = -1;
+    _pressedIndex = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+    });
+  }
 
   /// 36pt on a phone, growing slowly with container width, then the
   /// in-app scale and the per-style scale, exactly as on iOS.
@@ -299,6 +312,59 @@ class _LyricsViewState extends State<LyricsView> {
     return min(2.4, distance * 0.6);
   }
 
+  /// The sung line itself. Only real service word timing drives
+  /// the per-word wipe; spread line timing is estimated and the
+  /// line stays whole rather than pretending to be word-timed.
+  Widget _mainText(
+    BuildContext context,
+    LyricLine line, {
+    required bool isCurrent,
+    required double fontSize,
+    required PlayerStyle style,
+  }) {
+    final tint = Theme.of(context).colorScheme.onSurface;
+    final align = style.centered ? TextAlign.center : TextAlign.left;
+    final size = line.isBackground ? fontSize * 0.72 : fontSize;
+    final base = TextStyle(
+      fontSize: size,
+      fontWeight: FontWeight.w700,
+      fontFamily: style.serif ? 'serif' : null,
+      height: 1.22,
+      color: style == PlayerStyle.classic && isCurrent
+          ? context.sodaAccentLight
+          : tint,
+      shadows: isCurrent
+          ? [Shadow(color: tint.withValues(alpha: 0.14), blurRadius: 12)]
+          : null,
+    );
+    final words = line.words;
+    if (isCurrent && line.hasWordTiming && words != null && words.isNotEmpty) {
+      final now = widget.player.position.inMilliseconds / 1000;
+      return Text.rich(
+        TextSpan(children: [
+          for (final word in words)
+            TextSpan(
+              text: word.text,
+              style: base.copyWith(
+                color: now >= word.start && now < word.end
+                    ? context.sodaAccentLight
+                    : (style == PlayerStyle.classic
+                            ? context.sodaAccentLight
+                            : tint)
+                        .withValues(alpha: now >= word.end ? 1 : 0.35),
+              ),
+            ),
+        ]),
+        textAlign: align,
+      );
+    }
+    return Text(
+      line.text.isEmpty ? '♪' : line.text,
+      textAlign: align,
+      style: base,
+    );
+  }
+
   /// Main line plus romaji / translation annotations. Annotation size is
   /// title3 (20) times the in-app scale; romaji is 0.85 of that.
   Widget _content(
@@ -316,27 +382,8 @@ class _LyricsViewState extends State<LyricsView> {
       crossAxisAlignment:
           style.centered ? CrossAxisAlignment.center : CrossAxisAlignment.start,
       children: [
-        Text(
-          line.text.isEmpty ? '♪' : line.text,
-          textAlign: align,
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w700,
-            fontFamily: style.serif ? 'serif' : null,
-            height: 1.22,
-            color: style == PlayerStyle.classic && isCurrent
-                ? context.sodaAccentLight
-                : tint,
-            shadows: isCurrent
-                ? [
-                    Shadow(
-                      color: tint.withValues(alpha: 0.14),
-                      blurRadius: 12,
-                    ),
-                  ]
-                : null,
-          ),
-        ),
+        _mainText(context, line,
+            isCurrent: isCurrent, fontSize: fontSize, style: style),
         if (store.showRomaji && line.romaji.trim().isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 5),
@@ -370,8 +417,7 @@ class _LyricsViewState extends State<LyricsView> {
   double _lineProgress(int i) {
     final lines = widget.player.lyricLines;
     final start = lines[i].time;
-    final next = i + 1 < lines.length ? lines[i + 1].time : double.infinity;
-    final end = min(max(next, start), start + 6);
+    final end = lines[i].end > start ? lines[i].end : start;
     if (end <= start) return 0;
     final t = widget.player.position.inMilliseconds / 1000;
     return ((t - start) / (end - start)).clamp(0.0, 1.0).toDouble();
@@ -383,8 +429,7 @@ class _LyricsViewState extends State<LyricsView> {
     if (i == 0) {
       return lines[0].time >= 5 ? (0, lines[0].time) : null;
     }
-    final prev = lines[i - 1];
-    final prevEnd = min(max(lines[i].time, prev.time), prev.time + 6);
+    final prevEnd = lines[i - 1].end;
     return lines[i].time - prevEnd >= 3 ? (prevEnd, lines[i].time) : null;
   }
 
@@ -935,12 +980,11 @@ class _LyricsViewState extends State<LyricsView> {
       builder: (context, _) {
         final store = widget.store;
         final player = widget.player;
+        _resetForSong(player.current?.id);
         final lines = player.lyricLines;
         if (lines.isEmpty) {
-          return _empty(context, player.current, instrumental: false);
-        }
-        if (_isInstrumental(lines)) {
-          return _empty(context, player.current, instrumental: true);
+          return _empty(context, player.current,
+              instrumental: player.lyricsInstrumental);
         }
         if (_keys.length != lines.length) {
           _keys = List.generate(lines.length, (_) => GlobalKey());
@@ -1053,6 +1097,7 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
                   Row(
                     children: [
                       IconButton(
+                        tooltip: '关闭歌词海报',
                         onPressed: () => Navigator.pop(context),
                         icon: const Icon(CupertinoIcons.chevron_down),
                       ),
@@ -1066,6 +1111,7 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
                       const Spacer(),
                       if (song != null)
                         IconButton(
+                          tooltip: store.isLiked(song) ? '取消喜欢' : '我喜欢',
                           onPressed: () => store.toggleLiked(song),
                           icon: Icon(
                             store.isLiked(song)
@@ -1197,6 +1243,7 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
                 child: Image.network(
                   cover,
                   fit: BoxFit.cover,
+                  cacheWidth: 1080,
                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                 ),
               ),
@@ -1381,6 +1428,7 @@ class _CommentsPageState extends State<CommentsPage> {
               Row(
                 children: [
                   IconButton(
+                    tooltip: '关闭评论',
                     onPressed: () => Navigator.pop(context),
                     icon: const Icon(CupertinoIcons.chevron_down),
                   ),
@@ -1393,6 +1441,7 @@ class _CommentsPageState extends State<CommentsPage> {
                   ),
                   const Spacer(),
                   IconButton(
+                    tooltip: '重新加载评论',
                     onPressed: _retry,
                     icon: const Icon(CupertinoIcons.refresh),
                   ),

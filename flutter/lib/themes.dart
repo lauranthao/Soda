@@ -1,10 +1,12 @@
 part of 'main.dart';
 
 // ---------------------------------------------------------------------------
-// Theme system: 12 built-in themes plus a custom accent/background pair.
-// Every theme carries its own brightness; there is no separate dark-mode
-// switch and no cover-driven background wash. Page backgrounds, cards,
-// the mini player, navigation and accents all read from SodaPalette.
+// Theme system: 12 built-in themes plus a custom accent/background
+// pair, and a follow-system entry that maps to 奶油汽水 in light
+// mode and 午夜黑胶 in dark mode. Every theme carries its own
+// brightness; there is no separate dark-mode switch and no
+// cover-driven background wash. Page backgrounds, cards, the mini
+// player, navigation and accents all read from SodaPalette.
 // ---------------------------------------------------------------------------
 
 class SodaThemeSpec {
@@ -15,7 +17,8 @@ class SodaThemeSpec {
     required this.background,
     required this.card,
     required this.accent,
-    required this.mini,
+    required this.text,
+    required this.secondary,
   });
 
   final String id;
@@ -24,35 +27,41 @@ class SodaThemeSpec {
   final Color background;
   final Color card;
   final Color accent;
-
-  /// Mini-player / selected-row tint.
-  final Color mini;
+  final Color text;
+  final Color secondary;
 
   bool get dark => brightness == Brightness.dark;
+
+  /// Mini-player / selected-row tint: the accent washed into the
+  /// background, same derivation as the iOS palette.
+  Color get mini => Color.lerp(accent, background, dark ? 0.72 : 0.86)!;
 }
 
 const sodaCustomThemeId = 'custom';
+const sodaSystemThemeId = 'system';
 
-/// Colour values sampled from the approved theme renders; keep in
-/// step with the iOS build.
+/// Colour values identical to the iOS build's palette table;
+/// change both together.
 const sodaThemes = <SodaThemeSpec>[
   SodaThemeSpec(
     id: 'cream',
     name: '奶油汽水',
     brightness: Brightness.light,
-    background: Color(0xFFF6F5F0),
+    background: Color(0xFFF6F5F1),
     card: Color(0xFFFFFFFF),
     accent: Color(0xFFD94B43),
-    mini: Color(0xFFFCE9E5),
+    text: Color(0xFF1D1B19),
+    secondary: Color(0xFF7A756E),
   ),
   SodaThemeSpec(
     id: 'vinyl',
     name: '午夜黑胶',
     brightness: Brightness.dark,
     background: Color(0xFF101113),
-    card: Color(0xFF1D1E22),
+    card: Color(0xFF1E1E20),
     accent: Color(0xFFF06A60),
-    mini: Color(0xFF372523),
+    text: Color(0xFFF5F2EE),
+    secondary: Color(0xFFA7A29B),
   ),
   SodaThemeSpec(
     id: 'sea-salt',
@@ -60,17 +69,19 @@ const sodaThemes = <SodaThemeSpec>[
     brightness: Brightness.light,
     background: Color(0xFFECF4F7),
     card: Color(0xFFFFFFFF),
-    accent: Color(0xFF0A96B4),
-    mini: Color(0xFFDDF0F6),
+    accent: Color(0xFF0E7FA8),
+    text: Color(0xFF16242B),
+    secondary: Color(0xFF637983),
   ),
   SodaThemeSpec(
     id: 'sakura',
     name: '樱花粉',
     brightness: Brightness.light,
-    background: Color(0xFFFFF1F4),
+    background: Color(0xFFFEF2F4),
     card: Color(0xFFFFFFFF),
-    accent: Color(0xFFE85D75),
-    mini: Color(0xFFFFE2E8),
+    accent: Color(0xFFE75480),
+    text: Color(0xFF2B1A20),
+    secondary: Color(0xFF8A6B74),
   ),
   SodaThemeSpec(
     id: 'mint',
@@ -78,35 +89,39 @@ const sodaThemes = <SodaThemeSpec>[
     brightness: Brightness.light,
     background: Color(0xFFEEF8F0),
     card: Color(0xFFFFFFFF),
-    accent: Color(0xFF1AA878),
-    mini: Color(0xFFD8EEE2),
+    accent: Color(0xFF12A150),
+    text: Color(0xFF17251B),
+    secondary: Color(0xFF64786A),
   ),
   SodaThemeSpec(
     id: 'amber',
     name: '落日琥珀',
     brightness: Brightness.dark,
     background: Color(0xFF181310),
-    card: Color(0xFF251E18),
-    accent: Color(0xFFEE9A35),
-    mini: Color(0xFF3B2B1B),
+    card: Color(0xFF2A211A),
+    accent: Color(0xFFF08C1E),
+    text: Color(0xFFF7EFE6),
+    secondary: Color(0xFFB3A08E),
   ),
   SodaThemeSpec(
     id: 'pure-white',
     name: '纯白极简',
     brightness: Brightness.light,
     background: Color(0xFFFFFFFF),
-    card: Color(0xFFF5F5F7),
-    accent: Color(0xFF1C1C1E),
-    mini: Color(0xFFF2F2F4),
+    card: Color(0xFFF2F2F4),
+    accent: Color(0xFF111111),
+    text: Color(0xFF111111),
+    secondary: Color(0xFF76767C),
   ),
   SodaThemeSpec(
     id: 'deep-sea',
     name: '深海夜蓝',
     brightness: Brightness.dark,
     background: Color(0xFF081325),
-    card: Color(0xFF12243C),
-    accent: Color(0xFF35B6F5),
-    mini: Color(0xFF12233D),
+    card: Color(0xFF14263E),
+    accent: Color(0xFF35A7E8),
+    text: Color(0xFFEDF4FB),
+    secondary: Color(0xFF93A9BF),
   ),
   SodaThemeSpec(
     id: 'milk-tea',
@@ -114,17 +129,19 @@ const sodaThemes = <SodaThemeSpec>[
     brightness: Brightness.light,
     background: Color(0xFFFAF3EB),
     card: Color(0xFFFFFFFF),
-    accent: Color(0xFFB06A3B),
-    mini: Color(0xFFF6EADB),
+    accent: Color(0xFFA9713F),
+    text: Color(0xFF2E2118),
+    secondary: Color(0xFF8A7663),
   ),
   SodaThemeSpec(
     id: 'lime',
     name: '青柠汽水',
     brightness: Brightness.light,
-    background: Color(0xFFF5FCDB),
+    background: Color(0xFFF2F9DC),
     card: Color(0xFFFFFFFF),
-    accent: Color(0xFF7FC80F),
-    mini: Color(0xFFF7FBE3),
+    accent: Color(0xFF6FA800),
+    text: Color(0xFF222B12),
+    secondary: Color(0xFF75825C),
   ),
   SodaThemeSpec(
     id: 'coral',
@@ -132,8 +149,9 @@ const sodaThemes = <SodaThemeSpec>[
     brightness: Brightness.light,
     background: Color(0xFFFFF2EC),
     card: Color(0xFFFFFFFF),
-    accent: Color(0xFFF56F14),
-    mini: Color(0xFFFFF6F0),
+    accent: Color(0xFFF06423),
+    text: Color(0xFF2E1B12),
+    secondary: Color(0xFF8F7163),
   ),
   SodaThemeSpec(
     id: 'graphite-gold',
@@ -141,8 +159,9 @@ const sodaThemes = <SodaThemeSpec>[
     brightness: Brightness.dark,
     background: Color(0xFF1C1C1E),
     card: Color(0xFF2A292E),
-    accent: Color(0xFFD2AA33),
-    mini: Color(0xFF2A292E),
+    accent: Color(0xFFD9A62E),
+    text: Color(0xFFF5F1E8),
+    secondary: Color(0xFFA79E8F),
   ),
 ];
 
@@ -151,28 +170,28 @@ SodaThemeSpec sodaThemeById(String? id) => sodaThemes.firstWhere(
       orElse: () => sodaThemes.first,
     );
 
-/// Builds a full spec from the user's two picked colours. Brightness
-/// follows the background luminance; card and mini tints are derived
-/// so text stays readable on any background the user chooses.
+/// Plain weighted luminance, the same measure the iOS custom
+/// theme uses to decide light vs dark.
+double sodaLuminance(Color color) =>
+    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+
+/// Builds a full spec from the user's two picked colours. Card,
+/// text and secondary are derived so contrast holds on either a
+/// light or a dark background, with the same formulas as iOS.
 SodaThemeSpec sodaCustomSpec(Color accent, Color background) {
-  final dark = background.computeLuminance() < 0.35;
+  final dark = sodaLuminance(background) < 0.45;
+  final text = dark ? const Color(0xFFF5F2EE) : const Color(0xFF1D1B19);
   return SodaThemeSpec(
     id: sodaCustomThemeId,
     name: '自定义',
     brightness: dark ? Brightness.dark : Brightness.light,
     background: background,
     card: Color.lerp(
-        background, dark ? Colors.white : Colors.white, dark ? 0.10 : 0.72)!,
+        background, dark ? Colors.white : Colors.black, dark ? 0.10 : 0.045)!,
     accent: accent,
-    mini: Color.lerp(background, accent, dark ? 0.28 : 0.16)!,
+    text: text,
+    secondary: Color.lerp(background, text, 0.52)!,
   );
-}
-
-Color _shiftLightness(Color color, double delta) {
-  final hsl = HSLColor.fromColor(color);
-  return hsl
-      .withLightness((hsl.lightness + delta).clamp(0.0, 1.0).toDouble())
-      .toColor();
 }
 
 /// The active theme, exposed through ThemeData so every page, the
@@ -186,13 +205,18 @@ class SodaPalette extends ThemeExtension<SodaPalette> {
   Color get background => spec.background;
   Color get card => spec.card;
   Color get mini => spec.mini;
+  Color get text => spec.text;
+  Color get secondary => spec.secondary;
   bool get dark => spec.dark;
 
-  Color get accentLight => _shiftLightness(spec.accent, 0.10);
-  Color get accentDeep => _shiftLightness(spec.accent, -0.09);
+  Color get accentLight => Color.lerp(spec.accent, Colors.white, 0.28)!;
+  Color get accentDeep => Color.lerp(spec.accent, Colors.black, 0.22)!;
 
   /// Pale accent wash for selected rows and chips.
   Color get accentSoft => spec.mini;
+
+  Color get separator =>
+      Color.lerp(spec.background, spec.text, dark ? 0.16 : 0.10)!;
 
   /// Desaturated accent for switches and sliders.
   Color get accentMuted {
@@ -223,23 +247,15 @@ class SodaPalette extends ThemeExtension<SodaPalette> {
       background: mix(spec.background, other.spec.background),
       card: mix(spec.card, other.spec.card),
       accent: mix(spec.accent, other.spec.accent),
-      mini: mix(spec.mini, other.spec.mini),
+      text: mix(spec.text, other.spec.text),
+      secondary: mix(spec.secondary, other.spec.secondary),
     ));
   }
 }
 
 extension SodaPaletteContext on BuildContext {
   SodaPalette get sodaPalette =>
-      Theme.of(this).extension<SodaPalette>() ??
-      const SodaPalette(SodaThemeSpec(
-        id: 'cream',
-        name: '奶油汽水',
-        brightness: Brightness.light,
-        background: Color(0xFFF6F5F0),
-        card: Color(0xFFFFFFFF),
-        accent: sodaRed,
-        mini: Color(0xFFFCE9E5),
-      ));
+      Theme.of(this).extension<SodaPalette>() ?? SodaPalette(sodaThemes.first);
 
   Color get sodaAccent => sodaPalette.accent;
   Color get sodaAccentLight => sodaPalette.accentLight;
@@ -294,8 +310,19 @@ class SodaThemeGrid extends StatelessWidget {
           physics: const NeverScrollableScrollPhysics(),
           mainAxisSpacing: 10,
           crossAxisSpacing: 10,
-          childAspectRatio: 0.92,
+          // Tiles grow taller with the system font size so the
+          // theme name never clips at large text scales.
+          childAspectRatio:
+              0.92 / MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.8),
           children: [
+            _ThemeTile(
+              spec: store.systemBrightness == Brightness.dark
+                  ? sodaThemeById('vinyl')
+                  : sodaThemeById('cream'),
+              label: '跟随系统',
+              selected: store.themeId == sodaSystemThemeId,
+              onTap: () => store.setTheme(sodaSystemThemeId),
+            ),
             for (final spec in sodaThemes)
               _ThemeTile(
                 spec: spec,
@@ -313,6 +340,11 @@ class SodaThemeGrid extends StatelessWidget {
             ),
           ],
         ),
+        const SizedBox(height: 10),
+        Text(
+          '选主题即定明暗；跟随系统时浅色用奶油汽水、深色用午夜黑胶。自定义颜色选好立刻生效。',
+          style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+        ),
       ],
     );
   }
@@ -323,18 +355,23 @@ class _ThemeTile extends StatelessWidget {
     required this.spec,
     required this.selected,
     required this.onTap,
+    this.label,
   });
   final SodaThemeSpec spec;
   final bool selected;
   final VoidCallback onTap;
 
+  /// Shown instead of the spec name (the follow-system tile
+  /// previews whichever palette the system scheme selects).
+  final String? label;
+
   @override
   Widget build(BuildContext context) {
-    final onBg = spec.dark ? Colors.white : const Color(0xFF191A1C);
+    final onBg = spec.text;
     return Semantics(
       button: true,
       selected: selected,
-      label: spec.name,
+      label: label ?? spec.name,
       child: InkWell(
         borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
         onTap: onTap,
@@ -400,7 +437,7 @@ class _ThemeTile extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      spec.name,
+                      label ?? spec.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -436,7 +473,7 @@ class _CustomThemeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onBg = spec.dark ? Colors.white : const Color(0xFF191A1C);
+    final onBg = spec.text;
     return Semantics(
       button: true,
       selected: selected,
@@ -463,9 +500,9 @@ class _CustomThemeTile extends StatelessWidget {
                   gradient: const LinearGradient(
                     colors: [
                       Color(0xFFD94B43),
-                      Color(0xFFF56F14),
-                      Color(0xFF7FC80F),
-                      Color(0xFF0A96B4),
+                      Color(0xFFF06423),
+                      Color(0xFF6FA800),
+                      Color(0xFF0E7FA8),
                       Color(0xFF7B61C9),
                     ],
                   ),
@@ -515,23 +552,23 @@ class _CustomThemeTile extends StatelessWidget {
 const _customSwatches = <Color>[
   Color(0xFFD94B43),
   Color(0xFFF06A60),
-  Color(0xFFF56F14),
-  Color(0xFFEE9A35),
-  Color(0xFFD2AA33),
-  Color(0xFF7FC80F),
-  Color(0xFF1AA878),
-  Color(0xFF0A96B4),
-  Color(0xFF35B6F5),
+  Color(0xFFF06423),
+  Color(0xFFF08C1E),
+  Color(0xFFD9A62E),
+  Color(0xFF6FA800),
+  Color(0xFF12A150),
+  Color(0xFF0E7FA8),
+  Color(0xFF35A7E8),
   Color(0xFF3B6FD4),
   Color(0xFF7B61C9),
-  Color(0xFFE85D75),
-  Color(0xFFB06A3B),
+  Color(0xFFE75480),
+  Color(0xFFA9713F),
   Color(0xFF1C1C1E),
   Color(0xFF5A5A5E),
   Color(0xFFFFFFFF),
-  Color(0xFFF6F5F0),
+  Color(0xFFF6F5F1),
   Color(0xFFECF4F7),
-  Color(0xFFFFF1F4),
+  Color(0xFFFEF2F4),
   Color(0xFFEEF8F0),
   Color(0xFFFFF2EC),
   Color(0xFF101113),
@@ -660,7 +697,7 @@ class _CustomThemePageState extends State<CustomThemePage> {
                         style: TextStyle(
                           fontSize: 28,
                           fontWeight: FontWeight.w800,
-                          color: _background.computeLuminance() < 0.35
+                          color: sodaLuminance(_background) < 0.45
                               ? Colors.white
                               : const Color(0xFF191A1C),
                         ),
@@ -690,7 +727,7 @@ class _CustomThemePageState extends State<CustomThemePage> {
                               child: Container(
                                 height: 7,
                                 decoration: BoxDecoration(
-                                  color: (_background.computeLuminance() < 0.35
+                                  color: (sodaLuminance(_background) < 0.45
                                           ? Colors.white
                                           : const Color(0xFF191A1C))
                                       .withValues(alpha: 0.35),
@@ -774,7 +811,7 @@ class _CustomThemePageState extends State<CustomThemePage> {
                 }),
                 const SizedBox(height: 8),
                 Text(
-                  '选好立刻生效，关掉应用也会记住。背景偏深时自动用深色文字，偏浅时用浅色文字。',
+                  '选好立刻生效，关掉应用也会记住。背景偏深时自动用浅色文字，偏浅时用深色文字。',
                   style:
                       TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                 ),

@@ -12,6 +12,11 @@ import PhotosUI
 // observe ThemeStore (the root, settings, player) re-render on a
 // theme change and every colour below follows in the same frame.
 var sodaColor: Color { ThemeStore.shared.palette.accent }
+/// Text/icons on an accent fill: black or white by measured
+/// contrast, never white on a light accent.
+var sodaOnAccent: Color { ThemeStore.shared.palette.onAccent }
+/// Accent adjusted to read as small text on page/card/selected.
+var sodaAccentText: Color { ThemeStore.shared.palette.accentText }
 var sodaDeep: Color { ThemeStore.shared.palette.accentDeep }
 var sodaLight: Color { ThemeStore.shared.palette.accentLight }
 // Settings controls use a muted version of the accent: the full
@@ -243,14 +248,24 @@ struct SodaPageHeader: View {
     let eyebrow: String
     let title: String
     var subtitle: String? = nil
+    /// Explicit inks for pages on a fixed ground (the cream
+    /// turntable/vinyl lyric sheets): semantic colours follow
+    /// the system scheme, so in dark mode the title turned
+    /// white on cream. Nil keeps the theme/semantic colours.
+    var titleInk: Color? = nil
+    var subtitleInk: Color? = nil
+    var eyebrowInk: Color? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: SodaSpacing.xs) {
             Text(eyebrow).font(.caption.weight(.bold)).tracking(1.6)
-                .foregroundStyle(sodaColor).textCase(.uppercase)
+                .foregroundStyle(eyebrowInk ?? sodaAccentText)
+                .textCase(.uppercase)
             Text(title).font(SodaTypography.pageTitle).tracking(-0.8)
+                .foregroundStyle(titleInk ?? .primary)
                 .lineLimit(1).minimumScaleFactor(0.72)
             if let subtitle {
-                Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                Text(subtitle).font(.subheadline)
+                    .foregroundStyle(subtitleInk ?? .secondary)
                     .lineLimit(2)
             }
         }
@@ -270,7 +285,7 @@ struct SodaQuickAction: View {
         VStack(alignment: .leading, spacing: SodaSpacing.md) {
             HStack {
                 Image(systemName: icon).font(.headline.weight(.semibold))
-                    .foregroundStyle(emphasized ? .white : sodaColor)
+                    .foregroundStyle(emphasized ? sodaOnAccent : sodaColor)
                     .frame(width: 38, height: 38)
                     .background(emphasized ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaTheme.accentSoft.opacity(scheme == .dark ? 0.22 : 0.75)),
                                 in: RoundedRectangle(cornerRadius: SodaRadius.control, style: .continuous))
@@ -305,7 +320,7 @@ struct SodaChip: View {
             if let icon { Image(systemName: icon).font(.caption.weight(.semibold)) }
             Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
         }
-        .foregroundStyle(selected ? .white : .primary)
+        .foregroundStyle(selected ? sodaOnAccent : .primary)
         .padding(.horizontal, 14).frame(minHeight: SodaLayout.touchTarget)
         .background(selected ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaTheme.card(scheme).opacity(0.9)), in: Capsule())
         .overlay(Capsule().strokeBorder(selected ? Color.clear : SodaTheme.separator(scheme), lineWidth: 0.5))
@@ -470,7 +485,8 @@ struct SodaButton: View {
             HStack(spacing: SodaSpacing.sm) {
                 if isLoading {
                     ProgressView().controlSize(.small)
-                        .tint(kind.isFilled ? .white : sodaColor)
+                        .tint(kind == .primary ? sodaOnAccent
+                            : kind.isFilled ? .white : sodaColor)
                 } else if let icon {
                     Image(systemName: icon)
                         .font(.subheadline.weight(.semibold))
@@ -498,7 +514,8 @@ struct SodaButton: View {
     }
     private var foreground: Color {
         switch kind {
-        case .primary, .destructive: return .white
+        case .primary: return sodaOnAccent
+        case .destructive: return .white
         case .secondary: return sodaColor
         case .ghost: return .primary
         }
@@ -534,7 +551,7 @@ struct SodaIconButton: View {
             Image(systemName: icon)
                 .font(.body.weight(.semibold))
                 .foregroundStyle(isActive ? sodaColor
-                                 : filled ? .white : .secondary)
+                                 : filled ? sodaOnAccent : .secondary)
                 .frame(width: diameter, height: diameter)
                 .background {
                     if filled {
@@ -588,7 +605,7 @@ struct SodaArtwork: View {
                 if isPlaying {
                     Image(systemName: "waveform")
                         .font(.caption2.weight(.bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(sodaOnAccent)
                         .frame(width: 20, height: 20)
                         .background(sodaColor, in: Circle())
                         .overlay(Circle().strokeBorder(
@@ -611,7 +628,7 @@ struct SodaBadge: View {
     var body: some View {
         Text(title)
             .font(.caption2.weight(.bold)).tracking(0.2).lineLimit(1)
-            .foregroundStyle(sodaColor)
+            .foregroundStyle(sodaAccentText)
             .padding(.horizontal, SodaSpacing.sm)
             .padding(.vertical, SodaSpacing.xs)
             .background(SodaTheme.accentSoft
@@ -688,7 +705,8 @@ struct SodaSearchField: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.tertiary)
-                            .frame(width: 32, height: SodaLayout.touchTarget)
+                            .frame(width: SodaLayout.touchTarget,
+                               height: SodaLayout.touchTarget)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -757,7 +775,7 @@ struct SodaSegmentedControl: View {
                     Text(title)
                         .font(.subheadline.weight(selected ? .bold : .medium))
                         .lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(selected ? .white : .primary)
+                        .foregroundStyle(selected ? sodaOnAccent : .primary)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: SodaLayout.touchTarget)
                         .background {

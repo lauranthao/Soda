@@ -569,12 +569,17 @@ class ApiExtra {
 
   /// Follows a short share link to its final address, or null.
   static Future<String?> _resolveShortLink(String link) async {
-    final client = http.Client();
+    final client = Api._newClient();
     try {
-      final res = await client
-          .send(http.Request('GET', Uri.parse(link)))
+      // The timeout covers reading the body too: a redirect
+      // target that stalls mid-stream must not hang the import.
+      final res = await () async {
+        final response =
+            await client.send(http.Request('GET', Uri.parse(link)));
+        await response.stream.drain<void>();
+        return response;
+      }()
           .timeout(const Duration(seconds: 8));
-      await res.stream.drain<void>();
       return res.request?.url.toString();
     } catch (_) {
       return null;

@@ -74,8 +74,7 @@ struct ScreenshotModeView: View {
         ZStack {
             background
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
-                SodaPageHeader(eyebrow: "Soda UI 3.0", title: "Cruel Summer",
-                               subtitle: "\(styleName)歌词 · Taylor Swift")
+                header
                 LyricsView(presentation: style, tint: tint)
                     .padding(.horizontal, SodaLayout.inset)
             }
@@ -93,6 +92,30 @@ struct ScreenshotModeView: View {
                 player.position = 55
                 player.activeLyricIndex = realLyrics.activeIndex(at: 55)
             }
+        }
+    }
+
+    /// Turntable/vinyl sit on a fixed cream ground, so every
+    /// header line takes an explicit dark ink (title 11.6:1,
+    /// subtitle/eyebrow above 5:1 on both creams) instead of
+    /// semantic colours that turn white in dark mode. The
+    /// poster header is page chrome, not lyrics: pin it to the
+    /// default Dynamic Type size so the largest accessibility
+    /// lyric size grows the lyric column only, never the
+    /// song/artist header above it.
+    @ViewBuilder private var header: some View {
+        let onCream = style == .turntable || style == .vinyl
+        let base = SodaPageHeader(
+            eyebrow: "Soda UI 3.0", title: "Cruel Summer",
+            subtitle: "\(styleName)歌词 · Taylor Swift",
+            titleInk: onCream ? tint : nil,
+            subtitleInk: onCream ? tint.opacity(0.72) : nil,
+            eyebrowInk: onCream
+                ? Color(red: 0.55, green: 0.32, blue: 0.12) : nil)
+        if style == .poster {
+            base.dynamicTypeSize(.large)
+        } else {
+            base
         }
     }
 

@@ -416,3 +416,267 @@ final class SodaThemeTests: XCTestCase {
         XCTAssertEqual(store.palette.id, "vinyl")
     }
 }
+
+// MARK: - Soda 4.0
+
+final class EQSnapshotTests: XCTestCase {
+    func testPresetPublishesCompleteSnapshot() {
+        let state = EQState()
+        XCTAssertEqual(state.currentSnapshot, .flat)
+        state.set(.rock)
+        let snapshot = state.currentSnapshot
+        XCTAssertEqual(snapshot.gains, EQPreset.rock.gains)
+        XCTAssertEqual(snapshot.makeup, 0.9, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.version, 1)
+        state.set(.off)
+        XCTAssertEqual(state.currentSnapshot.gains, [0, 0, 0, 0, 0])
+        XCTAssertEqual(state.currentSnapshot.makeup, 1, accuracy: 0.0001)
+        XCTAssertEqual(state.currentSnapshot.version, 2)
+    }
+
+    func testTenPresetsFiveBands() {
+        XCTAssertEqual(EQPreset.allCases.count, 10)
+        for preset in EQPreset.allCases {
+            XCTAssertEqual(preset.gains.count, 5, preset.rawValue)
+            XCTAssertTrue(preset.gains.allSatisfy { $0.isFinite })
+        }
+    }
+
+    func testSnapshotSanitizesAbnormalValues() {
+        let snapshot = EQSnapshot.sanitized(
+            gains: [.nan, .infinity, -100, 100, 3], makeup: .nan, version: 7)
+        XCTAssertEqual(snapshot.gains, [0, 0, -12, 12, 3])
+        XCTAssertEqual(snapshot.makeup, 1, accuracy: 0.0001)
+        XCTAssertEqual(snapshot.version, 7)
+        let short = EQSnapshot.sanitized(gains: [2], makeup: 5, version: 0)
+        XCTAssertEqual(short.gains, [2, 0, 0, 0, 0])
+        XCTAssertEqual(short.makeup, 1, accuracy: 0.0001)
+    }
+
+    func testConcurrentPublishAndReadNeverTears() {
+        // Writers publish whole presets; readers must only ever
+        // see one preset's gains with that preset's makeup.
+        let state = EQState()
+        let presets = EQPreset.allCases
+        DispatchQueue.concurrentPerform(iterations: 400) { index in
+            if index % 2 == 0 {
+                state.set(presets[index % presets.count])
+            } else if let snapshot = state.snapshot() {
+                XCTAssertEqual(snapshot.gains.count, 5)
+                let matches = presets.contains {
+                    $0.gains == snapshot.gains
+                        && ($0 == .off) == (snapshot.makeup == 1)
+                }
+                XCTAssertTrue(matches, "torn snapshot: \(snapshot)")
+            }
+        }
+    }
+}
+
+final class SodaThemeContrastTests: XCTestCase {
+    func testEveryPresetMeetsContrastFloors() {
+        for palette in SodaThemes.all {
+            XCTAssertGreaterThanOrEqual(
+                palette.textRGB.contrastRatio(with: palette.backgroundRGB),
+                4.5, palette.id)
+            XCTAssertGreaterThanOrEqual(
+                palette.textRGB.contrastRatio(with: palette.cardRGB),
+                4.5, palette.id)
+            XCTAssertGreaterThanOrEqual(
+                palette.secondaryRGB.contrastRatio(
+                    with: palette.backgroundRGB),
+                3.5, palette.id)
+            // Text on an accent fill and accent as small text.
+            XCTAssertGreaterThanOrEqual(
+                palette.onAccentRGB.contrastRatio(with: palette.accentRGB),
+                4.5, palette.id)
+            XCTAssertGreaterThanOrEqual(
+                palette.accentTextRGB.contrastRatio(
+                    with: palette.backgroundRGB),
+                4.5, palette.id)
+            XCTAssertGreaterThanOrEqual(
+                palette.accentTextRGB.contrastRatio(with: palette.cardRGB),
+                4.5, palette.id)
+            XCTAssertGreaterThanOrEqual(
+                palette.accentTextRGB.contrastRatio(
+                    with: palette.selectedRGB),
+                4.5, palette.id)
+            XCTAssertGreaterThanOrEqual(
+                palette.textRGB.contrastRatio(with: palette.selectedRGB),
+                4.5, palette.id)
+        }
+    }
+
+    func testCustomMidToneBackgroundStaysReadable() {
+        for background in ["737373", "8A8A8A", "5A5A5A", "B0B0B0",
+                           "2E4A3A", "C9A227"] {
+            let palette = SodaThemes.custom(accentHex: "E75480",
+                                            backgroundHex: background)
+            XCTAssertGreaterThanOrEqual(
+                palette.textRGB.contrastRatio(with: palette.backgroundRGB),
+                4.5, background)
+            XCTAssertGreaterThanOrEqual(
+                palette.textRGB.contrastRatio(with: palette.cardRGB),
+                4.5, background)
+            XCTAssertGreaterThanOrEqual(
+                palette.secondaryRGB.contrastRatio(
+                    with: palette.backgroundRGB),
+                4.5, background)
+            XCTAssertGreaterThanOrEqual(
+                palette.onAccentRGB.contrastRatio(with: palette.accentRGB),
+                4.5, background)
+        }
+    }
+
+    func testUnknownStoredSelectionNormalizesToSystem() {
+        let name = "soda-theme-migration-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        defaults.set("removed-theme", forKey: ThemeStore.selectionKey)
+        defaults.set("not-hex", forKey: ThemeStore.customAccentKey)
+        defaults.set("#12a150", forKey: ThemeStore.customBackgroundKey)
+        let store = ThemeStore(defaults: defaults)
+        XCTAssertEqual(store.selection, ThemeStore.systemSelection)
+        XCTAssertNil(store.preferredScheme)
+        XCTAssertEqual(store.customAccentHex,
+                       SodaThemes.cream.accentRGB.hex)
+        XCTAssertEqual(store.customBackgroundHex, "12A150")
+        // A valid stored choice survives untouched.
+        defaults.set("sakura", forKey: ThemeStore.selectionKey)
+        XCTAssertEqual(ThemeStore(defaults: defaults).selection, "sakura")
+        defaults.removePersistentDomain(forName: name)
+    }
+}
+
+final class LyricsBackgroundAndTimingTests: XCTestCase {
+    func testParenthesisedHarmonyIsBackgroundAndDoesNotStealHighlight() {
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[00:01.00]主唱一句\n[00:01.20]（和声）\n[00:05.00]下一句",
+            yrc: "", translation: "")
+        XCTAssertEqual(lyrics.lines.count, 3)
+        XCTAssertFalse(lyrics.lines[0].isBackground)
+        XCTAssertTrue(lyrics.lines[1].isBackground)
+        XCTAssertEqual(lyrics.activeIndex(at: 2), 0)
+        XCTAssertEqual(lyrics.activeIndex(at: 6), 2)
+    }
+
+    func testLoneParenthesisedLineStaysMain() {
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[00:01.00]（只有这一句）", yrc: "", translation: "")
+        XCTAssertEqual(lyrics.lines.first?.isBackground, false)
+        XCTAssertEqual(lyrics.activeIndex(at: 2), 0)
+    }
+
+    func testSameTimestampLinesKeepFirstMain() {
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[00:01.00]第一句\n[00:01.00]同时间第二句\n[00:04.00]第三句",
+            yrc: "", translation: "")
+        XCTAssertEqual(lyrics.activeIndex(at: 2), 0)
+        XCTAssertEqual(lyrics.activeIndex(at: 5), 2)
+    }
+
+    func testBackgroundBeforeMainAtSameTimestamp() {
+        var lyrics = SodaLyrics()
+        lyrics.lines = [
+            SodaLyricLine(id: 0, time: 1, end: 3, text: "（和声）",
+                          isBackground: true),
+            SodaLyricLine(id: 1, time: 1, end: 4, text: "主唱"),
+        ]
+        XCTAssertEqual(lyrics.activeIndex(at: 2), 1)
+    }
+
+    func testOffsetTagKeepsWordTiming() {
+        let yrc = "[2000,2000](2000,1000,0)你好(3000,1000,0)世界"
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[offset:500]\n[00:02.00]你好世界",
+            yrc: yrc, translation: "")
+        XCTAssertEqual(lyrics.lines.first?.hasWordTiming, true)
+        XCTAssertEqual(lyrics.lines.first?.time ?? -1, 1.5, accuracy: 0.001)
+        XCTAssertEqual(lyrics.lines.first?.words?.first?.start ?? -1,
+                       1.5, accuracy: 0.001)
+    }
+
+    func testRomajiPairsOneToOne() {
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[00:01.00]一\n[00:01.40]二",
+            yrc: "", translation: "",
+            romaji: "[00:01.20]ichi")
+        let paired = lyrics.lines.compactMap(\.romaji)
+        XCTAssertEqual(paired.count, 1)
+    }
+
+    func testNegativeAndCorruptTimestampsDropped() {
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[-01:00.00]负时间\n[00:02.00]正常\n[99:99.00]太远",
+            yrc: "", translation: "")
+        XCTAssertEqual(lyrics.lines.map(\.text), ["正常"])
+    }
+}
+
+final class SearchErrorClassificationTests: XCTestCase {
+    func testURLErrorClassification() {
+        XCTAssertEqual(
+            (SodaError.from(URLError(.timedOut)) as? SodaError),
+            .timeout)
+        XCTAssertEqual(
+            (SodaError.from(URLError(.notConnectedToInternet))
+                as? SodaError),
+            .offline)
+        XCTAssertEqual(
+            (SodaError.from(URLError(.cannotFindHost)) as? SodaError),
+            .offline)
+        XCTAssertTrue(
+            SodaError.from(URLError(.cancelled)) is CancellationError)
+        XCTAssertTrue(
+            SodaError.from(CancellationError()) is CancellationError)
+        XCTAssertEqual(
+            (SodaError.from(SodaError.server(503)) as? SodaError),
+            .server(503))
+    }
+
+    func testFailureLabelsAreUserFacing() {
+        XCTAssertEqual(SodaError.offline.failureLabel, "网络不可用")
+        XCTAssertEqual(SodaError.timeout.failureLabel, "请求超时")
+        XCTAssertEqual(SodaError.server(500).failureLabel, "服务暂时不可用")
+        XCTAssertEqual(SodaError.invalidData.failureLabel, "数据无法识别")
+    }
+}
+
+final class DataMigrationRecoveryTests: XCTestCase {
+    func testOldSongJSONWithoutNewerFields() throws {
+        let data = Data(
+            #"{"name":"旧歌","artist":"歌手","platform":"netease","handle":"42"}"#.utf8)
+        let song = try JSONDecoder().decode(Song.self, from: data)
+        XCTAssertEqual(song.name, "旧歌")
+        XCTAssertNil(song.mediaMid)
+        XCTAssertNil(song.localFile)
+    }
+
+    func testUnknownPlatformFallsBackToLocal() throws {
+        let data = Data(
+            #"{"name":"a","artist":"b","platform":"gone","handle":"1"}"#.utf8)
+        let song = try JSONDecoder().decode(Song.self, from: data)
+        XCTAssertEqual(song.platform, .local)
+    }
+
+    func testOldPlaylistJSONWithoutCoverFields() throws {
+        let data = Data(
+            #"{"name":"旧歌单","songs":[{"name":"a","artist":"b","platform":"local","handle":"1"}]}"#.utf8)
+        let playlist = try JSONDecoder().decode(Playlist.self, from: data)
+        XCTAssertEqual(playlist.name, "旧歌单")
+        XCTAssertEqual(playlist.songs.count, 1)
+        XCTAssertFalse(playlist.id.isEmpty)
+        XCTAssertNil(playlist.coverFile)
+    }
+
+    func testSongRoundTripPreservesIdentity() throws {
+        let song = Song(name: "歌", artist: "人", album: "专辑",
+                        cover: "https://example.com/c.jpg",
+                        durationMS: 200000, platform: .qq, handle: "mid1",
+                        mediaMid: "mm", numericID: "9")
+        let data = try JSONEncoder().encode(song)
+        let decoded = try JSONDecoder().decode(Song.self, from: data)
+        XCTAssertEqual(decoded, song)
+        XCTAssertEqual(decoded.id, song.id)
+    }
+}

@@ -453,6 +453,7 @@ class ReportPage extends StatelessWidget {
                 child: Image.network(
                   topCover,
                   fit: BoxFit.cover,
+                  cacheWidth: 1080,
                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                 ),
               ),
@@ -2023,6 +2024,7 @@ class _CarPageState extends State<CarPage> {
                     child: Image.network(
                       song.cover!,
                       fit: BoxFit.cover,
+                      cacheWidth: 1080,
                       errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                     ),
                   ),

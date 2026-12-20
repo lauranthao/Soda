@@ -129,6 +129,11 @@ final class CoverCache {
         return max(Int(pixelWidth * pixelHeight * 4), 1)
     }
     private let cache = NSCache<NSString, UIImage>()
+    /// Loads already running, by cache key: a list of rows
+    /// sharing one cover (an album's tracks, a playlist) used
+    /// to fetch, decode and write that cover once per row.
+    private var inFlight: [String: (UUID, Task<UIImage?, Never>)] = [:]
+    private let inFlightLock = NSLock()
     init() {
         cache.countLimit = Self.memoryCountLimit
         cache.totalCostLimit = Self.memoryByteLimit
@@ -205,6 +210,25 @@ final class CoverCache {
     private func fetch(_ url: URL) async -> UIImage? {
         let key = url.absoluteString as NSString
         if let hit = cache.object(forKey: key) { return hit }
+        inFlightLock.lock()
+        if let running = inFlight[key as String] {
+            inFlightLock.unlock()
+            return await running.1.value
+        }
+        let token = UUID()
+        let task = Task { await self.load(url, key: key) }
+        inFlight[key as String] = (token, task)
+        inFlightLock.unlock()
+        let image = await task.value
+        inFlightLock.lock()
+        if inFlight[key as String]?.0 == token {
+            inFlight.removeValue(forKey: key as String)
+        }
+        inFlightLock.unlock()
+        return image
+    }
+
+    private func load(_ url: URL, key: NSString) async -> UIImage? {
         // Disk read, decode and downsample off the main thread:
         // scrolling rows used to decode 500px covers inline.
         let diskHit = await Task.detached(priority: .userInitiated) { () -> UIImage? in
@@ -402,7 +426,7 @@ struct SongRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.name).font(.body.weight(.medium)).tracking(-0.2).lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(player.current?.id == song.id ? sodaColor : .primary)
+                    .foregroundStyle(player.current?.id == song.id ? sodaAccentText : .primary)
                 Text(song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 if let fraction = player.downloadProgress[song.id] {
                     HStack(spacing: 6) {
@@ -445,6 +469,16 @@ struct SongRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { player.play(song, in: list) }
+        // A tap gesture alone is invisible to VoiceOver: give
+        // the row button semantics and an explicit action. The
+        // like button inside stays its own element.
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("\(song.name)，\(song.artist)")
+        .accessibilityValue(player.current?.id == song.id
+                            ? (player.isPlaying ? "正在播放" : "已暂停") : "")
+        .accessibilityHint("点按播放")
+        .accessibilityAction { player.play(song, in: list) }
         .contextMenu {
             Button { player.playNext(song); message = "已设为下一首播放" } label: {
                 Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")

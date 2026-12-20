@@ -86,6 +86,12 @@ class AdaptiveContent extends StatelessWidget {
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Covers decode at display size (cacheWidth at each call site);
+  // cap the decoded-image cache so long sessions on low-memory
+  // phones and small Windows windows stay bounded.
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 200
+    ..maximumSizeBytes = 64 << 20;
   runApp(const SodaApp());
 }
 
@@ -181,12 +187,63 @@ class Playlist {
       );
 }
 
+/// One timed word (or short run) inside a lyric line.
+class LyricWord {
+  LyricWord(this.text, this.start, this.duration);
+  String text;
+  final double start;
+  final double duration;
+  double get end => start + duration;
+}
+
 class LyricLine {
-  LyricLine(this.time, this.text, [this.translation = '', this.romaji = '']);
+  LyricLine(
+    this.time,
+    this.text, [
+    this.translation = '',
+    this.romaji = '',
+  ]) : end = time;
+
+  LyricLine.timed({
+    required this.time,
+    required this.end,
+    required this.text,
+    this.translation = '',
+    this.romaji = '',
+    this.words,
+    this.hasWordTiming = false,
+    this.isBackground = false,
+  });
+
   final double time;
+
+  /// When the line's singing ends: the word-timed line duration,
+  /// or for a line-timed line the next line's start, capped at
+  /// six seconds.
+  double end;
   final String text;
   String translation;
   String romaji;
+
+  /// Per-word timings; their text joined is exactly [text]. Null
+  /// when the line has nothing to sing.
+  List<LyricWord>? words;
+
+  /// True only for service word timing (YRC). Spread line timing
+  /// is estimated and must not drive the karaoke wipe.
+  bool hasWordTiming = false;
+
+  /// Background-vocal line: rendered smaller and dimmer.
+  bool isBackground = false;
+}
+
+/// A parsed lyric sheet. [isInstrumental] marks a 纯音乐 marker
+/// with no sung lines, distinct from "no lyrics found".
+class LyricsSheet {
+  const LyricsSheet({this.lines = const [], this.isInstrumental = false});
+  final List<LyricLine> lines;
+  final bool isInstrumental;
+  bool get isEmpty => lines.isEmpty;
 }
 
 enum Quality { master, hires, lossless, high, standard }
@@ -214,10 +271,43 @@ extension QualityName on Quality {
 
 // -------------------------------- API --------------------------------------
 
+enum ApiErrorKind { timeout, network, http, empty, invalidJson }
+
+/// A classified request failure. [message] is safe to show as-is:
+/// it never carries a host name or a raw exception string.
+class ApiException implements Exception {
+  const ApiException(this.kind, this.message, {this.statusCode});
+  final ApiErrorKind kind;
+  final String message;
+  final int? statusCode;
+
+  bool get isConnectivity =>
+      kind == ApiErrorKind.timeout || kind == ApiErrorKind.network;
+
+  @override
+  String toString() => message;
+}
+
 class Api {
   static const _wyHeaders = {'Referer': 'https://music.163.com/'};
   static const _txHeaders = {'Referer': 'https://y.qq.com/'};
 
+  /// Test seam: replaces the per-request client factory.
+  @visibleForTesting
+  static http.Client Function()? debugClientFactory;
+
+  static http.Client _newClient() =>
+      debugClientFactory?.call() ?? http.Client();
+
+  @visibleForTesting
+  static Future<dynamic> debugJson(Uri url,
+          {Duration timeout = const Duration(seconds: 6)}) =>
+      _json(url, timeout: timeout);
+
+  /// One request, one client, always released. The timeout covers
+  /// connecting, sending and reading the whole body: a body that
+  /// stalls mid-stream times out instead of hanging forever, and
+  /// closing the client aborts whatever is still in flight.
   static Future<dynamic> _json(
     Uri url, {
     Map<String, String>? headers,
@@ -228,10 +318,42 @@ class Api {
     final req = http.Request(method, url);
     if (headers != null) req.headers.addAll(headers);
     if (body != null) req.body = body is String ? body : jsonEncode(body);
-    final res = await http.Client().send(req).timeout(timeout);
-    final text = await res.stream.bytesToString();
-    if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
-    return jsonDecode(text);
+    final client = _newClient();
+    try {
+      final text = await () async {
+        final res = await client.send(req);
+        final bodyText = await res.stream.bytesToString();
+        if (res.statusCode != 200) {
+          throw ApiException(
+            ApiErrorKind.http,
+            '线路暂时不可用（${res.statusCode}）',
+            statusCode: res.statusCode,
+          );
+        }
+        return bodyText;
+      }()
+          .timeout(timeout);
+      if (text.trim().isEmpty) {
+        throw const ApiException(ApiErrorKind.empty, '线路没有返回内容');
+      }
+      try {
+        return jsonDecode(text);
+      } on FormatException {
+        throw const ApiException(ApiErrorKind.invalidJson, '线路返回内容异常');
+      }
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const ApiException(ApiErrorKind.timeout, '网络超时，检查后重试');
+    } on SocketException {
+      throw const ApiException(ApiErrorKind.network, '网络不给力，检查后重试');
+    } on HandshakeException {
+      throw const ApiException(ApiErrorKind.network, '网络不给力，检查后重试');
+    } on http.ClientException {
+      throw const ApiException(ApiErrorKind.network, '网络不给力，检查后重试');
+    } finally {
+      client.close();
+    }
   }
 
   static String _s(dynamic v) => v == null ? '' : '$v';
@@ -248,9 +370,18 @@ class Api {
       _netease(keyword).catchError((_) => <Song>[]),
       _kugou(keyword).catchError((_) => <Song>[]),
     ]);
+    return mergeSearchResults(results);
+  }
+
+  /// Merges per-line results in order. Only the exact same entry
+  /// (same line, same handle, same title) is dropped: the same
+  /// song on another line, or another version under a different
+  /// handle or title, is a different playable entry and stays.
+  @visibleForTesting
+  static List<Song> mergeSearchResults(List<List<Song>> groups) {
     final seen = <String>{};
     final out = <Song>[];
-    for (final group in results) {
+    for (final group in groups) {
       for (final song in group) {
         if (seen.add(song.id)) out.add(song);
       }
@@ -529,7 +660,7 @@ class Api {
 
   // ------------------------------ lyrics ---------------------------------
 
-  static Future<List<LyricLine>> lyrics(Song song) async {
+  static Future<LyricsSheet> lyrics(Song song) async {
     try {
       if (song.line == Line.one) return await _wyLyrics(song.handle);
       if (song.line == Line.two) return await _qqLyrics(song.handle);
@@ -542,10 +673,10 @@ class Api {
         }
       }
     } catch (_) {}
-    return const [];
+    return const LyricsSheet();
   }
 
-  static Future<List<LyricLine>> _wyLyrics(String id) async {
+  static Future<LyricsSheet> _wyLyrics(String id) async {
     final url = Uri.parse('https://music.163.com/api/song/lyric/v1').replace(
       queryParameters: {
         'id': id,
@@ -566,13 +697,42 @@ class Api {
         timeout: const Duration(seconds: 8),
       ),
     );
-    final lrc = _s(_m(json['lrc'])['lyric']);
-    var trans = _s(_m(json['ytlrc'])['lyric']);
-    if (trans.isEmpty) trans = _s(_m(json['tlyric'])['lyric']);
-    return parseLrc(lrc, trans, _s(_m(json['romalrc'])['lyric']));
+    String body(String key) => _s(_m(json[key])['lyric']);
+    final sheet = parseLyrics(
+      lrc: body('lrc'),
+      yrc: body('yrc'),
+      translation: body('ytlrc').isNotEmpty ? body('ytlrc') : body('tlyric'),
+      romaji: body('yromalrc').isNotEmpty ? body('yromalrc') : body('romalrc'),
+    );
+    if (!sheet.isEmpty || sheet.isInstrumental) return sheet;
+    // The v1 body sometimes comes back empty for older songs; the
+    // classic endpoint still carries them.
+    final classic = Uri.parse('https://music.163.com/api/song/lyric').replace(
+      queryParameters: {
+        'id': id,
+        'lv': '-1',
+        'kv': '-1',
+        'tv': '-1',
+        'rv': '-1',
+      },
+    );
+    final fallback = _m(
+      await _json(
+        classic,
+        headers: _wyHeaders,
+        timeout: const Duration(seconds: 8),
+      ),
+    );
+    String oldBody(String key) => _s(_m(fallback[key])['lyric']);
+    return parseLyrics(
+      lrc: oldBody('lrc'),
+      yrc: oldBody('yrc'),
+      translation: oldBody('tlyric'),
+      romaji: oldBody('romalrc'),
+    );
   }
 
-  static Future<List<LyricLine>> _qqLyrics(String mid) async {
+  static Future<LyricsSheet> _qqLyrics(String mid) async {
     final url = Uri.parse(
       'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg',
     ).replace(
@@ -590,56 +750,392 @@ class Api {
         timeout: const Duration(seconds: 8),
       ),
     );
-    return parseLrc(_s(json['lyric']), _s(json['trans']));
+    return parseLyrics(
+      lrc: _s(json['lyric']),
+      yrc: '',
+      translation: _readableTranslation(json['trans']),
+    );
+  }
+
+  /// Translations sometimes arrive base64-wrapped; only a body
+  /// that actually carries timestamps counts.
+  static String _readableTranslation(dynamic value) {
+    final text = _s(value);
+    if (text.isEmpty) return '';
+    var decoded = text;
+    try {
+      decoded = utf8.decode(base64Decode(text));
+    } catch (_) {
+      decoded = text;
+    }
+    return RegExp(r'\[\d{1,3}:\d{2}').hasMatch(decoded) ? decoded : '';
   }
 
   static List<LyricLine> parseLrc(String lrc,
-      [String translation = '', String romaji = '']) {
-    final stamp = RegExp(r'\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]');
-    List<LyricLine> parse(String body) {
-      final out = <LyricLine>[];
-      for (final row in body.split('\n')) {
-        final matches = stamp.allMatches(row).toList();
-        if (matches.isEmpty) continue;
-        final text = row.replaceAll(stamp, '').trim();
-        if (text.isEmpty) continue;
-        for (final m in matches) {
-          final min = int.parse(m.group(1)!);
-          final sec = int.parse(m.group(2)!);
-          final frac = m.group(3) ?? '0';
-          final ms = int.parse(frac.padRight(3, '0').substring(0, 3));
-          out.add(LyricLine(min * 60 + sec + ms / 1000, text));
-        }
+          [String translation = '', String romaji = '']) =>
+      parseLyrics(lrc: lrc, yrc: '', translation: translation, romaji: romaji)
+          .lines;
+
+  /// Builds the lyric sheet from the bodies a service returns.
+  /// Word-timed lines win when present; otherwise each line-timed
+  /// line gets its time spread across its characters (estimated,
+  /// never marked as real word timing). Credit rows (词 / 曲 /
+  /// 编曲 …) never enter the sheet.
+  static LyricsSheet parseLyrics({
+    required String lrc,
+    required String yrc,
+    required String translation,
+    String romaji = '',
+  }) {
+    var instrumental = false;
+    var main = _parseLrcPairs(lrc);
+
+    const instrumentalMarker = '纯音乐，请欣赏';
+    if (main.isNotEmpty &&
+        main.length <= 10 &&
+        main.any((l) => l.$2.contains(instrumentalMarker))) {
+      instrumental = true;
+      main = main
+          .where(
+              (l) => !l.$2.contains(instrumentalMarker) && !_isCreditLine(l.$2))
+          .toList();
+      if (main.isEmpty) {
+        return const LyricsSheet(isInstrumental: true);
       }
-      out.sort((a, b) => a.time.compareTo(b.time));
-      return out;
+    }
+    main = main.where((l) => l.$2.isNotEmpty && !_isCreditLine(l.$2)).toList();
+
+    var lines = _parseYrc(yrc).where((l) => !_isCreditLine(l.text)).toList();
+    if (lines.isEmpty) {
+      lines = [
+        for (var i = 0; i < main.length; i++)
+          () {
+            final (time, text) = main[i];
+            final next = i + 1 < main.length ? main[i + 1].$1 : double.infinity;
+            final end = min(max(next, time), time + 6);
+            return LyricLine.timed(
+              time: time,
+              end: end,
+              text: text,
+              words: _spreadWords(text, time, end),
+            );
+          }(),
+      ];
+    } else {
+      // The line body's [offset:] also shifts the word-timed
+      // lines: when those are present the line body is dropped
+      // and the offset it carried went with it.
+      final offset = _lrcOffset(lrc);
+      if (offset != 0) {
+        lines = [
+          for (final line in lines)
+            LyricLine.timed(
+              time: max(0, line.time - offset),
+              end: max(0, line.end - offset),
+              text: line.text,
+              words: line.words
+                  ?.map((w) => LyricWord(w.text, w.start - offset, w.duration))
+                  .toList(),
+              hasWordTiming: true,
+            ),
+        ];
+      }
+    }
+    if (lines.isEmpty) return LyricsSheet(isInstrumental: instrumental);
+
+    // Translation pairing: a line and a translation line pair up
+    // when each is the other's nearest in time, within 1.5 s, so
+    // one translation never serves two lines or lands on a
+    // neighbour.
+    final secondary = _parseLrcPairs(translation)
+        .where((l) => l.$2.isNotEmpty && !_isCreditLine(l.$2))
+        .toList();
+    if (secondary.isNotEmpty) {
+      int? nearest(double time, List<double> times) {
+        int? best;
+        for (var i = 0; i < times.length; i++) {
+          if (best != null &&
+              (times[best] - time).abs() <= (times[i] - time).abs()) {
+            continue;
+          }
+          best = i;
+        }
+        return best;
+      }
+
+      final lineTimes = lines.map((l) => l.time).toList();
+      final secondaryTimes = secondary.map((l) => l.$1).toList();
+      final lineForSecondary = [
+        for (final t in secondaryTimes) nearest(t, lineTimes),
+      ];
+      for (var i = 0; i < lineTimes.length; i++) {
+        final match = nearest(lineTimes[i], secondaryTimes);
+        if (match == null ||
+            lineForSecondary[match] != i ||
+            (secondaryTimes[match] - lineTimes[i]).abs() >= 1.5 ||
+            secondary[match].$2 == lines[i].text) {
+          continue;
+        }
+        lines[i].translation = secondary[match].$2;
+      }
     }
 
-    final lines = parse(lrc);
-    if (translation.isNotEmpty) {
-      final trans = parse(translation);
+    // Romaji pairs by nearest time within 1.5 s, only when the
+    // service actually carries it; nothing is generated locally.
+    final roma = _parseLrcPairs(romaji)
+        .where((l) => l.$2.isNotEmpty && !_isCreditLine(l.$2))
+        .toList();
+    if (roma.isNotEmpty) {
       for (final line in lines) {
-        for (final t in trans) {
-          if ((t.time - line.time).abs() < 0.6) {
-            line.translation = t.text;
-            break;
+        (double, String)? hit;
+        for (final candidate in roma) {
+          if (hit == null ||
+              (candidate.$1 - line.time).abs() < (hit.$1 - line.time).abs()) {
+            hit = candidate;
           }
+        }
+        if (hit != null &&
+            (hit.$1 - line.time).abs() < 1.5 &&
+            hit.$2 != line.text) {
+          line.romaji = hit.$2;
         }
       }
     }
-    if (romaji.isNotEmpty) {
-      final roma = parse(romaji);
-      for (final line in lines) {
-        for (final t in roma) {
-          if ((t.time - line.time).abs() < 0.6) {
-            line.romaji = t.text;
+    return LyricsSheet(lines: lines, isInstrumental: instrumental);
+  }
+
+  static bool _isCreditLine(String text) {
+    final t = text.trim();
+    const prefixes = [
+      '词',
+      '曲',
+      '编曲',
+      '制作人',
+      '作词',
+      '作曲',
+      '演唱',
+      '歌手',
+      '专辑',
+      '混音',
+      '母带',
+      '和声',
+      '录音',
+      '吉他',
+      '贝斯',
+      '鼓',
+      '键盘',
+      '弦乐',
+      '发行',
+      '出品',
+      'OP',
+      'SP',
+    ];
+    return prefixes.any(
+      (p) => t.startsWith('$p：') || t.startsWith('$p:') || t.startsWith('$p '),
+    );
+  }
+
+  /// The LRC body's global `[offset:]` tag in seconds. A positive
+  /// offset shows the lyrics sooner, so it is subtracted.
+  static double _lrcOffset(String lrc) {
+    var offset = 0.0;
+    for (final raw in lrc.split('\n')) {
+      final line = raw.trim();
+      if (!line.startsWith('[offset:') && !line.startsWith('[offset :')) {
+        continue;
+      }
+      final inner =
+          line.substring('[offset'.length).replaceAll(RegExp(r'[ :\[\]]'), '');
+      final ms = double.tryParse(inner);
+      if (ms != null && ms.isFinite && ms.abs() <= 3600000) {
+        offset = ms / 1000;
+      }
+    }
+    return offset;
+  }
+
+  /// Parses an LRC body into (time, text) pairs. Handles multiple
+  /// timestamps per line and both `.` / `:` millisecond
+  /// separators.
+  static List<(double, String)> _parseLrcPairs(String lrc) {
+    final result = <(double, String)>[];
+    final offset = _lrcOffset(lrc);
+    for (final raw in lrc.split('\n')) {
+      var line = raw.trim();
+      if (line.isEmpty) continue;
+      final stamps = <double>[];
+      while (line.startsWith('[')) {
+        final close = line.indexOf(']');
+        if (close < 0) break;
+        final time = _timestamp(line.substring(1, close));
+        if (time == null) break;
+        stamps.add(time);
+        line = line.substring(close + 1).trim();
+      }
+      for (final stamp in stamps) {
+        final time = stamp - offset;
+        // A timestamp past an hour is a corrupt tag, not a lyric
+        // line; it would poison the cursor ordering.
+        if (!time.isFinite || time > 3600) continue;
+        result.add((max(0, time), line));
+      }
+    }
+    result.sort((a, b) => a.$1.compareTo(b.$1));
+    return result;
+  }
+
+  static double? _timestamp(String stamp) {
+    final parts = stamp.split(':');
+    if (parts.length != 2) return null;
+    final minutes = double.tryParse(parts[0]);
+    if (minutes == null) return null;
+    final secondParts = parts[1].split(RegExp(r'[.:]'));
+    final seconds = double.tryParse(secondParts.first);
+    if (seconds == null) return null;
+    var fraction = 0.0;
+    if (secondParts.length > 1) {
+      final ms = double.tryParse(secondParts[1]);
+      if (ms != null) fraction = ms / pow(10, secondParts[1].length);
+    }
+    final time = minutes * 60 + seconds + fraction;
+    return time.isFinite ? time : null;
+  }
+
+  /// Parses word-timed lyrics: each content line is
+  /// `[lineStartMs,lineDurMs](wStartMs,wDurMs,0)word…`. JSON
+  /// metadata (credits) lines do not match the `[num,num]` head
+  /// and are skipped. A blank token rides on the word before it,
+  /// so the words' text joined is the line's text.
+  static List<LyricLine> _parseYrc(String yrc) {
+    final lines = <LyricLine>[];
+    final wordTag = RegExp(r'^\((\d+(?:\.\d+)?),(\d+(?:\.\d+)?)(?:,[^)]*)?\)');
+    for (final raw in yrc.split('\n')) {
+      final line = raw.trim();
+      if (!line.startsWith('[')) continue;
+      final close = line.indexOf(']');
+      if (close < 0) continue;
+      final head = line.substring(1, close).split(',');
+      if (head.length != 2) continue;
+      final startMs = double.tryParse(head[0]);
+      final durationMs = double.tryParse(head[1]);
+      if (startMs == null || durationMs == null) continue;
+      final lineStart = startMs / 1000;
+      final lineDuration = durationMs / 1000;
+      if (!lineStart.isFinite || lineStart > 3600) continue;
+
+      var rest = line.substring(close + 1);
+      final words = <LyricWord>[];
+      while (rest.startsWith('(')) {
+        final tag = wordTag.firstMatch(rest);
+        if (tag == null) break;
+        final wordStartMs = double.parse(tag.group(1)!);
+        final wordDurationMs = double.parse(tag.group(2)!);
+        rest = rest.substring(tag.end);
+        // The word text runs up to the next word tag.
+        var textEnd = rest.length;
+        for (var i = 0; i < rest.length; i++) {
+          if (rest[i] == '(' && wordTag.hasMatch(rest.substring(i))) {
+            textEnd = i;
             break;
           }
         }
+        final piece = rest.substring(0, textEnd);
+        rest = rest.substring(textEnd);
+        final start = wordStartMs / 1000;
+        final duration = wordDurationMs / 1000;
+        if (!start.isFinite || start > 3600) continue;
+        if (piece.trim().isEmpty) {
+          if (words.isNotEmpty) words.last.text += piece;
+          continue;
+        }
+        words.add(LyricWord(
+          piece,
+          start,
+          duration.isFinite ? duration.clamp(0, 3600).toDouble() : 0,
+        ));
       }
+      if (words.isNotEmpty) {
+        words.first.text = words.first.text.trimLeft();
+        words.last.text = words.last.text.trimRight();
+      }
+      words.removeWhere((w) => w.text.isEmpty);
+      words.sort((a, b) => a.start.compareTo(b.start));
+      final text = words.map((w) => w.text).join();
+      if (text.isEmpty) continue;
+      final rawEnd = lineDuration > 0 && lineDuration.isFinite
+          ? lineStart + min(lineDuration, 3600)
+          : (words.isEmpty ? lineStart : words.last.end);
+      lines.add(LyricLine.timed(
+        time: max(0, lineStart),
+        end: max(0, rawEnd.isFinite ? rawEnd : lineStart),
+        text: text,
+        words: words,
+        hasWordTiming: true,
+      ));
     }
+    lines.sort((a, b) => a.time.compareTo(b.time));
     return lines;
   }
+
+  /// Spreads a line's time across its characters for a song
+  /// without word timing of its own: each CJK character is a word
+  /// of its own, anything else splits on whitespace, and 85 % of
+  /// the line is shared out by letter count. Estimated timing
+  /// only; [LyricLine.hasWordTiming] stays false.
+  static List<LyricWord>? _spreadWords(String text, double start, double end) {
+    final units = <String>[];
+    var current = '';
+    void flush() {
+      if (current.isEmpty) return;
+      units.add(current);
+      current = '';
+    }
+
+    for (final rune in text.runes) {
+      final character = String.fromCharCode(rune);
+      if (character.trim().isEmpty) {
+        if (current.isEmpty && units.isNotEmpty) {
+          units[units.length - 1] += character;
+        } else {
+          current += character;
+          if (current.trim().isNotEmpty) flush();
+        }
+      } else if (_isCjk(rune)) {
+        flush();
+        units.add(character);
+      } else {
+        current += character;
+      }
+    }
+    flush();
+    final weights = units
+        .map((u) => u.runes.where((r) => _isLetterOrDigit(r)).length)
+        .toList();
+    final total = weights.fold(0, (a, b) => a + b);
+    if (total == 0 || end <= start) return null;
+    final span = (end - start) * 0.85;
+    var at = start;
+    final words = <LyricWord>[];
+    for (var i = 0; i < units.length; i++) {
+      final duration = span * weights[i] / total;
+      words.add(LyricWord(units[i], at, duration));
+      at += duration;
+    }
+    return words;
+  }
+
+  static bool _isCjk(int rune) =>
+      (rune >= 0x1100 && rune <= 0x11FF) ||
+      (rune >= 0x2E80 && rune <= 0x9FFF) ||
+      (rune >= 0xAC00 && rune <= 0xD7AF) ||
+      (rune >= 0xF900 && rune <= 0xFAFF) ||
+      (rune >= 0x20000 && rune <= 0x2FA1F);
+
+  static bool _isLetterOrDigit(int rune) =>
+      (rune >= 0x30 && rune <= 0x39) ||
+      (rune >= 0x41 && rune <= 0x5A) ||
+      (rune >= 0x61 && rune <= 0x7A) ||
+      rune > 0x7F;
 
   // --------------------------- playlist import ----------------------------
 
@@ -694,9 +1190,16 @@ class Store extends ChangeNotifier {
   List<Playlist> playlists = [];
   List<String> searchHistory = [];
   Quality quality = Quality.master;
-  String themeId = 'cream';
+
+  /// 'system', a preset id, or 'custom'. A fresh install follows
+  /// the system; an existing save keeps the theme it picked.
+  String themeId = sodaSystemThemeId;
   Color customAccent = sodaRed;
-  Color customBackground = const Color(0xFFF6F5F0);
+  Color customBackground = const Color(0xFFF6F5F1);
+
+  /// Fed by the app root so the system theme can pick the cream
+  /// or vinyl palette as the device scheme changes.
+  Brightness systemBrightness = Brightness.light;
   bool showTranslation = true;
   bool showRomaji = false;
   double lyricScale = 1.0;
@@ -715,16 +1218,61 @@ class Store extends ChangeNotifier {
   String? saveError;
 
   static const _key = 'soda.library.v1';
+  static const _backupKey = 'soda.library.v1.backup';
+  static const _corruptKey = 'soda.library.v1.corrupt';
+  static const _dataVersion = 2;
+
+  /// Top-level fields this build does not know (written by a
+  /// newer build) are carried through untouched, so opening an
+  /// older build never strips a newer build's data.
+  Map<String, dynamic> _unknownFields = {};
+  static const _knownFields = {
+    'version',
+    'liked',
+    'recent',
+    'playlists',
+    'history',
+    'quality',
+    'theme',
+    'themeId',
+    'customAccent',
+    'customBackground',
+    'translation',
+    'romaji',
+    'lyricScale',
+    'style',
+    'offline',
+    'downloadQuality',
+    'eqPreset',
+    'eqGains',
+    'eqEnabled',
+    'playCounts',
+    'playedSongs',
+    'downloads',
+    'onboarded',
+    'lineConfigVersion',
+    'diagnostics',
+  };
 
   SodaThemeSpec get customSpec =>
       sodaCustomSpec(customAccent, customBackground);
 
-  SodaThemeSpec get themeSpec =>
-      themeId == sodaCustomThemeId ? customSpec : sodaThemeById(themeId);
+  SodaThemeSpec get themeSpec => switch (themeId) {
+        sodaCustomThemeId => customSpec,
+        sodaSystemThemeId => sodaThemeById(
+            systemBrightness == Brightness.dark ? 'vinyl' : 'cream'),
+        _ => sodaThemeById(themeId),
+      };
 
   void setTheme(String id) {
     themeId = id;
     save();
+  }
+
+  void setSystemBrightness(Brightness brightness) {
+    if (systemBrightness == brightness) return;
+    systemBrightness = brightness;
+    if (themeId == sodaSystemThemeId) notifyListeners();
   }
 
   /// Live-applies custom colours; slider drags pass persist:false and
@@ -740,103 +1288,237 @@ class Store extends ChangeNotifier {
     }
   }
 
+  /// Loads the library. A damaged main copy falls back to the
+  /// backup copy; damaged bytes are quarantined under their own
+  /// key instead of being overwritten, and each section is
+  /// validated on its own so one bad section never takes the
+  /// rest of the library down with it.
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
     if (raw != null) {
-      try {
-        final j = Map<String, dynamic>.from(jsonDecode(raw) as Map);
-        liked = _songs(j['liked']);
-        recent = _songs(j['recent']);
-        playlists = ((j['playlists'] as List?) ?? [])
-            .map((e) => Playlist.fromJson(Map<String, dynamic>.from(e as Map)))
-            .toList();
-        searchHistory =
-            ((j['history'] as List?) ?? []).map((e) => '$e').toList();
-        quality = Quality.values.firstWhere(
-          (e) => e.name == j['quality'],
-          orElse: () => Quality.master,
-        );
-        // Themes carry their own brightness. Older saves only had a
-        // light/dark choice: map dark to 午夜黑胶, anything else to
-        // the default 奶油汽水. The old cover-wash value is dropped.
-        themeId = j['themeId'] as String? ??
-            (j['theme'] == 'dark' ? 'vinyl' : 'cream');
-        customAccent =
-            Color((j['customAccent'] as num?)?.toInt() ?? sodaRed.toARGB32());
-        customBackground = Color((j['customBackground'] as num?)?.toInt() ??
-            const Color(0xFFF6F5F0).toARGB32());
-        showTranslation = j['translation'] as bool? ?? true;
-        showRomaji = j['romaji'] as bool? ?? false;
-        lyricScale = (j['lyricScale'] as num?)?.toDouble() ?? 1.0;
-        style = PlayerStyle.values.firstWhere((e) => e.name == j['style'],
-            orElse: () => PlayerStyle.classic);
-        offline = j['offline'] as bool? ?? false;
-        downloadQuality = Quality.values.firstWhere(
-            (e) => e.name == j['downloadQuality'],
-            orElse: () => Quality.lossless);
-        eqPreset = j['eqPreset'] as String? ?? '原声';
-        eqGains = ((j['eqGains'] as List?) ?? [])
-            .map((e) => (e as num).toDouble())
-            .toList();
-        if (eqGains.length != 5) eqGains = List.filled(5, 0.0);
-        eqEnabled = j['eqEnabled'] as bool? ?? true;
-        playCounts = ((j['playCounts'] as Map?) ?? {})
-            .map((k, v) => MapEntry('$k', (v as num).toInt()));
-        playedSongs = ((j['playedSongs'] as Map?) ?? {}).map((k, v) =>
-            MapEntry('$k', Song.fromJson(Map<String, dynamic>.from(v as Map))));
-        downloads = _songs(j['downloads']);
-        onboarded = j['onboarded'] as bool? ?? false;
-        lineConfigVersion = j['lineConfigVersion'] as String? ?? '内置';
-        diagnostics =
-            ((j['diagnostics'] as List?) ?? []).map((e) => '$e').toList();
-      } catch (_) {
-        // Corrupt local data must not block startup; start clean.
+      final parsed = _tryParse(raw);
+      if (parsed != null) {
+        _apply(parsed);
+      } else {
+        await _quarantine(prefs, raw);
+        final backup = prefs.getString(_backupKey);
+        final restored = backup == null ? null : _tryParse(backup);
+        if (restored != null) {
+          _apply(restored);
+          saveError = '资料库已从备份恢复';
+        } else {
+          if (backup != null) await _quarantine(prefs, backup);
+          saveError = '资料库损坏，已保留原数据并从空白开始';
+        }
       }
     }
     notifyListeners();
   }
 
-  List<Song> _songs(dynamic v) => ((v as List?) ?? [])
-      .map((e) => Song.fromJson(Map<String, dynamic>.from(e as Map)))
-      .toList();
-
-  Future<void> save() async {
+  Map<String, dynamic>? _tryParse(String raw) {
     try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      return Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _quarantine(SharedPreferences prefs, String raw) async {
+    try {
+      if (prefs.getString(_corruptKey) != raw) {
+        await prefs.setString(_corruptKey, raw);
+      }
+    } catch (_) {
+      // Quarantine is best-effort; startup must not block on it.
+    }
+  }
+
+  void _apply(Map<String, dynamic> j) {
+    _unknownFields = {
+      for (final entry in j.entries)
+        if (!_knownFields.contains(entry.key)) entry.key: entry.value,
+    };
+    liked = _songs(j['liked']);
+    recent = _songs(j['recent']);
+    playlists = _playlists(j['playlists']);
+    searchHistory = _strings(j['history']);
+    quality = _quality(j['quality'], Quality.master);
+    // Themes carry their own brightness. Older saves only had a
+    // light/dark choice: map dark to 午夜黑胶, anything else to
+    // 奶油汽水. The old cover-wash value is dropped.
+    final savedTheme = j['themeId'];
+    themeId = savedTheme is String && savedTheme.isNotEmpty
+        ? savedTheme
+        : (j['theme'] == 'dark' ? 'vinyl' : 'cream');
+    customAccent = _color(j['customAccent'], sodaRed);
+    customBackground = _color(j['customBackground'], const Color(0xFFF6F5F1));
+    showTranslation =
+        j['translation'] is bool ? j['translation'] as bool : true;
+    showRomaji = j['romaji'] is bool ? j['romaji'] as bool : false;
+    final scale = j['lyricScale'];
+    lyricScale =
+        scale is num && scale.isFinite ? scale.toDouble().clamp(0.8, 1.6) : 1.0;
+    style = PlayerStyle.values.firstWhere((e) => e.name == j['style'],
+        orElse: () => PlayerStyle.classic);
+    offline = j['offline'] is bool ? j['offline'] as bool : false;
+    downloadQuality = _quality(j['downloadQuality'], Quality.lossless);
+    eqPreset = j['eqPreset'] is String ? j['eqPreset'] as String : '原声';
+    eqGains = _eqGains(j['eqGains']);
+    eqEnabled = j['eqEnabled'] is bool ? j['eqEnabled'] as bool : true;
+    playCounts = _playCounts(j['playCounts']);
+    playedSongs = _playedSongs(j['playedSongs']);
+    downloads = _songs(j['downloads']);
+    onboarded = j['onboarded'] is bool ? j['onboarded'] as bool : false;
+    lineConfigVersion = j['lineConfigVersion'] is String
+        ? j['lineConfigVersion'] as String
+        : '内置';
+    diagnostics = _strings(j['diagnostics']);
+  }
+
+  Quality _quality(dynamic v, Quality fallback) =>
+      Quality.values.firstWhere((e) => e.name == v, orElse: () => fallback);
+
+  Color _color(dynamic v, Color fallback) =>
+      v is num && v.isFinite ? Color(v.toInt()) : fallback;
+
+  List<String> _strings(dynamic v) =>
+      v is List ? v.whereType<String>().toList() : [];
+
+  List<Song> _songs(dynamic v) {
+    if (v is! List) return [];
+    final out = <Song>[];
+    for (final entry in v) {
+      if (entry is! Map) continue;
+      try {
+        final song = Song.fromJson(Map<String, dynamic>.from(entry));
+        if (song.name.isNotEmpty || song.handle.isNotEmpty) out.add(song);
+      } catch (_) {
+        // Skip the one damaged entry, keep the rest.
+      }
+    }
+    return out;
+  }
+
+  List<Playlist> _playlists(dynamic v) {
+    if (v is! List) return [];
+    final out = <Playlist>[];
+    for (final entry in v) {
+      if (entry is! Map) continue;
+      try {
+        final map = Map<String, dynamic>.from(entry);
+        out.add(Playlist(
+          id: map['id'] is String ? map['id'] as String : '',
+          name: map['name'] is String ? map['name'] as String : '',
+          songs: _songs(map['songs']),
+        ));
+      } catch (_) {
+        // Skip the one damaged playlist, keep the rest.
+      }
+    }
+    return out;
+  }
+
+  List<double> _eqGains(dynamic v) {
+    if (v is! List || v.length != 5) return List.filled(5, 0.0);
+    final gains = <double>[];
+    for (final entry in v) {
+      if (entry is! num || !entry.isFinite) return List.filled(5, 0.0);
+      gains.add(entry.toDouble());
+    }
+    return gains;
+  }
+
+  Map<String, int> _playCounts(dynamic v) {
+    if (v is! Map) return {};
+    final out = <String, int>{};
+    for (final entry in v.entries) {
+      final count = entry.value;
+      if (count is num && count.isFinite && count >= 0) {
+        out['${entry.key}'] = count.toInt();
+      }
+    }
+    return out;
+  }
+
+  Map<String, Song> _playedSongs(dynamic v) {
+    if (v is! Map) return {};
+    final out = <String, Song>{};
+    for (final entry in v.entries) {
+      if (entry.value is! Map) continue;
+      try {
+        out['${entry.key}'] =
+            Song.fromJson(Map<String, dynamic>.from(entry.value as Map));
+      } catch (_) {
+        // Skip the one damaged entry, keep the rest.
+      }
+    }
+    return out;
+  }
+
+  Map<String, dynamic> _snapshot() => {
+        ..._unknownFields,
+        'version': _dataVersion,
+        'liked': liked.map((s) => s.toJson()).toList(),
+        'recent': recent.map((s) => s.toJson()).toList(),
+        'playlists': playlists.map((p) => p.toJson()).toList(),
+        'history': searchHistory,
+        'quality': quality.name,
+        // Kept so an older build still opens in the right brightness.
+        'theme': themeSpec.dark ? 'dark' : 'light',
+        'themeId': themeId,
+        'customAccent': customAccent.toARGB32(),
+        'customBackground': customBackground.toARGB32(),
+        'translation': showTranslation,
+        'romaji': showRomaji,
+        'lyricScale': lyricScale,
+        'style': style.name,
+        'offline': offline,
+        'downloadQuality': downloadQuality.name,
+        'eqPreset': eqPreset,
+        'eqGains': eqGains,
+        'eqEnabled': eqEnabled,
+        'playCounts': playCounts,
+        'playedSongs': playedSongs.map((k, v) => MapEntry(k, v.toJson())),
+        'downloads': downloads.map((s) => s.toJson()).toList(),
+        'onboarded': onboarded,
+        'lineConfigVersion': lineConfigVersion,
+        'diagnostics': diagnostics,
+      };
+
+  Future<void> _saveChain = Future.value();
+
+  /// Saves are serialised: each call snapshots synchronously and
+  /// writes in call order, so a slow earlier write can never land
+  /// after a newer one. The previous good copy becomes the
+  /// backup before the main copy is replaced.
+  Future<void> save() {
+    final snapshot = _snapshot();
+    final run = _saveChain.then((_) => _writeSnapshot(snapshot));
+    _saveChain = run.catchError((_) {});
+    return run;
+  }
+
+  Future<void> _writeSnapshot(Map<String, dynamic> snapshot) async {
+    try {
+      // Validate before touching storage: the bytes must decode
+      // back to the same shape.
+      final encoded = jsonEncode(snapshot);
+      if (_tryParse(encoded) == null) {
+        throw const FormatException('snapshot did not round-trip');
+      }
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        _key,
-        jsonEncode({
-          'liked': liked.map((s) => s.toJson()).toList(),
-          'recent': recent.map((s) => s.toJson()).toList(),
-          'playlists': playlists.map((p) => p.toJson()).toList(),
-          'history': searchHistory,
-          'quality': quality.name,
-          // Kept so an older build still opens in the right brightness.
-          'theme': themeSpec.dark ? 'dark' : 'light',
-          'themeId': themeId,
-          'customAccent': customAccent.toARGB32(),
-          'customBackground': customBackground.toARGB32(),
-          'translation': showTranslation,
-          'romaji': showRomaji,
-          'lyricScale': lyricScale,
-          'style': style.name,
-          'offline': offline,
-          'downloadQuality': downloadQuality.name,
-          'eqPreset': eqPreset,
-          'eqGains': eqGains,
-          'eqEnabled': eqEnabled,
-          'playCounts': playCounts,
-          'playedSongs': playedSongs.map((k, v) => MapEntry(k, v.toJson())),
-          'downloads': downloads.map((s) => s.toJson()).toList(),
-          'onboarded': onboarded,
-          'lineConfigVersion': lineConfigVersion,
-          'diagnostics': diagnostics,
-        }),
-      );
+      final current = prefs.getString(_key);
+      if (current != null && current != encoded && _tryParse(current) != null) {
+        await prefs.setString(_backupKey, current);
+      }
+      final ok = await prefs.setString(_key, encoded);
+      if (!ok) throw Exception('storage refused the write');
       saveError = null;
     } catch (e) {
-      saveError = '资料库保存失败：$e';
+      saveError = '资料库保存失败，请检查存储空间';
     }
     notifyListeners();
   }
@@ -893,7 +1575,16 @@ class PlayerCtl extends ChangeNotifier {
     );
     _player.positionStream.listen((p) {
       position = p;
-      notifyListeners();
+      // The stream ticks far faster than any surface redraws;
+      // coalesce listener rebuilds to about ten a second. The
+      // position field itself is always current, and seeks land
+      // far outside the window so they redraw at once.
+      final now = DateTime.now();
+      if (now.difference(_lastPositionNotify) >=
+          const Duration(milliseconds: 100)) {
+        _lastPositionNotify = now;
+        notifyListeners();
+      }
     });
     _player.durationStream.listen((d) {
       if (d != null) {
@@ -931,6 +1622,8 @@ class PlayerCtl extends ChangeNotifier {
   bool sleepAfterSong = false;
   double downloadProgress = -1;
   int _generation = 0;
+  DateTime _lastPositionNotify = DateTime.fromMillisecondsSinceEpoch(0);
+  bool lyricsInstrumental = false;
 
   Song? get current =>
       (index >= 0 && index < queue.length) ? queue[index] : null;
@@ -961,13 +1654,15 @@ class PlayerCtl extends ChangeNotifier {
     final ticket = ++_generation;
     error = null;
     lyricLines = [];
+    lyricsInstrumental = false;
     position = Duration.zero;
     duration = Duration(milliseconds: song.durationMS);
     notifyListeners();
     store.recordPlay(song);
-    Api.lyrics(song).then((lines) {
+    Api.lyrics(song).then((sheet) {
       if (ticket == _generation) {
-        lyricLines = lines;
+        lyricLines = sheet.lines;
+        lyricsInstrumental = sheet.isInstrumental;
         notifyListeners();
       }
     });
@@ -996,7 +1691,11 @@ class PlayerCtl extends ChangeNotifier {
       await _player.play();
     } catch (e) {
       if (ticket != _generation) return;
-      error = store.offline ? '离线模式，这首还没下载' : '这首歌暂时播不了，换条线路播';
+      error = store.offline
+          ? '离线模式，这首还没下载'
+          : (e is ApiException && e.isConnectivity)
+              ? '网络不给力，检查后重试'
+              : '这首歌暂时播不了，换条线路播';
       store.logDiagnostic('播放失败 ${song.name}');
       notifyListeners();
     }
@@ -1083,29 +1782,72 @@ class PlayerCtl extends ChangeNotifier {
 
   void removeFromQueue(int i) {
     if (i < 0 || i >= queue.length) return;
+    final removingCurrent = i == index;
     queue.removeAt(i);
-    if (i < index) index--;
+    if (i < index) {
+      index--;
+    } else if (removingCurrent) {
+      // The playing entry is gone: stop rather than let the
+      // highlight slide onto a song that is not sounding.
+      index = -1;
+      _generation++;
+      playing = false;
+      buffering = false;
+      lyricLines = [];
+      lyricsInstrumental = false;
+      position = Duration.zero;
+      _player.stop();
+    }
     notifyListeners();
   }
 
+  /// [to] is the final position (the reorder callback's
+  /// pre-removal index is adjusted by the caller). The playing
+  /// entry stays the playing entry wherever it moves.
   void moveInQueue(int from, int to) {
     if (from < 0 || from >= queue.length) return;
+    final target = to.clamp(0, queue.length - 1);
+    if (target == from) return;
     final song = queue.removeAt(from);
-    queue.insert(to.clamp(0, queue.length), song);
+    queue.insert(target, song);
+    if (index == from) {
+      index = target;
+    } else if (from < index && target >= index) {
+      index--;
+    } else if (from > index && target <= index) {
+      index++;
+    }
     notifyListeners();
   }
 
-  int get lyricIndex {
-    var idx = -1;
-    final t = position.inMilliseconds / 1000;
-    for (var i = 0; i < lyricLines.length; i++) {
-      if (lyricLines[i].time <= t) {
-        idx = i;
+  /// Index of the active line for the current position. A
+  /// harmony line starting inside the main line must not steal
+  /// the highlight, and a same-timestamp second line must not
+  /// hide the original: walk back to the main line.
+  int get lyricIndex => activeLyricIndex(lyricLines, position);
+
+  @visibleForTesting
+  static int activeLyricIndex(List<LyricLine> lines, Duration at) {
+    if (lines.isEmpty) return -1;
+    final t = at.inMilliseconds / 1000;
+    var low = 0, high = lines.length - 1, result = -1;
+    while (low <= high) {
+      final mid = (low + high) ~/ 2;
+      if (lines[mid].time <= t) {
+        result = mid;
+        low = mid + 1;
       } else {
-        break;
+        high = mid - 1;
       }
     }
-    return idx;
+    if (result < 0) return -1;
+    var index = result;
+    while (index > 0 &&
+        (lines[index].isBackground ||
+            lines[index].time == lines[index - 1].time)) {
+      index--;
+    }
+    return lines[index].isBackground && index == result ? -1 : index;
   }
 
   Future<String?> downloadSong(Song song) async {
@@ -1130,14 +1872,31 @@ class PlayerCtl extends ChangeNotifier {
     final file = File('${folder.path}/$safe.$ext');
     downloadProgress = 0;
     notifyListeners();
+    final client = Api._newClient();
+    IOSink? sink;
+    var completed = false;
     try {
-      final client = http.Client();
-      final res = await client.send(http.Request('GET', Uri.parse(address)));
-      if (res.statusCode != 200) throw Exception('下载失败');
+      final res = await client
+          .send(http.Request('GET', Uri.parse(address)))
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) {
+        await res.stream.drain<void>().timeout(
+              const Duration(seconds: 5),
+              onTimeout: () {},
+            );
+        throw ApiException(
+          ApiErrorKind.http,
+          '下载失败（${res.statusCode}）',
+          statusCode: res.statusCode,
+        );
+      }
       final total = res.contentLength ?? 0;
       var received = 0;
-      final sink = file.openWrite();
-      await for (final chunk in res.stream) {
+      sink = file.openWrite();
+      // Idle timeout: a stalled body fails instead of hanging,
+      // while a slow but moving download is left alone.
+      await for (final chunk
+          in res.stream.timeout(const Duration(seconds: 30))) {
         received += chunk.length;
         sink.add(chunk);
         if (total > 0) {
@@ -1145,9 +1904,32 @@ class PlayerCtl extends ChangeNotifier {
           notifyListeners();
         }
       }
+      await sink.flush();
       await sink.close();
-      client.close();
+      sink = null;
+      if (total > 0 && received != total) {
+        throw const ApiException(ApiErrorKind.network, '下载不完整，请重试');
+      }
+      completed = true;
+    } on TimeoutException {
+      throw const ApiException(ApiErrorKind.timeout, '下载超时，请重试');
+    } on SocketException {
+      throw const ApiException(ApiErrorKind.network, '网络不给力，检查后重试');
+    } on http.ClientException {
+      throw const ApiException(ApiErrorKind.network, '网络不给力，检查后重试');
     } finally {
+      client.close();
+      if (sink != null) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      if (!completed && await file.exists()) {
+        // Never leave a partial file that looks downloaded.
+        try {
+          await file.delete();
+        } catch (_) {}
+      }
       downloadProgress = -1;
       notifyListeners();
     }
@@ -1381,6 +2163,7 @@ class SongRow extends StatelessWidget {
                   height: SodaLayout.touchTarget,
                   child: IconButton(
                     padding: EdgeInsets.zero,
+                    tooltip: liked == true ? '取消喜欢' : '我喜欢',
                     onPressed: onLike,
                     icon: Icon(
                       liked == true
@@ -1870,14 +2653,30 @@ class SodaApp extends StatefulWidget {
   State<SodaApp> createState() => _SodaAppState();
 }
 
-class _SodaAppState extends State<SodaApp> {
+class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
   final store = Store();
   late final player = PlayerCtl(store);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    store.systemBrightness =
+        WidgetsBinding.instance.platformDispatcher.platformBrightness;
     store.load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    store.setSystemBrightness(
+      WidgetsBinding.instance.platformDispatcher.platformBrightness,
+    );
   }
 
   @override
@@ -1898,7 +2697,7 @@ class _SodaAppState extends State<SodaApp> {
   ThemeData _theme(SodaThemeSpec spec) {
     final dark = spec.dark;
     final palette = SodaPalette(spec);
-    final onSurface = dark ? const Color(0xFFF5F5F2) : const Color(0xFF191A1C);
+    final onSurface = spec.text;
     final scheme = ColorScheme.fromSeed(
       seedColor: spec.accent,
       brightness: spec.brightness,
@@ -1912,8 +2711,7 @@ class _SodaAppState extends State<SodaApp> {
       secondary: spec.accent,
       surface: spec.card,
       onSurface: onSurface,
-      onSurfaceVariant:
-          dark ? const Color(0xFFA5A8AE) : const Color(0xFF777A80),
+      onSurfaceVariant: spec.secondary,
       surfaceContainerLowest: spec.background,
       surfaceContainerLow: spec.card,
       surfaceContainer: spec.card,
@@ -2969,8 +3767,10 @@ class _SearchPageState extends State<SearchPage> {
   Future<void> runSearch(String keyword) async {
     final word = keyword.trim();
     if (word.isEmpty) {
+      generation++;
       setState(() {
         results = [];
+        bundle = null;
         error = null;
         loading = false;
       });
@@ -3063,6 +3863,7 @@ class _SearchPageState extends State<SearchPage> {
                   suffixIcon: controller.text.isEmpty
                       ? null
                       : IconButton(
+                          tooltip: '清除搜索',
                           icon: Icon(
                             CupertinoIcons.xmark_circle_fill,
                             size: 17,
@@ -3071,10 +3872,13 @@ class _SearchPageState extends State<SearchPage> {
                           ),
                           onPressed: () {
                             controller.clear();
+                            debounce?.cancel();
+                            generation++;
                             setState(() {
                               results = [];
                               bundle = null;
                               error = null;
+                              loading = false;
                             });
                           },
                         ),
@@ -3346,6 +4150,7 @@ class _SearchPageState extends State<SearchPage> {
                         height: SodaLayout.touchTarget,
                         child: IconButton(
                           padding: EdgeInsets.zero,
+                          tooltip: '删除这条搜索记录',
                           icon: Icon(
                             CupertinoIcons.xmark,
                             size: 12,
@@ -3594,6 +4399,7 @@ class LibraryPage extends StatelessWidget {
                             height: SodaLayout.touchTarget,
                             child: IconButton(
                               padding: EdgeInsets.zero,
+                              tooltip: '删除歌单',
                               icon: Icon(
                                 CupertinoIcons.trash,
                                 size: 18,
@@ -4805,6 +5611,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         height: SodaLayout.touchTarget,
                         child: IconButton(
                           padding: EdgeInsets.zero,
+                          tooltip: '关闭播放页',
                           onPressed: () => Navigator.pop(context),
                           icon:
                               const Icon(CupertinoIcons.chevron_down, size: 22),
@@ -4884,12 +5691,14 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Widget _titleRow(BuildContext context, Song song) {
     final scheme = Theme.of(context).colorScheme;
-    Widget iconButton(IconData icon, VoidCallback onPressed, {Color? color}) {
+    Widget iconButton(IconData icon, VoidCallback onPressed,
+        {Color? color, String? label}) {
       return SizedBox(
         width: SodaLayout.touchTarget,
         height: SodaLayout.touchTarget,
         child: IconButton(
           padding: EdgeInsets.zero,
+          tooltip: label,
           onPressed: onPressed,
           icon: Icon(icon, size: 20, color: color ?? scheme.onSurface),
         ),
@@ -4927,15 +5736,18 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
         ),
         const SizedBox(width: SodaLayout.sm),
-        iconButton(CupertinoIcons.text_badge_plus,
-            () => _addToPlaylist(context, song)),
+        iconButton(
+            CupertinoIcons.text_badge_plus, () => _addToPlaylist(context, song),
+            label: '加入歌单'),
         iconButton(
           widget.store.isLiked(song)
               ? CupertinoIcons.star_fill
               : CupertinoIcons.star,
           () => widget.store.toggleLiked(song),
+          label: widget.store.isLiked(song) ? '取消喜欢' : '我喜欢',
         ),
-        iconButton(CupertinoIcons.ellipsis, () => _menu(context)),
+        iconButton(CupertinoIcons.ellipsis, () => _menu(context),
+            label: '更多操作'),
       ],
     );
   }
@@ -5311,6 +6123,7 @@ class _PlayerPageState extends State<PlayerPage> {
       builder: (context) => StatefulBuilder(
           builder: (context, setSheet) => ReorderableListView.builder(
                 itemCount: player.queue.length,
+                // ignore: deprecated_member_use
                 onReorder: (a, b) {
                   player.moveInQueue(a, b > a ? b - 1 : b);
                   setSheet(() {});
@@ -5320,6 +6133,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   song: player.queue[i],
                   playing: i == player.index,
                   trailing: IconButton(
+                      tooltip: '移出队列',
                       icon: const Icon(CupertinoIcons.minus_circle, size: 20),
                       onPressed: () {
                         player.removeFromQueue(i);

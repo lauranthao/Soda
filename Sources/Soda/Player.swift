@@ -55,14 +55,13 @@ final class Player: ObservableObject {
         didSet {
             UserDefaults.standard.set(eqPreset.rawValue, forKey: "eqPreset")
             eqState.set(eqPreset)
-            clearPreparedNext()
-            // Swapping an audio mix on an already-playing item
-            // mutes it; rebuild the item at the same position with
-            // the tap attached before playback instead.
-            if let song = current, av?.currentItem != nil {
-                let resume = position, wasPlaying = isPlaying
-                Task { await start(song, resumeAt: resume, autoplay: wasPlaying, countPlay: false) }
-            }
+            // The tap is attached to every item from the start
+            // (unity gains while off), so a preset switch only
+            // moves the gain targets inside the running taps and
+            // glides there. Rebuilding the item here re-resolved
+            // the song and gapped the sound on every switch; the
+            // prepared next deck carries its own tap on the same
+            // state and picks the new preset up the same way.
         }
     }
     private let eqState = EQState()
@@ -2042,8 +2041,15 @@ final class Player: ObservableObject {
                 let value = progress.totalUnitCount > 0
                     ? min(max(progress.fractionCompleted, 0), 1) : -1
                 Task { @MainActor [weak self] in
-                    if self?.downloadProgress[song.id] != nil {
-                        self?.downloadProgress[song.id] = value
+                    guard let self,
+                          let shown = self.downloadProgress[song.id]
+                    else { return }
+                    // Progress KVO fires per received chunk and
+                    // every write re-renders observers of Player;
+                    // only publish visible movement.
+                    if value < 0 || shown < 0
+                        || abs(value - shown) >= 0.01 || value >= 1 {
+                        self.downloadProgress[song.id] = value
                     }
                 }
             }

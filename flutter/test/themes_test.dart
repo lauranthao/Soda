@@ -18,9 +18,9 @@ void main() {
     );
     expect(sodaThemes.first.name, '奶油汽水');
     expect(sodaThemes.first.accent, const Color(0xFFD94B43));
-    expect(sodaThemes.first.background, const Color(0xFFF6F5F0));
-    expect(sodaThemeById('sea-salt').accent, const Color(0xFF0A96B4));
-    expect(sodaThemeById('graphite-gold').accent, const Color(0xFFD2AA33));
+    expect(sodaThemes.first.background, const Color(0xFFF6F5F1));
+    expect(sodaThemeById('sea-salt').accent, const Color(0xFF0E7FA8));
+    expect(sodaThemeById('graphite-gold').accent, const Color(0xFFD9A62E));
     // Unknown ids fall back to the default theme, never crash.
     expect(sodaThemeById('nope').id, 'cream');
     expect(sodaThemeById(null).id, 'cream');
@@ -28,13 +28,13 @@ void main() {
 
   test('custom spec derives brightness, card and mini from picked colours', () {
     final light =
-        sodaCustomSpec(const Color(0xFF0A96B4), const Color(0xFFECF4F7));
+        sodaCustomSpec(const Color(0xFF0E7FA8), const Color(0xFFECF4F7));
     expect(light.dark, isFalse);
-    expect(light.accent, const Color(0xFF0A96B4));
+    expect(light.accent, const Color(0xFF0E7FA8));
     expect(light.background, const Color(0xFFECF4F7));
 
     final dark =
-        sodaCustomSpec(const Color(0xFFD2AA33), const Color(0xFF101113));
+        sodaCustomSpec(const Color(0xFFD9A62E), const Color(0xFF101113));
     expect(dark.dark, isTrue);
     expect(dark.card.computeLuminance(),
         greaterThan(dark.background.computeLuminance()));
@@ -42,7 +42,7 @@ void main() {
 
   test('palette derives light/deep/muted/gradient from the accent', () {
     final palette = SodaPalette(sodaThemeById('mint'));
-    expect(palette.accent, const Color(0xFF1AA878));
+    expect(palette.accent, const Color(0xFF12A150));
     expect(palette.accentLight.computeLuminance(),
         greaterThan(palette.accent.computeLuminance()));
     expect(palette.accentDeep.computeLuminance(),
@@ -71,11 +71,12 @@ void main() {
     final saved =
         jsonDecode(prefs.getString('soda.library.v1')!) as Map<String, dynamic>;
     expect(saved['themeId'], 'vinyl');
-    expect(saved.containsKey('ambient'), isFalse);
+    // Unknown fields from other builds ride through untouched.
+    expect(saved['ambient'], 0.9);
     expect(saved['history'], ['晴天']);
   });
 
-  test('old light save and fresh install default to 奶油汽水', () async {
+  test('old light save keeps 奶油汽水, fresh install follows system', () async {
     SharedPreferences.setMockInitialValues({
       'soda.library.v1': jsonEncode({'theme': 'light'}),
     });
@@ -86,8 +87,14 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final fresh = Store();
     await fresh.load();
-    expect(fresh.themeId, 'cream');
+    // A fresh install follows the system: cream in light mode,
+    // vinyl in dark mode.
+    expect(fresh.themeId, sodaSystemThemeId);
+    expect(fresh.themeSpec.id, 'cream');
     expect(fresh.themeSpec.dark, isFalse);
+    fresh.setSystemBrightness(Brightness.dark);
+    expect(fresh.themeSpec.id, 'vinyl');
+    expect(fresh.themeSpec.dark, isTrue);
   });
 
   test('custom colours persist and reload', () async {
@@ -115,6 +122,7 @@ void main() {
         body: SingleChildScrollView(child: SodaThemeGrid(store: store)),
       ),
     ));
+    expect(find.text('跟随系统'), findsOneWidget);
     expect(find.text('奶油汽水'), findsWidgets);
     expect(find.text('石墨金'), findsOneWidget);
     expect(find.text('自定义'), findsOneWidget);
@@ -122,7 +130,7 @@ void main() {
     await tester.tap(find.text('海盐蓝'));
     await tester.pump();
     expect(store.themeId, 'sea-salt');
-    expect(store.themeSpec.accent, const Color(0xFF0A96B4));
+    expect(store.themeSpec.accent, const Color(0xFF0E7FA8));
   });
 
   testWidgets('custom page swatch applies live', (tester) async {

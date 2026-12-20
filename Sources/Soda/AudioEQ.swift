@@ -1,4 +1,5 @@
 import Foundation
+import os
 import AVFoundation
 import MediaToolbox
 
@@ -36,34 +37,90 @@ enum EQPreset: String, CaseIterable, Identifiable {
     }
 }
 
-/// Gains live in fixed storage written by the main thread and read
-/// by the audio render thread: no lock, no allocation, no array
-/// rebuild on the realtime path (a lock or allocation there can
-/// stall or kill playback mid-song).
+/// One complete, consistent view of the EQ settings: the five
+/// band gains, the makeup gain and the version they belong to
+/// always travel together, so a render callback can never mix
+/// half of one preset with half of the next.
+struct EQSnapshot: Equatable {
+    var gains: [Double]
+    var makeup: Double
+    var version: Int
+
+    static let flat = EQSnapshot(gains: [0, 0, 0, 0, 0], makeup: 1, version: 0)
+
+    /// Gains are clamped to a sane range and non-finite values
+    /// become flat, so no caller can poison the filters.
+    static func sanitized(gains: [Double], makeup: Double,
+                          version: Int) -> EQSnapshot {
+        var clean = [Double](repeating: 0, count: 5)
+        for band in 0..<5 where band < gains.count {
+            let gain = gains[band]
+            clean[band] = gain.isFinite ? min(max(gain, -12), 12) : 0
+        }
+        let cleanMakeup = makeup.isFinite ? min(max(makeup, 0.25), 1) : 1
+        return EQSnapshot(gains: clean, makeup: cleanMakeup, version: version)
+    }
+}
+
+/// EQ settings shared between the thread that picks a preset and
+/// every audio render callback that reads it (the playing deck,
+/// a prepared next deck and a fading deck can all hold taps on
+/// the same state at once).
+///
+/// The writer takes an unfair lock for the few stores that
+/// publish a new snapshot. The render callback only ever
+/// *try*-locks: if a preset change is mid-publish it keeps its
+/// previous targets for that one buffer and picks the new
+/// snapshot up on the next, so the realtime path never blocks,
+/// never allocates and never reads a torn mix of two presets.
 final class EQState: @unchecked Sendable {
     static let frequencies: [Double] = [60, 230, 910, 3600, 14000]
-    private let gainsPtr = UnsafeMutablePointer<Double>.allocate(capacity: 5)
-    private(set) var version = 0
 
-    init() { gainsPtr.initialize(repeating: 0, count: 5) }
-    deinit { gainsPtr.deinitialize(count: 5); gainsPtr.deallocate() }
+    private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+    private var published = EQSnapshot.flat
 
-    /// Headroom applied while any band boosts; 1.0 when off so
-    /// bypass is truly unity. The render thread ramps toward it
-    /// together with the band gains, so toggling never jumps.
-    private(set) var makeup = 1.0
+    init() { lock.initialize(to: os_unfair_lock()) }
+    deinit {
+        lock.deinitialize(count: 1)
+        lock.deallocate()
+    }
 
     func set(_ preset: EQPreset) {
-        for (i, gain) in preset.gains.enumerated() where i < 5 { gainsPtr[i] = gain }
-        makeup = preset == .off ? 1.0 : 0.9
-        version += 1
+        set(gains: preset.gains, makeup: preset == .off ? 1.0 : 0.9)
     }
-    func gain(_ band: Int) -> Double { (0..<5).contains(band) ? gainsPtr[band] : 0 }
+
+    func set(gains: [Double], makeup: Double) {
+        os_unfair_lock_lock(lock)
+        published = EQSnapshot.sanitized(gains: gains, makeup: makeup,
+                                         version: published.version + 1)
+        os_unfair_lock_unlock(lock)
+    }
+
+    /// The current snapshot, or nil when a publish is in flight
+    /// and the caller should keep what it already has. Safe on
+    /// the realtime path: no blocking and no allocation (the
+    /// gains array is shared copy-on-write and is never mutated
+    /// after publishing, so copying the snapshot only retains).
+    func snapshot() -> EQSnapshot? {
+        guard os_unfair_lock_trylock(lock) else { return nil }
+        let copy = published
+        os_unfair_lock_unlock(lock)
+        return copy
+    }
+
+    /// Blocking read for non-realtime callers (tests, settings).
+    var currentSnapshot: EQSnapshot {
+        os_unfair_lock_lock(lock)
+        let copy = published
+        os_unfair_lock_unlock(lock)
+        return copy
+    }
 }
 
 private struct Biquad {
     var b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0
     var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
+    mutating func resetHistory() { x1 = 0; x2 = 0; y1 = 0; y2 = 0 }
     mutating func setPeaking(frequency: Double, gainDB: Double, sampleRate: Double) {
         // Above ~45% of the sample rate the peaking section goes
         // unstable (poles leave the unit circle) and the state
@@ -72,7 +129,9 @@ private struct Biquad {
         // zeroing the state mid-stream is an audible click.
         // Identity coefficients keep tracking the signal, so
         // ramping a band to/from 0 dB stays seamless.
-        if abs(gainDB) < 0.01 || sampleRate <= 0 || frequency >= sampleRate * 0.45 {
+        if !gainDB.isFinite || abs(gainDB) < 0.01 || !sampleRate.isFinite
+            || sampleRate <= 0 || !frequency.isFinite
+            || frequency <= 0 || frequency >= sampleRate * 0.45 {
             b0 = 1; b1 = 0; b2 = 0; a1 = 0; a2 = 0
             return
         }
@@ -87,55 +146,102 @@ private struct Biquad {
         a1 = (-2.0 * cosw) / a0
         a2 = (1.0 - alpha / a) / a0
     }
-    mutating func process(_ x: Double) -> Double {
+    mutating func process(_ rawX: Double) -> Double {
+        // A non-finite sample must not enter the history: stored
+        // as-is it would poison the next two outputs as well.
+        let x = rawX.isFinite ? rawX : 0
         var y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
         if !y.isFinite {
-            x1 = 0; x2 = 0; y1 = 0; y2 = 0
-            y = x.isFinite ? x : 0
+            resetHistory()
+            y = x
+        } else if abs(y) < 1e-15 {
+            // Flush denormals: a decaying tail crawling through
+            // subnormal values can cost far more CPU per sample.
+            y = 0
         }
         x2 = x1; x1 = x; y2 = y1; y1 = y
         return y
     }
 }
 
+/// Per-tap render state. Everything the callback touches lives
+/// in fixed buffers allocated once here: no arrays to copy, no
+/// reference-count traffic, no growth on the realtime path.
 private final class EQTapContext {
     static let maxChannels = 8
+    static let bandCount = 5
     let state: EQState
     var sampleRate = 44100.0
     var isFloat32 = false
-    // Preallocated once: the render callback never grows this.
-    var channels: [[Biquad]] = (0..<EQTapContext.maxChannels).map { _ in
-        EQState.frequencies.map { _ in Biquad() }
-    }
+    private let filters: UnsafeMutableBufferPointer<Biquad>
+    private let currentGains: UnsafeMutableBufferPointer<Double>
+    private let targetGains: UnsafeMutableBufferPointer<Double>
     var appliedVersion = -1
     var appliedChannels = 0
     // Smoothed values actually driving the filters. On a preset
     // switch these glide to the new targets over ~60 ms instead
     // of jumping in one buffer, which clicked and felt abrupt.
-    var currentGains = [Double](repeating: 0, count: 5)
-    var targetGains = [Double](repeating: 0, count: 5)
     var currentMakeup = 1.0
     var targetMakeup = 1.0
     var smoothing = false
     var framesSinceCoeffUpdate = 0
-    init(state: EQState) { self.state = state }
+
+    init(state: EQState) {
+        self.state = state
+        filters = UnsafeMutableBufferPointer.allocate(
+            capacity: Self.maxChannels * Self.bandCount)
+        filters.initialize(repeating: Biquad())
+        currentGains = UnsafeMutableBufferPointer.allocate(capacity: Self.bandCount)
+        currentGains.initialize(repeating: 0)
+        targetGains = UnsafeMutableBufferPointer.allocate(capacity: Self.bandCount)
+        targetGains.initialize(repeating: 0)
+    }
+
+    deinit {
+        filters.deinitialize()
+        filters.deallocate()
+        currentGains.deinitialize()
+        currentGains.deallocate()
+        targetGains.deinitialize()
+        targetGains.deallocate()
+    }
+
+    /// A new format (sample rate or layout change) invalidates
+    /// the filter history: samples recorded at the old rate
+    /// would ring through coefficients computed for the new one.
+    func prepare(sampleRate newRate: Double, isFloat32 newIsFloat32: Bool) {
+        sampleRate = newRate.isFinite && newRate > 0 ? newRate : 44100
+        isFloat32 = newIsFloat32
+        appliedVersion = -1
+        appliedChannels = 0
+        smoothing = false
+        framesSinceCoeffUpdate = 0
+        for index in filters.indices { filters[index].resetHistory() }
+    }
 
     /// Pick up a preset change. First sight (song start) snaps
     /// so playback begins at the chosen preset; later changes
-    /// only move the targets and let advanceFrame() glide.
+    /// only move the targets and let advanceFrame() glide. A
+    /// publish caught mid-flight keeps the old targets for this
+    /// buffer instead of blocking the render thread.
     func refreshTargets(channelCount: Int) {
         let count = min(max(channelCount, 0), Self.maxChannels)
         if appliedChannels != count {
             appliedChannels = count
             writeCoefficients(channelCount: count)
         }
-        guard appliedVersion != state.version else { return }
+        guard let snapshot = state.snapshot(),
+              appliedVersion != snapshot.version else { return }
         let first = appliedVersion < 0
-        appliedVersion = state.version
-        for band in 0..<5 { targetGains[band] = state.gain(band) }
-        targetMakeup = state.makeup
+        appliedVersion = snapshot.version
+        for band in 0..<Self.bandCount {
+            targetGains[band] = snapshot.gains[band]
+        }
+        targetMakeup = snapshot.makeup
         if first {
-            for band in 0..<5 { currentGains[band] = targetGains[band] }
+            for band in 0..<Self.bandCount {
+                currentGains[band] = targetGains[band]
+            }
             currentMakeup = targetMakeup
             smoothing = false
             writeCoefficients(channelCount: count)
@@ -146,10 +252,11 @@ private final class EQTapContext {
     }
 
     func writeCoefficients(channelCount: Int) {
-        for ch in 0..<channelCount {
-            for band in channels[ch].indices {
-                channels[ch][band].setPeaking(frequency: EQState.frequencies[band],
-                                               gainDB: currentGains[band], sampleRate: sampleRate)
+        for channel in 0..<channelCount {
+            for band in 0..<Self.bandCount {
+                filters[channel * Self.bandCount + band].setPeaking(
+                    frequency: EQState.frequencies[band],
+                    gainDB: currentGains[band], sampleRate: sampleRate)
             }
         }
     }
@@ -161,7 +268,7 @@ private final class EQTapContext {
         guard smoothing else { return }
         let alpha = 1.0 - exp(-1.0 / (0.06 * sampleRate))
         var settled = true
-        for band in 0..<5 {
+        for band in 0..<Self.bandCount {
             currentGains[band] += (targetGains[band] - currentGains[band]) * alpha
             if abs(targetGains[band] - currentGains[band]) > 0.01 { settled = false }
         }
@@ -171,16 +278,41 @@ private final class EQTapContext {
         if framesSinceCoeffUpdate >= 32 || settled {
             framesSinceCoeffUpdate = 0
             if settled {
-                for band in 0..<5 { currentGains[band] = targetGains[band] }
+                for band in 0..<Self.bandCount {
+                    currentGains[band] = targetGains[band]
+                }
                 currentMakeup = targetMakeup
                 smoothing = false
             }
             writeCoefficients(channelCount: appliedChannels)
         }
     }
+
+    /// Run one interleaved sample through its channel's bands.
+    func process(channel: Int, sample: Float) -> Float {
+        var value = Double(sample) * currentMakeup
+        let base = channel * Self.bandCount
+        for band in 0..<Self.bandCount {
+            value = filters[base + band].process(value)
+        }
+        guard value.isFinite else { return 0 }
+        return Float(min(max(value, -1), 1))
+    }
 }
 
 enum AudioEQ {
+    /// Only plain 32-bit float linear PCM is processed; anything
+    /// else (integer PCM, packed formats, a non-PCM stream)
+    /// passes through untouched rather than being reinterpreted
+    /// as floats.
+    static func isProcessableFormat(_ format: AudioStreamBasicDescription) -> Bool {
+        format.mFormatID == kAudioFormatLinearPCM
+            && (format.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsFloat)) != 0
+            && (format.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsSignedInteger)) == 0
+            && format.mBitsPerChannel == 32
+            && format.mChannelsPerFrame > 0
+    }
+
     static func attach(to item: AVPlayerItem, state: EQState) async {
         guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first else { return }
         let context = EQTapContext(state: state)
@@ -191,18 +323,14 @@ enum AudioEQ {
                 tapStorage.pointee = clientInfo
             },
             finalize: { tap in
-                let storage = MTAudioProcessingTapGetStorage(tap); if true {
-                    Unmanaged<EQTapContext>.fromOpaque(storage).release()
-                }
+                let storage = MTAudioProcessingTapGetStorage(tap)
+                Unmanaged<EQTapContext>.fromOpaque(storage).release()
             },
             prepare: { tap, _, format in
                 let storage = MTAudioProcessingTapGetStorage(tap)
                 let ctx = Unmanaged<EQTapContext>.fromOpaque(storage).takeUnretainedValue()
-                ctx.sampleRate = format.pointee.mSampleRate > 0 ? format.pointee.mSampleRate : 44100
-                ctx.isFloat32 = (format.pointee.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsFloat)) != 0
-                    && format.pointee.mBitsPerChannel == 32
-                ctx.appliedVersion = -1
-                ctx.appliedChannels = 0
+                ctx.prepare(sampleRate: format.pointee.mSampleRate,
+                            isFloat32: AudioEQ.isProcessableFormat(format.pointee))
             },
             unprepare: { _ in },
             process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
@@ -216,18 +344,20 @@ enum AudioEQ {
                 let channelCount = buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
                 guard channelCount > 0 else { return }
                 ctx.refreshTargets(channelCount: channelCount)
+                // Only the frames the source actually produced:
+                // writing past them would scribble on stale
+                // buffer contents the caller never asked for.
                 let produced = max(Int(numberFramesOut.pointee), 0)
-                // Frame-outer so the preset glide advances once
-                // per frame across every buffer layout.
                 var frameLimit = Int.max
                 for buffer in buffers where buffer.mNumberChannels > 0 && buffer.mData != nil {
                     let capacity = Int(buffer.mDataByteSize)
                         / (MemoryLayout<Float>.size * Int(buffer.mNumberChannels))
                     frameLimit = min(frameLimit, capacity)
                 }
-                let frames = min(frameLimit == Int.max ? 0 : frameLimit,
-                                 produced > 0 ? produced : frameLimit)
+                let frames = min(frameLimit == Int.max ? 0 : frameLimit, produced)
                 guard frames > 0 else { return }
+                // Frame-outer so the preset glide advances once
+                // per frame across every buffer layout.
                 for frame in 0..<frames {
                     ctx.advanceFrame()
                     var channel = 0
@@ -240,11 +370,8 @@ enum AudioEQ {
                         let samples = data.assumingMemoryBound(to: Float.self)
                         for offset in 0..<perChannel {
                             let idx = frame * perChannel + offset
-                            var value = Double(samples[idx]) * ctx.currentMakeup
-                            for band in ctx.channels[channel + offset].indices {
-                                value = ctx.channels[channel + offset][band].process(value)
-                            }
-                            samples[idx] = Float(min(max(value, -1), 1))
+                            samples[idx] = ctx.process(
+                                channel: channel + offset, sample: samples[idx])
                         }
                     }
                 }
@@ -254,6 +381,8 @@ enum AudioEQ {
             kCFAllocatorDefault, &callbacks,
             kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
         guard status == noErr, let tap else {
+            // Creation failed before the tap took ownership:
+            // release the retained context here or it leaks.
             Unmanaged<EQTapContext>.fromOpaque(callbacks.clientInfo!).release()
             return
         }
