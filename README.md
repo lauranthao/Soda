@@ -26,37 +26,37 @@ Soda 是一款为 iPhone 设计的音乐播放器。它不要求注册或登录�
 
 | 经典 | 全屏封面 | 海报 |
 | --- | --- | --- |
-| <img src="docs/screenshots/classic-real.jpg" alt="经典" width="220"> | <img src="docs/screenshots/fullscreen-real.jpg" alt="全屏封面" width="220"> | <img src="docs/screenshots/poster-real.jpg" alt="海报" width="220"> |
+| <img src="docs/screenshots/classic-clean.jpg" alt="经典" width="220"> | <img src="docs/screenshots/fullscreen-clean.jpg" alt="全屏封面" width="220"> | <img src="docs/screenshots/poster-clean.jpg" alt="海报" width="220"> |
 
 | 唱机俯视 | 黑胶唱片 | 毛玻璃卡片 |
 | --- | --- | --- |
-| <img src="docs/screenshots/turntable-real.jpg" alt="唱机俯视" width="220"> | <img src="docs/screenshots/vinyl-real.jpg" alt="黑胶唱片" width="220"> | <img src="docs/screenshots/glass-real.jpg" alt="毛玻璃卡片" width="220"> |
+| <img src="docs/screenshots/turntable-clean.jpg" alt="唱机俯视" width="220"> | <img src="docs/screenshots/vinyl-clean.jpg" alt="黑胶唱片" width="220"> | <img src="docs/screenshots/glass-clean.jpg" alt="毛玻璃卡片" width="220"> |
 
 ## 界面
 
 | 搜索 | 漫游 | 资料库 | 设置 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/search-real.jpg" alt="搜索" width="220"> | <img src="docs/screenshots/roam-real.jpg" alt="漫游" width="220"> | <img src="docs/screenshots/library-real.jpg" alt="资料库" width="220"> | <img src="docs/screenshots/settings-real.jpg" alt="设置" width="220"> |
+| <img src="docs/screenshots/search-clean.jpg" alt="搜索" width="220"> | <img src="docs/screenshots/roam-clean.jpg" alt="漫游" width="220"> | <img src="docs/screenshots/library-clean.jpg" alt="资料库" width="220"> | <img src="docs/screenshots/settings-clean.jpg" alt="设置" width="220"> |
 
 | 我喜欢的音乐 | 最近播放 | 已下载 / 本地 | 导入歌单 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/liked-real.jpg" alt="我喜欢的音乐" width="220"> | <img src="docs/screenshots/recent-real.jpg" alt="最近播放" width="220"> | <img src="docs/screenshots/downloads-real.jpg" alt="已下载" width="220"> | <img src="docs/screenshots/import-playlist-real.jpg" alt="导入歌单" width="220"> |
+| <img src="docs/screenshots/liked-clean.jpg" alt="我喜欢的音乐" width="220"> | <img src="docs/screenshots/recent-clean.jpg" alt="最近播放" width="220"> | <img src="docs/screenshots/downloads-clean.jpg" alt="已下载" width="220"> | <img src="docs/screenshots/import-playlist-clean.jpg" alt="导入歌单" width="220"> |
 
 | 首次引导 | 歌单 | 离线 | 截取铃声 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/onboarding-real.jpg" alt="首次引导" width="220"> | <img src="docs/screenshots/playlist-real.jpg" alt="歌单" width="220"> | <img src="docs/screenshots/offline-real.jpg" alt="离线" width="220"> | <img src="docs/screenshots/ringtone-real.jpg" alt="截取铃声" width="220"> |
+| <img src="docs/screenshots/onboarding-clean.jpg" alt="首次引导" width="220"> | <img src="docs/screenshots/playlist-clean.jpg" alt="歌单" width="220"> | <img src="docs/screenshots/offline-clean.jpg" alt="离线" width="220"> | <img src="docs/screenshots/ringtone-clean.jpg" alt="截取铃声" width="220"> |
 
 | 歌词海报 | 深色搜索 | 歌手 | 专辑 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/lyric-poster-real.jpg" alt="歌词海报" width="220"> | <img src="docs/screenshots/search-dark-real.jpg" alt="深色搜索" width="220"> | <img src="docs/screenshots/artist-real.jpg" alt="歌手" width="220"> | <img src="docs/screenshots/album-real.jpg" alt="专辑" width="220"> |
+| <img src="docs/screenshots/lyric-poster-clean.jpg" alt="歌词海报" width="220"> | <img src="docs/screenshots/search-dark-clean.jpg" alt="深色搜索" width="220"> | <img src="docs/screenshots/artist-clean.jpg" alt="歌手" width="220"> | <img src="docs/screenshots/album-clean.jpg" alt="专辑" width="220"> |
 
 | 搜索结果 | 评论 | 听歌报告 | 车载模式 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/search-results-real.jpg" alt="搜索结果" width="220"> | <img src="docs/screenshots/comments-real.jpg" alt="评论" width="220"> | <img src="docs/screenshots/report-real.jpg" alt="听歌报告" width="220"> | <img src="docs/screenshots/car-real.jpg" alt="车载模式" width="220"> |
+| <img src="docs/screenshots/search-results-clean.jpg" alt="搜索结果" width="220"> | <img src="docs/screenshots/comments-clean.jpg" alt="评论" width="220"> | <img src="docs/screenshots/report-clean.jpg" alt="听歌报告" width="220"> | <img src="docs/screenshots/car-clean.jpg" alt="车载模式" width="220"> |
 
 | 反馈与诊断 | 存储空间 |  |  |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/diagnostics-real.jpg" alt="反馈与诊断" width="220"> | <img src="docs/screenshots/storage-real.jpg" alt="存储空间" width="220"> |  |  |
+| <img src="docs/screenshots/diagnostics-clean.jpg" alt="反馈与诊断" width="220"> | <img src="docs/screenshots/storage-clean.jpg" alt="存储空间" width="220"> |  |  |
 
 ## 六套歌词
 
@@ -64,11 +64,11 @@ Cruel Summer，六种歌词排版。
 
 | 经典 | 全屏逐字 | 海报字幕 |
 | --- | --- | --- |
-| <img src="docs/screenshots/lyrics-classic-real.jpg" alt="经典歌词" width="220"> | <img src="docs/screenshots/lyrics-karaoke-real.jpg" alt="全屏逐字歌词" width="220"> | <img src="docs/screenshots/lyrics-poster-real.jpg" alt="海报字幕歌词" width="220"> |
+| <img src="docs/screenshots/lyrics-classic-clean.jpg" alt="经典歌词" width="220"> | <img src="docs/screenshots/lyrics-karaoke-clean.jpg" alt="全屏逐字歌词" width="220"> | <img src="docs/screenshots/lyrics-poster-clean.jpg" alt="海报字幕歌词" width="220"> |
 
 | 唱机时间线 | 毛玻璃 | 唱片内页 |
 | --- | --- | --- |
-| <img src="docs/screenshots/lyrics-turntable-real.jpg" alt="唱机时间线歌词" width="220"> | <img src="docs/screenshots/lyrics-glass-real.jpg" alt="毛玻璃歌词" width="220"> | <img src="docs/screenshots/lyrics-vinyl-real.jpg" alt="唱片内页歌词" width="220"> |
+| <img src="docs/screenshots/lyrics-turntable-clean.jpg" alt="唱机时间线歌词" width="220"> | <img src="docs/screenshots/lyrics-glass-clean.jpg" alt="毛玻璃歌词" width="220"> | <img src="docs/screenshots/lyrics-vinyl-clean.jpg" alt="唱片内页歌词" width="220"> |
 
 ## 功能
 
