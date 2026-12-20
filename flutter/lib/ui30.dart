@@ -120,7 +120,7 @@ abstract final class SodaType {
 }
 
 /// Layered "deep glass" surface: gradient fill, top highlight hairline,
-/// soft ambient shadow. Blur is opt-in — most surfaces skip the backdrop
+/// soft shadow. Blur is opt-in — most surfaces skip the backdrop
 /// filter entirely, which keeps long lists cheap to scroll.
 class SodaSurface extends StatefulWidget {
   const SodaSurface({
@@ -167,8 +167,8 @@ class _SodaSurfaceState extends State<SodaSurface> {
           end: Alignment.bottomRight,
           colors: widget.accented
               ? [
-                  sodaRed.withValues(alpha: dark ? 0.22 : 0.13),
-                  sodaRed.withValues(alpha: dark ? 0.10 : 0.05),
+                  context.sodaAccent.withValues(alpha: dark ? 0.22 : 0.13),
+                  context.sodaAccent.withValues(alpha: dark ? 0.10 : 0.05),
                 ]
               : dark
                   ? [
@@ -182,7 +182,7 @@ class _SodaSurfaceState extends State<SodaSurface> {
         ),
         border: Border.all(
           color: widget.accented
-              ? sodaRed.withValues(alpha: 0.22)
+              ? context.sodaAccent.withValues(alpha: 0.22)
               : dark
                   ? Colors.white.withValues(alpha: 0.12)
                   : Colors.black.withValues(alpha: 0.06),
@@ -271,7 +271,7 @@ class _SodaPressableState extends State<SodaPressable> {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final accent = dark ? sodaAccentDark : sodaRed;
+    final accent = context.sodaAccent;
     final enabled = widget.onTap != null;
     final scale = _pressed && !SodaMotion.reduced(context) ? 0.97 : 1.0;
     return Semantics(
@@ -355,14 +355,14 @@ class SodaPillButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(999),
-          gradient: primary ? sodaGradient : null,
+          gradient: primary ? context.sodaAccentGradient : null,
           color: primary
               ? null
               : (dark ? Colors.white : Colors.black).withValues(alpha: 0.07),
           boxShadow: primary
               ? [
                   BoxShadow(
-                    color: sodaRed.withValues(alpha: 0.32),
+                    color: context.sodaAccent.withValues(alpha: 0.32),
                     blurRadius: 16,
                     offset: const Offset(0, 6),
                   ),
@@ -473,11 +473,11 @@ class SodaSegmented<T> extends StatelessWidget {
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(999),
-                  gradient: option == value ? sodaGradient : null,
+                  gradient: option == value ? context.sodaAccentGradient : null,
                   boxShadow: option == value
                       ? [
                           BoxShadow(
-                            color: sodaRed.withValues(alpha: 0.28),
+                            color: context.sodaAccent.withValues(alpha: 0.28),
                             blurRadius: 10,
                             offset: const Offset(0, 3),
                           ),
@@ -550,7 +550,7 @@ class _SodaEqualizerState extends State<SodaEqualizer>
 
   @override
   Widget build(BuildContext context) {
-    final color = widget.color ?? sodaRed;
+    final color = widget.color ?? context.sodaAccent;
     return SizedBox(
       width: 16,
       height: 14,
@@ -609,7 +609,7 @@ class SodaProgressLine extends StatelessWidget {
               curve: Curves.linear,
               widthFactor: progress.clamp(0.0, 1.0).toDouble(),
               child: Container(
-                decoration: const BoxDecoration(gradient: sodaGradient),
+                decoration: BoxDecoration(gradient: context.sodaAccentGradient),
               ),
             ),
           ],
@@ -715,7 +715,7 @@ class SodaSideNav extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final accent = dark ? sodaAccentDark : sodaRed;
+    final accent = context.sodaAccent;
     return SodaSurface(
       radius: 0,
       blur: true,
@@ -730,10 +730,10 @@ class SodaSideNav extends StatelessWidget {
                 height: 38,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(11),
-                  gradient: sodaGradient,
+                  gradient: context.sodaAccentGradient,
                   boxShadow: [
                     BoxShadow(
-                      color: sodaRed.withValues(alpha: 0.35),
+                      color: context.sodaAccent.withValues(alpha: 0.35),
                       blurRadius: 14,
                       offset: const Offset(0, 5),
                     ),
@@ -767,8 +767,10 @@ class SodaSideNav extends StatelessWidget {
                   gradient: tab == i
                       ? LinearGradient(
                           colors: [
-                            sodaRed.withValues(alpha: dark ? 0.26 : 0.15),
-                            sodaRed.withValues(alpha: dark ? 0.12 : 0.06),
+                            context.sodaAccent
+                                .withValues(alpha: dark ? 0.26 : 0.15),
+                            context.sodaAccent
+                                .withValues(alpha: dark ? 0.12 : 0.06),
                           ],
                         )
                       : null,
@@ -816,7 +818,7 @@ class SodaSideNav extends StatelessWidget {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(14),
                 color: queueOpen
-                    ? sodaRed.withValues(alpha: dark ? 0.22 : 0.12)
+                    ? context.sodaAccent.withValues(alpha: dark ? 0.22 : 0.12)
                     : Colors.transparent,
               ),
               child: Row(
@@ -842,7 +844,7 @@ class SodaSideNav extends StatelessWidget {
                           horizontal: 8, vertical: 2),
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(999),
-                        color: sodaRed.withValues(alpha: 0.14),
+                        color: context.sodaAccent.withValues(alpha: 0.14),
                       ),
                       child: Text(
                         '$queueCount',

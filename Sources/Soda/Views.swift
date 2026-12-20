@@ -13,6 +13,7 @@ struct ContentView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @ObservedObject private var network = NetworkMonitor.shared
+    @ObservedObject private var themeStore = ThemeStore.shared
     @AppStorage("offlineMode") private var offlineMode = false
     private var offline: Bool { offlineMode || network.isOffline }
     @State private var showPlayer = false
@@ -23,13 +24,9 @@ struct ContentView: View {
     @State private var showOnboarding = false
     var body: some View {
         tabInterface
-        .background { AmbientBackground() }
-        // Keyed on cover too: the same song can gain a cover after
-        // matching or local enrichment, and the wash must follow
-        // that change immediately, not on the next song.
-        .task(id: "\(player.current?.id ?? "-")|\(player.current?.cover ?? "-")") {
-            await AmbientTheme.shared.update(song: player.current)
-        }
+        .background { ThemeBackground() }
+        .toolbarBackground(themeStore.palette.background, for: .tabBar)
+        .toolbarBackground(.visible, for: .tabBar)
         .overlay(alignment: .top) {
             if let song = player.downloadSongs.values.first,
                let fraction = player.downloadProgress[song.id] {
@@ -49,7 +46,6 @@ struct ContentView: View {
                 .padding(.top, 6)
             }
         }
-        .tint(sodaColor)
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .emphasis), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }

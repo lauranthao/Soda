@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import HAoMusic
 
 final class SodaTests: XCTestCase {
@@ -230,7 +231,7 @@ final class LyricsUI21Tests: XCTestCase {
 
 final class SodaUI30Tests: XCTestCase {
     func testReduceMotionAlwaysWins() {
-        for kind in [SodaMotion.Kind.ambient, .standard, .emphasis, .press] {
+        for kind in [SodaMotion.Kind.theme, .standard, .emphasis, .press] {
             XCTAssertNil(SodaMotion.animation(reduceMotion: true, kind: kind))
             XCTAssertNotNil(SodaMotion.animation(reduceMotion: false, kind: kind))
         }
@@ -242,8 +243,8 @@ final class SodaUI30Tests: XCTestCase {
         XCTAssertLessThan(SodaMotion.Kind.press.duration,
                           SodaMotion.Kind.standard.duration)
         XCTAssertLessThan(SodaMotion.Kind.standard.duration,
-                          SodaMotion.Kind.ambient.duration)
-        XCTAssertLessThan(SodaMotion.Kind.ambient.duration,
+                          SodaMotion.Kind.theme.duration)
+        XCTAssertLessThan(SodaMotion.Kind.theme.duration,
                           SodaMotion.Kind.emphasis.duration)
     }
     func testWideLayoutColumn() {
@@ -332,5 +333,86 @@ final class SodaUI30Tests: XCTestCase {
     func testTouchTargetsMeetMinimum() {
         XCTAssertGreaterThanOrEqual(SodaLayout.touchTarget, 44)
         XCTAssertGreaterThanOrEqual(SodaLayout.rowHeight, SodaLayout.touchTarget)
+    }
+}
+
+final class SodaThemeTests: XCTestCase {
+    private func isolatedDefaults() -> UserDefaults {
+        let name = "soda-theme-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    func testTwelvePresetsWithUniqueIDsAndNames() {
+        XCTAssertEqual(SodaThemes.all.count, 12)
+        XCTAssertEqual(Set(SodaThemes.all.map(\.id)).count, 12)
+        XCTAssertEqual(Set(SodaThemes.all.map(\.name)).count, 12)
+        XCTAssertEqual(SodaThemes.all.first?.name, "奶油汽水")
+        XCTAssertEqual(SodaThemes.all.last?.name, "石墨金")
+        // Four dark themes, eight light ones.
+        XCTAssertEqual(SodaThemes.all.filter(\.isDark).count, 4)
+    }
+
+    func testDefaultSelectionFollowsSystem() {
+        let store = ThemeStore(defaults: isolatedDefaults())
+        XCTAssertEqual(store.selection, ThemeStore.systemSelection)
+        XCTAssertNil(store.preferredScheme)
+        store.systemIsDark = false
+        XCTAssertEqual(store.palette.id, "cream")
+        store.systemIsDark = true
+        XCTAssertEqual(store.palette.id, "vinyl")
+    }
+
+    func testPickedThemeFixesScheme() {
+        let store = ThemeStore(defaults: isolatedDefaults())
+        store.select(SodaThemes.all[7]) // 深海夜蓝
+        XCTAssertEqual(store.palette.name, "深海夜蓝")
+        XCTAssertEqual(store.preferredScheme, .dark)
+        store.select(SodaThemes.all[3]) // 樱花粉
+        XCTAssertEqual(store.preferredScheme, .light)
+    }
+
+    func testCustomColoursPersist() {
+        let defaults = isolatedDefaults()
+        let store = ThemeStore(defaults: defaults)
+        store.setCustomAccent(Color(red: 0.1, green: 0.5, blue: 0.9))
+        store.setCustomBackground(Color(red: 0.05, green: 0.05, blue: 0.1))
+        XCTAssertEqual(store.selection, ThemeStore.customSelection)
+        XCTAssertTrue(store.palette.isDark)
+        let reopened = ThemeStore(defaults: defaults)
+        XCTAssertEqual(reopened.selection, ThemeStore.customSelection)
+        XCTAssertEqual(reopened.customAccentHex, store.customAccentHex)
+        XCTAssertEqual(reopened.customBackgroundHex,
+                       store.customBackgroundHex)
+        XCTAssertEqual(reopened.palette.accentRGB,
+                       store.palette.accentRGB)
+    }
+
+    func testCustomLightBackgroundDerivesDarkText() {
+        let palette = SodaThemes.custom(accentHex: "12A150",
+                                        backgroundHex: "EEF8F0")
+        XCTAssertFalse(palette.isDark)
+        XCTAssertLessThan(palette.textRGB.luminance, 0.2)
+        XCTAssertGreaterThan(palette.cardRGB.luminance, 0.8)
+    }
+
+    func testHexRoundTripAndInvalidFallback() {
+        XCTAssertEqual(SodaRGB(hex: "D94B43").hex, "D94B43")
+        XCTAssertEqual(SodaRGB(hex: "#0e7fa8").hex, "0E7FA8")
+        XCTAssertNil(SodaRGB.parse("not-a-colour"))
+        let fallback = SodaThemes.custom(accentHex: "junk",
+                                         backgroundHex: "junk")
+        XCTAssertEqual(fallback.accentRGB, SodaThemes.cream.accentRGB)
+        XCTAssertEqual(fallback.backgroundRGB,
+                       SodaThemes.cream.backgroundRGB)
+    }
+
+    func testUnknownSelectionFallsBackToSystemPair() {
+        let defaults = isolatedDefaults()
+        defaults.set("no-such-theme", forKey: ThemeStore.selectionKey)
+        let store = ThemeStore(defaults: defaults)
+        store.systemIsDark = true
+        XCTAssertEqual(store.palette.id, "vinyl")
     }
 }

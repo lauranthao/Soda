@@ -87,7 +87,7 @@ struct SearchView: View {
                 }
                 content
             }
-            .ambientBackground()
+            .themeBackground()
             .navigationDestination(isPresented: Binding(
                 get: { route != nil },
                 set: { if !$0 { route = nil } })) {

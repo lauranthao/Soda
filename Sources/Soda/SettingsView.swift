@@ -170,7 +170,7 @@ struct SettingsView: View {
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("offlineMode") private var offlineMode = false
     @AppStorage("soda.weeklyReport") private var weeklyReport = false
-    @ObservedObject private var ambientTheme = AmbientTheme.shared
+    @ObservedObject private var themeStore = ThemeStore.shared
     @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
     @AppStorage("soda.playerStyle") private var playerStyleRaw = PlayerStyle.classic.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -209,7 +209,7 @@ struct SettingsView: View {
                         sectionLabel("音质", "waveform")
                     }
                 }
-                .ambientCardRow()
+                .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("播放")) {
                     Toggle("AutoMix 交叉淡化", isOn: $player.autoMix).controlSize(.small)
@@ -237,7 +237,7 @@ struct SettingsView: View {
                         sectionLabel("播放", "play.circle.fill")
                     }
                 }
-                .ambientCardRow()
+                .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("外观")) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -255,21 +255,47 @@ struct SettingsView: View {
                             }
                         }
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("环境色强度")
-                            Spacer()
-                            Text(ambientTheme.intensity < 0.01 ? "关" : "\(Int(ambientTheme.intensity * 100))%")
-                                .foregroundStyle(.secondary).monospacedDigit()
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("主题").font(.body)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
+                            ThemePreviewCell(
+                                name: "跟随系统",
+                                palette: themeStore.systemIsDark
+                                    ? SodaThemes.vinyl : SodaThemes.cream,
+                                selected: themeStore.selection
+                                    == ThemeStore.systemSelection) {
+                                themeStore.selectSystem()
+                            }
+                            ForEach(SodaThemes.all) { palette in
+                                ThemePreviewCell(
+                                    name: palette.name,
+                                    palette: palette,
+                                    selected: themeStore.selection
+                                        == palette.id) {
+                                    themeStore.select(palette)
+                                }
+                            }
+                            ThemePreviewCell(
+                                name: "自定义",
+                                palette: SodaThemes.custom(
+                                    accentHex: themeStore.customAccentHex,
+                                    backgroundHex: themeStore
+                                        .customBackgroundHex),
+                                selected: themeStore.selection
+                                    == ThemeStore.customSelection) {
+                                themeStore.selection
+                                    = ThemeStore.customSelection
+                            }
                         }
-                        Slider(value: $ambientTheme.intensity, in: 0...1, step: 0.05) {
-                            Text("环境色强度")
-                        } minimumValueLabel: {
-                            Text("关").font(.caption).foregroundStyle(.secondary)
-                        } maximumValueLabel: {
-                            Text("强").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text("整页淡色渐变跟着正在播放歌曲的封面变色，拉到最左关闭。")
+                        ColorPicker("自定义强调色", selection: Binding(
+                            get: { themeStore.customAccentColor },
+                            set: { themeStore.setCustomAccent($0) }),
+                            supportsOpacity: false)
+                        ColorPicker("自定义背景色", selection: Binding(
+                            get: { themeStore.customBackgroundColor },
+                            set: { themeStore.setCustomBackground($0) }),
+                            supportsOpacity: false)
+                        Text("选主题即定明暗；跟随系统时浅色用奶油汽水、深色用午夜黑胶。自定义颜色选好立刻生效。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     VStack(alignment: .leading, spacing: 8) {
@@ -294,7 +320,7 @@ struct SettingsView: View {
                         sectionLabel("外观", "paintpalette.fill")
                     }
                 }
-                .ambientCardRow()
+                .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("音效")) {
                     Picker("均衡器", selection: $player.eqPreset) {
@@ -304,7 +330,7 @@ struct SettingsView: View {
                         sectionLabel("音效", "slider.horizontal.3")
                     }
                 }
-                .ambientCardRow()
+                .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("解析服务")) {
                     Button {
@@ -378,7 +404,7 @@ struct SettingsView: View {
                         sectionLabel("解析服务", "antenna.radiowaves.left.and.right")
                     }
                 }
-                .ambientCardRow()
+                .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("通用")) {
                     NavigationLink {
@@ -407,7 +433,7 @@ struct SettingsView: View {
                         sectionLabel("通用", "gearshape.fill")
                     }
                 }
-                .ambientCardRow()
+                .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("帮助与隐私")) {
                     Text("导入歌单：在资料库点导入，粘贴歌单链接即可，导入的歌会合并进本机歌单。")
@@ -428,7 +454,7 @@ struct SettingsView: View {
                         sectionLabel("帮助与隐私", "questionmark.circle.fill")
                     }
                 }
-                .ambientCardRow()
+                .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("关于")) {
                     SodaSettingsRow(title: "Soda",
@@ -496,9 +522,9 @@ struct SettingsView: View {
                         sectionLabel("关于", "info.circle.fill")
                     }
                 }
-                .ambientCardRow()
+                .themeCardRow()
             }
-            .ambientBackground()
+            .themeBackground()
             .tint(sodaMuted)
             .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: expandedSections)
             .sheet(isPresented: $showExportShare) {
@@ -665,5 +691,64 @@ struct PlayerStylePreview: View {
         case .glass: return (Color(red: 0.35, green: 0.55, blue: 0.75), .blue)
         case .vinyl: return (Color(red: 0.92, green: 0.88, blue: 0.78), .white)
         }
+    }
+}
+
+/// One theme in the appearance grid: page colour, card strip and
+/// accent dot, with the name under it and a ring when selected.
+struct ThemePreviewCell: View {
+    let name: String
+    let palette: SodaPalette
+    let selected: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                ZStack(alignment: .bottomLeading) {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.background)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Capsule().fill(palette.text.opacity(0.75))
+                            .frame(width: 26, height: 5)
+                        Capsule().fill(palette.card)
+                            .overlay(Capsule().strokeBorder(
+                                palette.separator, lineWidth: 0.5))
+                            .frame(width: 40, height: 12)
+                    }
+                    .padding(8)
+                    Circle().fill(palette.accent)
+                        .frame(width: 16, height: 16)
+                        .overlay(Circle().strokeBorder(
+                            palette.background, lineWidth: 2))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .bottomTrailing)
+                        .padding(6)
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.body.weight(.bold))
+                            .foregroundStyle(palette.accent)
+                            .background(Circle().fill(palette.background))
+                            .frame(maxWidth: .infinity,
+                                   maxHeight: .infinity,
+                                   alignment: .topTrailing)
+                            .padding(5)
+                    }
+                }
+                .frame(height: 56)
+                .overlay(RoundedRectangle(cornerRadius: 12,
+                                          style: .continuous)
+                    .strokeBorder(selected ? palette.accent
+                                  : Color.primary.opacity(0.10),
+                                  lineWidth: selected ? 2 : 0.5))
+                Text(name)
+                    .font(.caption.weight(selected ? .bold : .regular))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("主题 \(name)")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }

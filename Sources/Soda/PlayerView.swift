@@ -337,8 +337,10 @@ struct PlayerView: View {
     @State private var artistMessage: String?
     @State private var comments: [SongComment] = []
     @State private var commentsLoading = false
-    @State private var backdropPrimary: Color = .black
-    @State private var backdropSecondary: Color = .black
+    @ObservedObject private var themeStore = ThemeStore.shared
+    // Backdrop glow follows the theme accent, never the cover.
+    private var backdropPrimary: Color { themeStore.palette.accent }
+    private var backdropSecondary: Color { themeStore.palette.accentDeep }
     @State private var backdropDrift = false
     @AppStorage("soda.playerStyle") private var playerStyleRaw = PlayerStyle.classic.rawValue
     @ObservedObject private var systemVolume = SystemVolume.shared
@@ -388,6 +390,9 @@ struct PlayerView: View {
                 // lyrics/queue/comments a downward drag is scroll.
                 allowDown: panel == .lyrics && !showLyrics))
         }
+        // Player controls are white on the deepened theme backdrop,
+        // whatever the theme's own text colour is.
+        .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .fullScreenCover(isPresented: $showCarMode) {
             CarModeView().environmentObject(player).environmentObject(library)
@@ -467,32 +472,21 @@ struct PlayerView: View {
         }
     }
 
-    // Backdrop: the cover itself blown up 1.24x, blurred hard
-    // (radius 80) at full saturation, under a black gradient that is
-    // light at the top (0.30), lightest mid-page (0.12) and deep at
-    // the bottom (0.82). Crossfades on track change.
+    // Backdrop: the theme deepened toward black (white controls
+    // stay readable on light themes too) with a slow accent glow.
     private func backdrop(size: CGSize, styled: Bool) -> some View {
         ZStack {
             if styled {
                 styledBackdrop(size: size)
             } else {
-            Color.black
-            if let song = player.current, song.cover != nil {
-                SodaBackdrop(cover: song.cover, blurRadius: 20)
-                    .frame(width: size.width, height: size.height)
-                    .id(song.id)
-                    .transition(.opacity)
-            } else {
-                LinearGradient(colors: [backdropPrimary, backdropSecondary],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .transition(.opacity)
-            }
+            ThemeBackdrop()
+                .frame(width: size.width, height: size.height)
             backdropFlowLight(size: size)
             LinearGradient(
                 stops: [
-                    .init(color: .black.opacity(0.30), location: 0),
-                    .init(color: .black.opacity(0.12), location: 0.5),
-                    .init(color: .black.opacity(0.82), location: 1),
+                    .init(color: .black.opacity(0.18), location: 0),
+                    .init(color: .black.opacity(0.04), location: 0.5),
+                    .init(color: .black.opacity(0.42), location: 1),
                 ],
                 startPoint: .top, endPoint: .bottom)
             }
@@ -542,19 +536,6 @@ struct PlayerView: View {
         .onChange(of: reduceMotion) { _ in backdropDrift = backdropShouldDrift }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.6),
                    value: backdropDrift)
-        .task(id: player.current?.id) { await loadBackdropColors() }
-    }
-
-    private func loadBackdropColors() async {
-        guard let song = player.current,
-              let image = await CoverCache.shared.image(for: song.cover),
-              let cg = image.cgImage else { return }
-        let colors = await Task.detached(priority: .utility) {
-            AmbientTheme.averageColors(cg)
-        }.value
-        guard player.current?.id == song.id, let colors else { return }
-        backdropPrimary = colors.0
-        backdropSecondary = colors.1
     }
 
     @ViewBuilder
@@ -1244,7 +1225,7 @@ struct PlayerView: View {
         }
     }
 
-    // Frosted cover with warm bokeh orbs, like the glass render.
+    // Theme backdrop with soft accent bokeh orbs, like the glass render.
     private func bokehBackdrop(size: CGSize) -> some View {
         let orbs: [(CGFloat, CGFloat, CGFloat, Double)] = [
             (0.12, 0.16, 0.34, 0.20), (0.86, 0.10, 0.26, 0.16),
@@ -1253,18 +1234,12 @@ struct PlayerView: View {
             (0.55, 0.24, 0.22, 0.14), (0.18, 0.92, 0.28, 0.16),
         ]
         return ZStack {
-            Color(red: 0.10, green: 0.11, blue: 0.13)
-            if let song = player.current, song.cover != nil {
-                SodaBackdrop(cover: song.cover, blurRadius: 18,
-                             saturation: 1.05)
-                    .frame(width: size.width, height: size.height)
-                    .id(song.id)
-                    .transition(.opacity)
-            }
+            ThemeBackdrop()
+                .frame(width: size.width, height: size.height)
             ForEach(Array(orbs.enumerated()), id: \.offset) { _, orb in
                 Circle()
                     .fill(RadialGradient(
-                        colors: [Color(red: 1.0, green: 0.82, blue: 0.62)
+                        colors: [themeStore.palette.accentLight
                             .opacity(orb.3), .clear],
                         center: .center, startRadius: 0,
                         endRadius: size.width * orb.2 / 2))

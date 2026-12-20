@@ -59,7 +59,7 @@ Widget _scene(Widget child) => MaterialApp(
       theme: _theme(),
       home: MediaQuery(
         data: const MediaQueryData(disableAnimations: true),
-        child: Scaffold(body: AmbientBackground(child: child)),
+        child: Scaffold(body: SodaBackground(child: child)),
       ),
     );
 

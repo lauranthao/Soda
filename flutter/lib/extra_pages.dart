@@ -9,7 +9,6 @@ Widget _extraScaffold(
   required String title,
   required Widget child,
   List<Widget>? actions,
-  String? cover,
   bool showBack = true,
 }) {
   return Scaffold(
@@ -41,8 +40,7 @@ Widget _extraScaffold(
       ),
       actions: actions,
     ),
-    body: AmbientBackground(
-      cover: cover,
+    body: SodaBackground(
       child: SafeArea(child: child),
     ),
   );
@@ -81,7 +79,7 @@ Widget _extraEmpty(String text, {IconData icon = CupertinoIcons.music_note}) {
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          Icon(icon, size: 22, color: sodaRed),
+          Icon(icon, size: 22, color: context.sodaAccent),
           const SizedBox(height: 12),
           Text(
             text,
@@ -98,12 +96,10 @@ Widget _extraEmpty(String text, {IconData icon = CupertinoIcons.music_note}) {
   );
 }
 
-// Muted accent for switches, as in the iOS settings controls.
-const _extraMuted = Color(0xFFD67378); // rgb(0.84, 0.45, 0.47)
-
 /// Primary capsule button: gradient fill, 54 high, semibold 17 label,
 /// white rim and accent shadow (report share / detail actions on iOS).
-Widget _extraPrimaryButton({
+Widget _extraPrimaryButton(
+  BuildContext context, {
   required String label,
   IconData? icon,
   required VoidCallback? onPressed,
@@ -116,10 +112,14 @@ Widget _extraPrimaryButton({
       height: height,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(999),
-        gradient: const LinearGradient(
+        gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [sodaLight, sodaRed, sodaDeep],
+          colors: [
+            context.sodaAccentLight,
+            context.sodaAccent,
+            context.sodaAccentDeep
+          ],
         ),
         border: Border.all(
           color: Colors.white.withValues(alpha: 0.28),
@@ -127,7 +127,7 @@ Widget _extraPrimaryButton({
         ),
         boxShadow: [
           BoxShadow(
-            color: sodaRed.withValues(alpha: 0.3),
+            color: context.sodaAccent.withValues(alpha: 0.3),
             blurRadius: 14,
             offset: const Offset(0, 6),
           ),
@@ -255,8 +255,12 @@ Widget _extraBar(
           ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
-            gradient: const LinearGradient(
-              colors: [sodaLight, sodaRed, sodaDeep],
+            gradient: LinearGradient(
+              colors: [
+                context.sodaAccentLight,
+                context.sodaAccent,
+                context.sodaAccentDeep
+              ],
             ),
           ),
         ),
@@ -282,7 +286,7 @@ Future<bool> _extraConfirm(
           child: const Text('取消'),
         ),
         FilledButton(
-          style: FilledButton.styleFrom(backgroundColor: sodaRed),
+          style: FilledButton.styleFrom(backgroundColor: context.sodaAccent),
           onPressed: () => Navigator.pop(dialogContext, true),
           child: Text(ok),
         ),
@@ -432,7 +436,7 @@ class ReportPage extends StatelessWidget {
         ),
         boxShadow: [
           BoxShadow(
-            color: sodaRed.withValues(alpha: 0.35),
+            color: context.sodaAccent.withValues(alpha: 0.35),
             blurRadius: 22,
             offset: const Offset(0, 10),
           ),
@@ -458,9 +462,9 @@ class ReportPage extends StatelessWidget {
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                   colors: [
-                    sodaLight.withValues(alpha: 0.72),
-                    sodaRed.withValues(alpha: 0.72),
-                    sodaDeep.withValues(alpha: 0.72),
+                    context.sodaAccentLight.withValues(alpha: 0.72),
+                    context.sodaAccent.withValues(alpha: 0.72),
+                    context.sodaAccentDeep.withValues(alpha: 0.72),
                   ],
                 ),
               ),
@@ -764,7 +768,7 @@ class ReportPage extends StatelessWidget {
                                   letterSpacing: -0.2,
                                   color:
                                       player.current?.id == topSongs[i].key.id
-                                          ? sodaRed
+                                          ? context.sodaAccent
                                           : scheme.onSurface,
                                 ),
                               ),
@@ -793,10 +797,10 @@ class ReportPage extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             if (player.current?.id == topSongs[i].key.id) ...[
-                              const Icon(
+                              Icon(
                                 CupertinoIcons.waveform,
                                 size: 12,
-                                color: sodaRed,
+                                color: context.sodaAccent,
                               ),
                               const SizedBox(height: 3),
                             ],
@@ -838,14 +842,18 @@ class ReportPage extends StatelessWidget {
             height: 64,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              gradient: const LinearGradient(
+              gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
-                colors: [sodaLight, sodaRed, sodaDeep],
+                colors: [
+                  context.sodaAccentLight,
+                  context.sodaAccent,
+                  context.sodaAccentDeep
+                ],
               ),
               boxShadow: [
                 BoxShadow(
-                  color: sodaRed.withValues(alpha: 0.35),
+                  color: context.sodaAccent.withValues(alpha: 0.35),
                   blurRadius: 14,
                   offset: const Offset(0, 6),
                 ),
@@ -905,6 +913,7 @@ class ReportPage extends StatelessWidget {
               _hero(context),
               const SizedBox(height: 28),
               _extraPrimaryButton(
+                context,
                 label: '分享报告',
                 icon: CupertinoIcons.share,
                 onPressed: () => _share(context),
@@ -917,7 +926,7 @@ class ReportPage extends StatelessWidget {
                     child: _statCard(
                       context,
                       icon: CupertinoIcons.play_circle_fill,
-                      color: sodaRed,
+                      color: context.sodaAccent,
                       value: store.playedSongs.length,
                       unit: '首',
                       label: '听过歌曲',
@@ -1142,13 +1151,13 @@ class _DownloadsPageState extends State<DownloadsPage> {
             children: [
               _extraSection(context, '离线', [
                 SwitchListTile(
-                  secondary: const Icon(
+                  secondary: Icon(
                     CupertinoIcons.arrow_down_circle_fill,
-                    color: sodaRed,
+                    color: context.sodaAccent,
                   ),
                   title: const Text('离线模式'),
                   subtitle: const Text('开启后只播放已下载和本地歌曲'),
-                  activeThumbColor: _extraMuted,
+                  activeThumbColor: context.sodaAccentMuted,
                   value: store.offline,
                   onChanged: (value) {
                     store.offline = value;
@@ -1156,9 +1165,9 @@ class _DownloadsPageState extends State<DownloadsPage> {
                   },
                 ),
                 ListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     CupertinoIcons.folder_fill,
-                    color: sodaRed,
+                    color: context.sodaAccent,
                   ),
                   title: Text('已下载 ${downloads.length} 首'),
                   subtitle: Text(
@@ -1187,8 +1196,9 @@ class _DownloadsPageState extends State<DownloadsPage> {
                           child: LinearProgressIndicator(
                             value: player.downloadProgress.clamp(0.0, 1.0),
                             minHeight: 6,
-                            color: sodaRed,
-                            backgroundColor: sodaRed.withValues(alpha: 0.16),
+                            color: context.sodaAccent,
+                            backgroundColor:
+                                context.sodaAccent.withValues(alpha: 0.16),
                           ),
                         ),
                       ],
@@ -1198,6 +1208,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
                 child: _extraPrimaryButton(
+                  context,
                   label: _importing ? '正在导入…' : '导入本地音频',
                   icon: CupertinoIcons.folder_fill,
                   onPressed: _importing ? null : _import,
@@ -1301,10 +1312,14 @@ class _EqPageState extends State<EqPage> {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(999),
           gradient: selected
-              ? const LinearGradient(
+              ? LinearGradient(
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
-                  colors: [sodaLight, sodaRed, sodaDeep],
+                  colors: [
+                    context.sodaAccentLight,
+                    context.sodaAccent,
+                    context.sodaAccentDeep
+                  ],
                 )
               : null,
           color: selected ? null : scheme.surface.withValues(alpha: 0.9),
@@ -1350,10 +1365,11 @@ class _EqPageState extends State<EqPage> {
         children: [
           _extraSection(context, '均衡器', [
             SwitchListTile(
-              secondary: const Icon(CupertinoIcons.waveform, color: sodaRed),
+              secondary:
+                  Icon(CupertinoIcons.waveform, color: context.sodaAccent),
               title: const Text('均衡器'),
               subtitle: Text('当前预设：${store.eqPreset}'),
-              activeThumbColor: _extraMuted,
+              activeThumbColor: context.sodaAccentMuted,
               value: store.eqEnabled,
               onChanged: (value) {
                 setState(() => store.eqEnabled = value);
@@ -1394,8 +1410,9 @@ class _EqPageState extends State<EqPage> {
                         min: -12,
                         max: 12,
                         divisions: 48,
-                        activeColor: sodaRed,
-                        inactiveColor: sodaRed.withValues(alpha: 0.20),
+                        activeColor: context.sodaAccent,
+                        inactiveColor:
+                            context.sodaAccent.withValues(alpha: 0.20),
                         label: _gainText(store.eqGains[i]),
                         onChanged: store.eqEnabled
                             ? (value) => setState(() {
@@ -1543,7 +1560,8 @@ class _CarPageState extends State<CarPage> {
                                     style: TextStyle(
                                       fontSize: 20,
                                       fontWeight: FontWeight.w600,
-                                      color: playing ? sodaRed : null,
+                                      color:
+                                          playing ? context.sodaAccent : null,
                                     ),
                                   ),
                                   const SizedBox(height: 3),
@@ -1562,9 +1580,9 @@ class _CarPageState extends State<CarPage> {
                               ),
                             ),
                             if (playing)
-                              const Icon(
+                              Icon(
                                 CupertinoIcons.waveform,
-                                color: sodaRed,
+                                color: context.sodaAccent,
                               ),
                           ],
                         ),
@@ -2183,24 +2201,25 @@ class DiagnosticsPage extends StatelessWidget {
           child: ListView(
             children: [
               _extraSection(context, '概览', [
-                const ListTile(
+                ListTile(
                   leading: Icon(
                     CupertinoIcons.info_circle_fill,
-                    color: sodaRed,
+                    color: context.sodaAccent,
                   ),
-                  title: Text('Soda'),
-                  subtitle: Text('版本 0.1.0'),
+                  title: const Text('Soda'),
+                  subtitle: const Text('版本 0.1.0'),
                 ),
                 ListTile(
-                  leading: const Icon(CupertinoIcons.waveform, color: sodaRed),
+                  leading:
+                      Icon(CupertinoIcons.waveform, color: context.sodaAccent),
                   title: const Text('线路配置'),
                   subtitle: Text(store.lineConfigVersion),
                 ),
                 if (store.saveError != null)
                   ListTile(
-                    leading: const Icon(
+                    leading: Icon(
                       CupertinoIcons.exclamationmark_triangle_fill,
-                      color: sodaRed,
+                      color: context.sodaAccent,
                     ),
                     title: const Text('保存提醒'),
                     subtitle: Text(store.saveError!),
@@ -2225,6 +2244,7 @@ class DiagnosticsPage extends StatelessWidget {
                   children: [
                     Expanded(
                       child: _extraPrimaryButton(
+                        context,
                         label: '复制脱敏记录',
                         icon: CupertinoIcons.doc_on_clipboard_fill,
                         onPressed:
@@ -2400,7 +2420,7 @@ class _StoragePageState extends State<StoragePage> {
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
-            color: sodaRed,
+            color: context.sodaAccent,
           ),
         ),
       ),
@@ -2476,9 +2496,9 @@ class _StoragePageState extends State<StoragePage> {
               ]),
               _extraSection(context, '已下载', [
                 ListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     CupertinoIcons.arrow_down_circle_fill,
-                    color: sodaRed,
+                    color: context.sodaAccent,
                   ),
                   title: Text('已下载 ${store.downloads.length} 首'),
                   subtitle: Text(
@@ -2498,9 +2518,9 @@ class _StoragePageState extends State<StoragePage> {
               ]),
               _extraSection(context, '缓存', [
                 ListTile(
-                  leading: const Icon(
+                  leading: Icon(
                     CupertinoIcons.folder_fill,
-                    color: sodaRed,
+                    color: context.sodaAccent,
                   ),
                   title: const Text('临时缓存'),
                   subtitle: Text(
@@ -2513,6 +2533,7 @@ class _StoragePageState extends State<StoragePage> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
                 child: _extraPrimaryButton(
+                  context,
                   label: _clearing ? '正在清理…' : '清理缓存',
                   icon: CupertinoIcons.trash,
                   onPressed: _clearing ? null : _clearCache,
@@ -2549,7 +2570,7 @@ class HelpPage extends StatelessWidget {
   Widget _row(BuildContext context, IconData icon, String title, String body) {
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      leading: Icon(icon, color: sodaRed),
+      leading: Icon(icon, color: context.sodaAccent),
       title: Text(
         title,
         style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
@@ -2761,14 +2782,18 @@ class _OnboardingPageState extends State<OnboardingPage> {
                         height: 104,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          gradient: const LinearGradient(
+                          gradient: LinearGradient(
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
-                            colors: [sodaLight, sodaRed, sodaDeep],
+                            colors: [
+                              context.sodaAccentLight,
+                              context.sodaAccent,
+                              context.sodaAccentDeep
+                            ],
                           ),
                           boxShadow: [
                             BoxShadow(
-                              color: sodaRed.withValues(alpha: 0.30),
+                              color: context.sodaAccent.withValues(alpha: 0.30),
                               blurRadius: 18,
                               offset: const Offset(0, 8),
                             ),
@@ -2812,8 +2837,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   height: 8,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(4),
-                    color:
-                        i == _page ? sodaRed : sodaRed.withValues(alpha: 0.25),
+                    color: i == _page
+                        ? context.sodaAccent
+                        : context.sodaAccent.withValues(alpha: 0.25),
                   ),
                 ),
             ],
@@ -2833,6 +2859,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   ),
                 Expanded(
                   child: _extraPrimaryButton(
+                    context,
                     label: isLast ? '开始听歌' : '下一步',
                     height: 52,
                     onPressed: _next,

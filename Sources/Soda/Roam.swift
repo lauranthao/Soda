@@ -231,7 +231,7 @@ struct RoamView: View {
                 .padding(.horizontal, SodaLayout.inset)
                 .padding(.top, SodaSpacing.sm)
             }
-            .ambientBackground()
+            .themeBackground()
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

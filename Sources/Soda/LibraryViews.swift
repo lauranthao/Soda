@@ -155,7 +155,7 @@ struct LibraryView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .ambientBackground()
+            .themeBackground()
             .overlay(alignment: .top) {
                 if importTotal > 0 {
                     HStack(spacing: 8) {
@@ -499,7 +499,7 @@ struct SongListView: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .ambientBackground()
+        .themeBackground()
         .navigationTitle(displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -578,7 +578,7 @@ struct DownloadsView: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .ambientBackground()
+        .themeBackground()
         .navigationTitle("已下载 / 本地")
     }
 }
@@ -620,7 +620,7 @@ struct ImportView: View {
                 .listRowBackground(Color.clear)
             }
             .scrollContentBackground(.hidden)
-            .ambientBackground()
+            .themeBackground()
             .navigationTitle("导入歌单")
             .toolbar { Button("取消") { dismiss() } }
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -665,6 +665,7 @@ private struct MiniProgress: View {
 
 struct MiniPlayer: View {
     @EnvironmentObject var player: Player
+    @ObservedObject private var themeStore = ThemeStore.shared
     let open: () -> Void
     var inline = false
     var body: some View {
@@ -678,7 +679,7 @@ struct MiniPlayer: View {
             bar(song, inline: inline)
         } else {
             bar(song, inline: false)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .background(themeStore.palette.accentSoft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)

@@ -43,7 +43,7 @@ struct ArtistView: View {
                              loadingMore: loading)
             }
         }
-        .ambientBackground()
+        .themeBackground()
         .navigationTitle(artist.name)
         .task(id: artist.id) {
             guard fixtureSongs == nil else { return }
@@ -81,7 +81,7 @@ struct AlbumView: View {
             else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "square.stack", message: "这张专辑暂时没有可播放歌曲。").frame(maxHeight: .infinity) }
             else { SongListView(title: album.name, songs: songs, cover: album.cover, subtitle: album.artist, albumStyle: true) }
         }
-        .ambientBackground()
+        .themeBackground()
         .navigationTitle(album.name)
         .task {
             guard fixtureSongs == nil else { return }
@@ -128,7 +128,7 @@ struct PlaylistHitView: View {
                     }
             }
         }
-        .ambientBackground()
+        .themeBackground()
         .navigationTitle(hit.name)
         .task {
             guard fixtureSongs == nil else { return }
@@ -188,7 +188,7 @@ struct CommentsView: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .ambientBackground()
+            .themeBackground()
             .navigationTitle("评论")
             .toolbar { Button("关闭") { dismiss() } }
             .task(id: song.id) {
@@ -236,7 +236,7 @@ struct ReportView: View {
             .padding(.top, 8)
             .padding(.bottom, 110)
         }
-        .ambientBackground()
+        .themeBackground()
         .navigationTitle("听歌报告")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -313,11 +313,10 @@ struct ReportView: View {
         }
     }
 
-    // Hero: blurred top cover under accent gradient, big total.
+    // Hero: theme backdrop under accent gradient, big total.
     private var heroCard: some View {
         ZStack(alignment: .bottomLeading) {
-            SodaBackdrop(cover: topCover, blurRadius: 24,
-                         saturation: 1.4)
+            ThemeBackdrop()
                 .frame(height: 210)
                 .overlay(sodaGradient.opacity(0.72))
                 .overlay(LinearGradient(colors: [.black.opacity(0.05), .black.opacity(0.45)],
@@ -742,9 +741,9 @@ struct StorageSpaceView: View {
                 Text("清理全部缓存只删封面、动态封面和其他缓存，已下载的歌曲、我喜欢的音乐和歌单不受影响。已下载单独清除。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .ambientCardRow()
+            .themeCardRow()
         }
-        .ambientBackground()
+        .themeBackground()
         .navigationTitle("存储空间")
         .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }

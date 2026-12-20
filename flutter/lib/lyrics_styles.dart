@@ -218,7 +218,8 @@ class _LyricsViewState extends State<LyricsView> {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: const Icon(CupertinoIcons.doc_on_doc, color: sodaRed),
+              leading:
+                  Icon(CupertinoIcons.doc_on_doc, color: context.sodaAccent),
               title: const Text('复制这句歌词'),
               subtitle: Text(
                 line.text,
@@ -233,9 +234,9 @@ class _LyricsViewState extends State<LyricsView> {
               },
             ),
             ListTile(
-              leading: const Icon(
+              leading: Icon(
                 CupertinoIcons.doc_on_doc_fill,
-                color: sodaRed,
+                color: context.sodaAccent,
               ),
               title: const Text('复制整段歌词'),
               onTap: () async {
@@ -246,7 +247,7 @@ class _LyricsViewState extends State<LyricsView> {
               },
             ),
             ListTile(
-              leading: const Icon(CupertinoIcons.share, color: sodaRed),
+              leading: Icon(CupertinoIcons.share, color: context.sodaAccent),
               title: const Text('分享这句歌词'),
               subtitle: Text(
                 shareText,
@@ -323,7 +324,9 @@ class _LyricsViewState extends State<LyricsView> {
             fontWeight: FontWeight.w700,
             fontFamily: style.serif ? 'serif' : null,
             height: 1.22,
-            color: style == PlayerStyle.classic && isCurrent ? sodaLight : tint,
+            color: style == PlayerStyle.classic && isCurrent
+                ? context.sodaAccentLight
+                : tint,
             shadows: isCurrent
                 ? [
                     Shadow(
@@ -454,8 +457,8 @@ class _LyricsViewState extends State<LyricsView> {
         gradient: isCurrent
             ? LinearGradient(
                 colors: [
-                  sodaRed.withValues(alpha: 0.13),
-                  sodaRed.withValues(alpha: 0.04),
+                  context.sodaAccent.withValues(alpha: 0.13),
+                  context.sodaAccent.withValues(alpha: 0.04),
                 ],
               )
             : null,
@@ -489,7 +492,7 @@ class _LyricsViewState extends State<LyricsView> {
               fontSize: 11,
               fontWeight: FontWeight.w700,
               letterSpacing: 2,
-              color: sodaLight.withValues(alpha: 0.8),
+              color: context.sodaAccentLight.withValues(alpha: 0.8),
             ),
           )
         else if (isNext)
@@ -521,7 +524,7 @@ class _LyricsViewState extends State<LyricsView> {
                 value: _lineProgress(i),
                 minHeight: 4,
                 backgroundColor: tint.withValues(alpha: 0.18),
-                valueColor: const AlwaysStoppedAnimation(sodaLight),
+                valueColor: AlwaysStoppedAnimation(context.sodaAccentLight),
               ),
             ),
           ),
@@ -638,7 +641,7 @@ class _LyricsViewState extends State<LyricsView> {
     );
   }
 
-  /// 毛玻璃: every line on a layered glass card, radius 22. The ambient
+  /// 毛玻璃: every line on a layered glass card, radius 22. The page
   /// wash behind is already blurred, so lines use a gradient fill rather
   /// than a backdrop filter each — same look, far cheaper to scroll.
   Widget _glassLine(
@@ -670,7 +673,7 @@ class _LyricsViewState extends State<LyricsView> {
         ),
         border: Border.all(
           color: isCurrent
-              ? sodaRed.withValues(alpha: 0.20)
+              ? context.sodaAccent.withValues(alpha: 0.20)
               : Colors.white.withValues(alpha: dark ? 0.10 : 0.45),
           width: 0.5,
         ),
@@ -1043,8 +1046,7 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
                 ? _currentText
                 : (lines.isEmpty ? '' : lines.first));
         return Scaffold(
-          body: AmbientBackground(
-            cover: song?.cover,
+          body: SodaBackground(
             child: SafeArea(
               child: Column(
                 children: [
@@ -1069,7 +1071,8 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
                             store.isLiked(song)
                                 ? CupertinoIcons.heart_fill
                                 : CupertinoIcons.heart,
-                            color: store.isLiked(song) ? sodaRed : null,
+                            color:
+                                store.isLiked(song) ? context.sodaAccent : null,
                           ),
                         ),
                     ],
@@ -1120,9 +1123,9 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
                                               ),
                                             ),
                                             trailing: line == selected
-                                                ? const Icon(
+                                                ? Icon(
                                                     CupertinoIcons.checkmark,
-                                                    color: sodaRed,
+                                                    color: context.sodaAccent,
                                                   )
                                                 : null,
                                             onTap: () => setState(
@@ -1321,7 +1324,7 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
                 style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
               ),
               style: FilledButton.styleFrom(
-                backgroundColor: sodaRed,
+                backgroundColor: context.sodaAccent,
                 foregroundColor: Colors.white,
                 minimumSize: const Size.fromHeight(50),
                 shape: const StadiumBorder(),
@@ -1371,8 +1374,7 @@ class _CommentsPageState extends State<CommentsPage> {
   Widget build(BuildContext context) {
     final song = widget.player.current;
     return Scaffold(
-      body: AmbientBackground(
-        cover: song?.cover,
+      body: SodaBackground(
         child: SafeArea(
           child: Column(
             children: [
@@ -1454,13 +1456,13 @@ class _CommentsPageState extends State<CommentsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text(
+        Text(
           'SODA · COMMENTS',
           style: TextStyle(
             fontSize: 12,
             fontWeight: FontWeight.w700,
             letterSpacing: 1.6,
-            color: sodaRed,
+            color: context.sodaAccent,
           ),
         ),
         const SizedBox(height: 4),
@@ -1490,7 +1492,7 @@ class _CommentsPageState extends State<CommentsPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const CircularProgressIndicator(color: sodaRed),
+          CircularProgressIndicator(color: context.sodaAccent),
           const SizedBox(height: 12),
           Text(
             '加载评论',
@@ -1518,7 +1520,7 @@ class _CommentsPageState extends State<CommentsPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 22, color: sodaRed),
+            Icon(icon, size: 22, color: context.sodaAccent),
             const SizedBox(height: 12),
             Text(
               title,
@@ -1567,14 +1569,14 @@ class _CommentsPageState extends State<CommentsPage> {
         children: [
           CircleAvatar(
             radius: 18,
-            backgroundColor: sodaRed.withValues(alpha: 0.15),
+            backgroundColor: context.sodaAccent.withValues(alpha: 0.15),
             backgroundImage: avatar.isEmpty ? null : NetworkImage(avatar),
             onBackgroundImageError: avatar.isEmpty ? null : (_, __) {},
             child: avatar.isEmpty
                 ? Text(
                     initial,
-                    style: const TextStyle(
-                      color: sodaRed,
+                    style: TextStyle(
+                      color: context.sodaAccent,
                       fontWeight: FontWeight.w700,
                     ),
                   )

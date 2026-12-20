@@ -5,205 +5,26 @@ import AVKit
 import AVFoundation
 import MediaPlayer
 import UniformTypeIdentifiers
-import CoreImage
 import PhotosUI
 
 
-let sodaColor = Color(red: 0.851, green: 0.294, blue: 0.263) // UI 2.0 accent #D94B43
-let sodaDeep = Color(red: 0.761, green: 0.180, blue: 0.220) // #C22E38
-let sodaLight = Color(red: 0.937, green: 0.388, blue: 0.408) // #EF6368
+// Accent family, read from the current theme palette. Views that
+// observe ThemeStore (the root, settings, player) re-render on a
+// theme change and every colour below follows in the same frame.
+var sodaColor: Color { ThemeStore.shared.palette.accent }
+var sodaDeep: Color { ThemeStore.shared.palette.accentDeep }
+var sodaLight: Color { ThemeStore.shared.palette.accentLight }
 // Settings controls use a muted version of the accent: the full
-// saturated red on every switch and picker value shouted against
-// the pale ambient wash.
-let sodaMuted = Color(red: 0.84, green: 0.45, blue: 0.47)
+// saturated accent on every switch and picker value shouted
+// against the pale page.
+var sodaMuted: Color {
+    let palette = ThemeStore.shared.palette
+    return palette.accentRGB.mixed(with: palette.backgroundRGB,
+                                   amount: 0.25).color
+}
 var sodaGradient: LinearGradient {
     LinearGradient(colors: [sodaLight, sodaColor, sodaDeep],
                    startPoint: .topLeading, endPoint: .bottomTrailing)
-}
-
-// Ambient theme: every page background takes a pale wash from the
-// playing song's cover. The cover is averaged in two halves (top
-// and bottom) and softened (desaturated) so the whole page is one
-// light gradient with no colour blocks; list rows are clear so
-// they blend into it. Intensity is user-adjustable, 0 turns it off.
-@MainActor
-final class AmbientTheme: ObservableObject {
-    static let shared = AmbientTheme()
-    @Published private(set) var primary: Color = sodaColor
-    @Published private(set) var secondary: Color = sodaDeep
-    @Published private(set) var revision = 0
-    // Intensity lives on the theme itself, not in per-view
-    // AppStorage: the settings slider and every page background
-    // observe the same published value, so dragging the slider
-    // recolours the main interface in the same frame.
-    @Published var intensity: Double {
-        didSet { UserDefaults.standard.set(intensity, forKey: "soda.ambientIntensity") }
-    }
-    private var cache: [String: (Color, Color)] = [:]
-    private var currentKey: String?
-    private var generation = 0
-
-    init() {
-        let defaults = UserDefaults.standard
-        intensity = defaults.object(forKey: "soda.ambientIntensity") == nil
-            ? 0.35 : defaults.double(forKey: "soda.ambientIntensity")
-    }
-
-    func update(song: Song?) async {
-        generation += 1
-        let ticket = generation
-        guard let song, let cover = song.cover, !cover.isEmpty else {
-            currentKey = nil
-            apply(sodaColor, sodaDeep)
-            return
-        }
-        if cover == currentKey, cache[cover] != nil { return }
-        if let hit = cache[cover] {
-            currentKey = cover
-            apply(hit.0, hit.1)
-            return
-        }
-        // A cover already on screen (mini player / rows) recolours
-        // instantly from memory; only a cold cover waits on fetch.
-        // The key is claimed only after colours land, so a failed
-        // or slow fetch never locks the theme on the old song.
-        let image: UIImage?
-        if let warm = CoverCache.shared.peek(cover) {
-            image = warm
-        } else {
-            image = await CoverCache.shared.image(for: cover)
-        }
-        guard ticket == generation else { return }
-        guard let image, let cg = image.cgImage else {
-            if currentKey == cover { currentKey = nil }
-            return
-        }
-        let colors = await Task.detached(priority: .userInitiated) {
-            AmbientTheme.averageColors(cg)
-        }.value
-        guard ticket == generation, let colors else { return }
-        let boosted = (Self.soften(colors.0), Self.soften(colors.1))
-        if cache.count >= 60 { cache.removeAll() }
-        cache[cover] = boosted
-        currentKey = cover
-        apply(boosted.0, boosted.1)
-    }
-
-    private func apply(_ first: Color, _ second: Color) {
-        primary = first
-        secondary = second
-        revision += 1
-    }
-
-    // Cover averages can be muddy brown-grey; pull saturation well
-    // down and keep brightness in a light band so the wash stays
-    // pale and text contrast holds on every page.
-    private nonisolated static func soften(_ color: Color) -> Color {
-        var hue: CGFloat = 0, saturation: CGFloat = 0
-        var brightness: CGFloat = 0, alpha: CGFloat = 0
-        guard UIColor(color).getHue(&hue, saturation: &saturation,
-                                    brightness: &brightness, alpha: &alpha)
-        else { return color }
-        return Color(hue: Double(hue),
-                     saturation: Double(min(0.42, saturation * 0.7)),
-                     brightness: Double(min(0.95, max(0.55, brightness))))
-    }
-
-    nonisolated static func averageColors(_ cg: CGImage) -> (Color, Color)? {
-        let context = CIContext(options: nil)
-        let input = CIImage(cgImage: cg)
-        func average(_ rect: CGRect) -> Color? {
-            guard let filter = CIFilter(name: "CIAreaAverage") else { return nil }
-            filter.setValue(input.cropped(to: rect), forKey: kCIInputImageKey)
-            filter.setValue(CIVector(cgRect: rect), forKey: kCIInputExtentKey)
-            guard let output = filter.outputImage else { return nil }
-            var pixel = [UInt8](repeating: 0, count: 4)
-            context.render(output, toBitmap: &pixel, rowBytes: 4,
-                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
-                           format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-            return Color(red: Double(pixel[0]) / 255, green: Double(pixel[1]) / 255,
-                         blue: Double(pixel[2]) / 255)
-        }
-        let extent = input.extent
-        let top = CGRect(x: extent.minX, y: extent.midY,
-                         width: extent.width, height: extent.height / 2)
-        let bottom = CGRect(x: extent.minX, y: extent.minY,
-                            width: extent.width, height: extent.height / 2)
-        guard let primary = average(top), let secondary = average(bottom) else { return nil }
-        return (primary, secondary)
-    }
-}
-
-struct AmbientBackground: View {
-    @ObservedObject private var theme = AmbientTheme.shared
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var intensity: Double { theme.intensity }
-    var body: some View {
-        ZStack {
-            SodaTheme.page(scheme)
-            if intensity > 0.01 {
-                // One smooth pale gradient over the whole page, no
-                // blobs and no hard edge. Even at 100% the wash
-                // stays light enough for primary/secondary text.
-                let strength = min(max(intensity, 0), 1)
-                LinearGradient(
-                    stops: [
-                        .init(color: theme.primary.opacity(
-                            (scheme == .dark ? 0.26 : 0.18) * strength), location: 0),
-                        .init(color: theme.secondary.opacity(
-                            (scheme == .dark ? 0.18 : 0.12) * strength), location: 0.55),
-                        .init(color: theme.secondary.opacity(
-                            (scheme == .dark ? 0.10 : 0.06) * strength), location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-            }
-        }
-        .ignoresSafeArea()
-        .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .ambient), value: theme.revision)
-        .accessibilityHidden(true)
-    }
-}
-
-private struct AmbientBackgroundModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .background { AmbientBackground() }
-            .scrollContentBackground(.hidden)
-    }
-}
-
-extension View {
-    func ambientBackground() -> some View {
-        modifier(AmbientBackgroundModifier())
-    }
-}
-
-// Form rows default to opaque white, which sat as hard blocks on
-// the pale ambient gradient. Settings and storage cards use a
-// translucent wash of the same ambient colour instead, so the
-// card edge melts into the page and follows the playing cover.
-struct AmbientCardBackground: View {
-    @ObservedObject private var theme = AmbientTheme.shared
-    @Environment(\.colorScheme) private var scheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var body: some View {
-        ZStack {
-            scheme == .dark ? Color.white.opacity(0.07)
-                            : Color.white.opacity(0.5)
-            theme.primary.opacity(
-                (scheme == .dark ? 0.12 : 0.08) * min(max(theme.intensity, 0), 1))
-        }
-        .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .ambient), value: theme.revision)
-        .accessibilityHidden(true)
-    }
-}
-
-extension View {
-    func ambientCardRow() -> some View {
-        listRowBackground(AmbientCardBackground())
-            .listRowSeparatorTint(Color.primary.opacity(0.08))
-    }
 }
 
 // layout values: content inset 24, track artwork 52, row 68,
@@ -373,24 +194,25 @@ struct PlayShuffleActions: View {
 
 // MARK: - Soda UI 2.0 tokens (Modern Hi-Fi Editorial)
 enum SodaTheme {
-    static let pageLight = Color(red: 0.965, green: 0.961, blue: 0.949) // #F6F5F2
-    static let pageDark = Color(red: 0.063, green: 0.067, blue: 0.071) // #101112
-    static let cardLight = Color.white
-    static let cardDark = Color(red: 0.102, green: 0.110, blue: 0.122) // #1A1C1F
-    static let inkLight = Color(red: 0.098, green: 0.102, blue: 0.110)
-    static let inkDark = Color(red: 0.961, green: 0.961, blue: 0.949)
-    static let secondaryLight = Color(red: 0.467, green: 0.478, blue: 0.502)
-    static let secondaryDark = Color(red: 0.647, green: 0.659, blue: 0.682)
-    static let separatorLight = Color(red: 0.902, green: 0.894, blue: 0.875)
-    static let separatorDark = Color(red: 0.188, green: 0.200, blue: 0.216)
-    static let accentDark = Color(red: 0.941, green: 0.416, blue: 0.376) // #F06A60
-    static let accentSoft = Color(red: 0.976, green: 0.898, blue: 0.886) // #F9E5E2
-    static func page(_ scheme: ColorScheme) -> Color { scheme == .dark ? pageDark : pageLight }
-    static func card(_ scheme: ColorScheme) -> Color { scheme == .dark ? cardDark : cardLight }
-    static func ink(_ scheme: ColorScheme) -> Color { scheme == .dark ? inkDark : inkLight }
-    static func secondary(_ scheme: ColorScheme) -> Color { scheme == .dark ? secondaryDark : secondaryLight }
-    static func separator(_ scheme: ColorScheme) -> Color { scheme == .dark ? separatorDark : separatorLight }
-    static func accent(_ scheme: ColorScheme) -> Color { scheme == .dark ? accentDark : sodaColor }
+    static func page(_ scheme: ColorScheme) -> Color {
+        ThemeStore.shared.palette.background
+    }
+    static func card(_ scheme: ColorScheme) -> Color {
+        ThemeStore.shared.palette.card
+    }
+    static func ink(_ scheme: ColorScheme) -> Color {
+        ThemeStore.shared.palette.text
+    }
+    static func secondary(_ scheme: ColorScheme) -> Color {
+        ThemeStore.shared.palette.secondary
+    }
+    static func separator(_ scheme: ColorScheme) -> Color {
+        ThemeStore.shared.palette.separator
+    }
+    static func accent(_ scheme: ColorScheme) -> Color {
+        ThemeStore.shared.palette.accent
+    }
+    static var accentSoft: Color { ThemeStore.shared.palette.accentSoft }
 }
 enum SodaSpacing { static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: CGFloat = 16, xl: CGFloat = 20, xxl: CGFloat = 24, xxxl: CGFloat = 32 }
 enum SodaRadius { static let control: CGFloat = 10, card: CGFloat = 18, cover: CGFloat = 24, sheet: CGFloat = 22 }
@@ -521,8 +343,8 @@ struct SodaResultCard: View {
 
 // MARK: - Soda UI 3.0 tokens and components
 //
-// UI 3.0 keeps the UI 2.1 identity (warm paper, one red accent,
-// ambient cover wash) and deepens it: layered surfaces with a
+// UI 3.0 keeps the UI 2.1 identity (warm paper, one accent)
+// and deepens it: layered surfaces with a
 // hairline edge and soft elevation, one motion language that
 // honours Reduce Motion everywhere, and shared controls so every
 // page presses, loads and progresses the same way. Nothing here
@@ -530,10 +352,10 @@ struct SodaResultCard: View {
 
 enum SodaMotion {
     enum Kind {
-        case ambient, standard, emphasis, press
+        case theme, standard, emphasis, press
         var duration: Double {
             switch self {
-            case .ambient: return 0.35
+            case .theme: return 0.35
             case .standard: return 0.24
             case .emphasis: return 0.38
             case .press: return 0.16
@@ -545,7 +367,7 @@ enum SodaMotion {
     static func animation(reduceMotion: Bool, kind: Kind) -> Animation? {
         guard !reduceMotion else { return nil }
         switch kind {
-        case .ambient, .standard:
+        case .theme, .standard:
             return .easeInOut(duration: kind.duration)
         case .emphasis:
             return .spring(response: kind.duration, dampingFraction: 0.86)
@@ -1015,41 +837,5 @@ extension View {
     /// room to pull up to full height.
     func sodaBottomSheet(_ size: SodaSheetSize = .medium) -> some View {
         modifier(SodaBottomSheetModifier(size: size))
-    }
-}
-
-/// Blurred cover backdrop with one blur pass at quarter size.
-/// Reduce Transparency swaps the blur for a solid wash, which
-/// is both the accessible and the cheaper rendering.
-struct SodaBackdrop: View {
-    let cover: String?
-    var blurRadius: CGFloat = 20
-    var saturation: Double = 1.0
-    var opacity: Double = 1
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    var body: some View {
-        Group {
-            if reduceTransparency || cover == nil {
-                LinearGradient(colors: [sodaDeep, Color.black.opacity(0.9)],
-                               startPoint: .topLeading,
-                               endPoint: .bottomTrailing)
-            } else {
-                GeometryReader { geo in
-                    CoverImage(cover: cover)
-                        .frame(width: max(geo.size.width / 4, 1),
-                               height: max(geo.size.height / 4, 1))
-                        .clipped()
-                        .blur(radius: blurRadius)
-                        .saturation(saturation)
-                        // Overscan hides the blur fringe at the edges.
-                        .scaleEffect(4 * 1.24)
-                        .frame(width: geo.size.width,
-                               height: geo.size.height)
-                }
-            }
-        }
-        .opacity(opacity)
-        .clipped()
-        .accessibilityHidden(true)
     }
 }

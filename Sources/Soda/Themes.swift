@@ -1,0 +1,385 @@
+import SwiftUI
+import UIKit
+
+// MARK: - Theme palettes
+//
+// Twelve fixed themes plus one custom theme. A theme carries its
+// own light/dark nature: picking a theme fixes the colour scheme,
+// while "follow system" maps to the cream theme in light mode and
+// the vinyl theme in dark mode. Every page background, card and
+// accent reads the current palette, so a change recolours the
+// whole app in the same frame.
+
+struct SodaRGB: Equatable {
+    var red: Double
+    var green: Double
+    var blue: Double
+
+    var color: Color { Color(red: red, green: green, blue: blue) }
+
+    var hex: String {
+        func byte(_ value: Double) -> Int {
+            min(max(Int((value * 255).rounded()), 0), 255)
+        }
+        return String(format: "%02X%02X%02X", byte(red), byte(green), byte(blue))
+    }
+
+    var luminance: Double {
+        0.2126 * red + 0.7152 * green + 0.0722 * blue
+    }
+
+    func mixed(with other: SodaRGB, amount: Double) -> SodaRGB {
+        let t = min(max(amount, 0), 1)
+        return SodaRGB(red: red + (other.red - red) * t,
+                       green: green + (other.green - green) * t,
+                       blue: blue + (other.blue - blue) * t)
+    }
+
+    static let black = SodaRGB(red: 0, green: 0, blue: 0)
+    static let white = SodaRGB(red: 1, green: 1, blue: 1)
+
+    static func parse(_ hex: String) -> SodaRGB? {
+        var text = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("#") { text = String(text.dropFirst()) }
+        guard text.count == 6, let value = UInt32(text, radix: 16) else {
+            return nil
+        }
+        return SodaRGB(red: Double((value >> 16) & 0xFF) / 255,
+                       green: Double((value >> 8) & 0xFF) / 255,
+                       blue: Double(value & 0xFF) / 255)
+    }
+
+    init(red: Double, green: Double, blue: Double) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    init(hex: String) {
+        self = SodaRGB.parse(hex) ?? .black
+    }
+
+    init(color: Color) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        if UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a) {
+            self.init(red: Double(r), green: Double(g), blue: Double(b))
+        } else {
+            self = .black
+        }
+    }
+}
+
+struct SodaPalette: Equatable, Identifiable {
+    let id: String
+    let name: String
+    let isDark: Bool
+    let backgroundRGB: SodaRGB
+    let cardRGB: SodaRGB
+    let accentRGB: SodaRGB
+    let textRGB: SodaRGB
+    let secondaryRGB: SodaRGB
+
+    init(id: String, name: String, isDark: Bool,
+         background: String, card: String, accent: String,
+         text: String, secondary: String) {
+        self.id = id
+        self.name = name
+        self.isDark = isDark
+        backgroundRGB = SodaRGB(hex: background)
+        cardRGB = SodaRGB(hex: card)
+        accentRGB = SodaRGB(hex: accent)
+        textRGB = SodaRGB(hex: text)
+        secondaryRGB = SodaRGB(hex: secondary)
+    }
+
+    init(id: String, name: String, isDark: Bool,
+         backgroundRGB: SodaRGB, cardRGB: SodaRGB, accentRGB: SodaRGB,
+         textRGB: SodaRGB, secondaryRGB: SodaRGB) {
+        self.id = id
+        self.name = name
+        self.isDark = isDark
+        self.backgroundRGB = backgroundRGB
+        self.cardRGB = cardRGB
+        self.accentRGB = accentRGB
+        self.textRGB = textRGB
+        self.secondaryRGB = secondaryRGB
+    }
+
+    var background: Color { backgroundRGB.color }
+    var card: Color { cardRGB.color }
+    var accent: Color { accentRGB.color }
+    var text: Color { textRGB.color }
+    var secondary: Color { secondaryRGB.color }
+    var separator: Color {
+        backgroundRGB.mixed(with: textRGB, amount: isDark ? 0.16 : 0.10).color
+    }
+    var accentSoft: Color {
+        accentRGB.mixed(with: backgroundRGB, amount: isDark ? 0.72 : 0.86).color
+    }
+    var accentLight: Color {
+        accentRGB.mixed(with: .white, amount: 0.28).color
+    }
+    var accentDeep: Color {
+        accentRGB.mixed(with: .black, amount: 0.22).color
+    }
+    // The player keeps white controls, so its backdrop is the theme
+    // deepened toward black: a light theme still reads as itself
+    // (pink, mint, cream) without washing the controls out.
+    var playerTop: Color {
+        backgroundRGB.mixed(with: accentRGB, amount: 0.35)
+            .mixed(with: .black, amount: isDark ? 0.18 : 0.62).color
+    }
+    var playerBottom: Color {
+        backgroundRGB.mixed(with: .black, amount: isDark ? 0.45 : 0.84).color
+    }
+}
+
+enum SodaThemes {
+    static let cream = SodaPalette(
+        id: "cream", name: "奶油汽水", isDark: false,
+        background: "F6F5F1", card: "FFFFFF", accent: "D94B43",
+        text: "1D1B19", secondary: "7A756E")
+    static let vinyl = SodaPalette(
+        id: "vinyl", name: "午夜黑胶", isDark: true,
+        background: "101113", card: "1E1E20", accent: "F06A60",
+        text: "F5F2EE", secondary: "A7A29B")
+    static let all: [SodaPalette] = [
+        cream,
+        vinyl,
+        SodaPalette(id: "sea-salt", name: "海盐蓝", isDark: false,
+                    background: "ECF4F7", card: "FFFFFF", accent: "0E7FA8",
+                    text: "16242B", secondary: "637983"),
+        SodaPalette(id: "sakura", name: "樱花粉", isDark: false,
+                    background: "FEF2F4", card: "FFFFFF", accent: "E75480",
+                    text: "2B1A20", secondary: "8A6B74"),
+        SodaPalette(id: "mint", name: "薄荷绿", isDark: false,
+                    background: "EEF8F0", card: "FFFFFF", accent: "12A150",
+                    text: "17251B", secondary: "64786A"),
+        SodaPalette(id: "amber", name: "落日琥珀", isDark: true,
+                    background: "181310", card: "2A211A", accent: "F08C1E",
+                    text: "F7EFE6", secondary: "B3A08E"),
+        SodaPalette(id: "pure-white", name: "纯白极简", isDark: false,
+                    background: "FFFFFF", card: "F2F2F4", accent: "111111",
+                    text: "111111", secondary: "76767C"),
+        SodaPalette(id: "deep-sea", name: "深海夜蓝", isDark: true,
+                    background: "081325", card: "14263E", accent: "35A7E8",
+                    text: "EDF4FB", secondary: "93A9BF"),
+        SodaPalette(id: "milk-tea", name: "奶茶棕", isDark: false,
+                    background: "FAF3EB", card: "FFFFFF", accent: "A9713F",
+                    text: "2E2118", secondary: "8A7663"),
+        SodaPalette(id: "lime", name: "青柠汽水", isDark: false,
+                    background: "F2F9DC", card: "FFFFFF", accent: "6FA800",
+                    text: "222B12", secondary: "75825C"),
+        SodaPalette(id: "coral", name: "珊瑚橙", isDark: false,
+                    background: "FFF2EC", card: "FFFFFF", accent: "F06423",
+                    text: "2E1B12", secondary: "8F7163"),
+        SodaPalette(id: "graphite-gold", name: "石墨金", isDark: true,
+                    background: "1C1C1E", card: "2A292E", accent: "D9A62E",
+                    text: "F5F1E8", secondary: "A79E8F"),
+    ]
+
+    static func preset(id: String) -> SodaPalette? {
+        all.first { $0.id == id }
+    }
+
+    /// Custom theme: the user picks an accent and a background;
+    /// card, text and secondary are derived so contrast holds on
+    /// either a light or a dark background.
+    static func custom(accentHex: String, backgroundHex: String) -> SodaPalette {
+        let accent = SodaRGB.parse(accentHex) ?? cream.accentRGB
+        let background = SodaRGB.parse(backgroundHex) ?? cream.backgroundRGB
+        let dark = background.luminance < 0.45
+        let text = dark ? SodaRGB(hex: "F5F2EE") : SodaRGB(hex: "1D1B19")
+        return SodaPalette(
+            id: "custom", name: "自定义", isDark: dark,
+            backgroundRGB: background,
+            cardRGB: background.mixed(with: dark ? .white : .black,
+                                      amount: dark ? 0.10 : 0.045),
+            accentRGB: accent,
+            textRGB: text,
+            secondaryRGB: background.mixed(with: text, amount: 0.52))
+    }
+}
+
+// MARK: - Theme store
+
+final class ThemeStore: ObservableObject {
+    static let shared = ThemeStore()
+
+    static let selectionKey = "soda.themeSelection"
+    static let customAccentKey = "soda.themeCustomAccent"
+    static let customBackgroundKey = "soda.themeCustomBackground"
+    static let systemSelection = "system"
+    static let customSelection = "custom"
+
+    private let defaults: UserDefaults
+
+    /// "system", a preset id, or "custom".
+    @Published var selection: String {
+        didSet { defaults.set(selection, forKey: Self.selectionKey) }
+    }
+    @Published var customAccentHex: String {
+        didSet { defaults.set(customAccentHex, forKey: Self.customAccentKey) }
+    }
+    @Published var customBackgroundHex: String {
+        didSet {
+            defaults.set(customBackgroundHex, forKey: Self.customBackgroundKey)
+        }
+    }
+    /// Fed by the root view while following the system, so the
+    /// palette can pick the cream or vinyl theme.
+    @Published var systemIsDark = false
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        selection = defaults.string(forKey: Self.selectionKey)
+            ?? Self.systemSelection
+        customAccentHex = defaults.string(forKey: Self.customAccentKey)
+            ?? SodaThemes.cream.accentRGB.hex
+        customBackgroundHex = defaults.string(forKey: Self.customBackgroundKey)
+            ?? SodaThemes.cream.backgroundRGB.hex
+    }
+
+    var palette: SodaPalette {
+        switch selection {
+        case Self.customSelection:
+            return SodaThemes.custom(accentHex: customAccentHex,
+                                     backgroundHex: customBackgroundHex)
+        case Self.systemSelection:
+            return systemIsDark ? SodaThemes.vinyl : SodaThemes.cream
+        default:
+            return SodaThemes.preset(id: selection)
+                ?? (systemIsDark ? SodaThemes.vinyl : SodaThemes.cream)
+        }
+    }
+
+    /// A picked theme fixes the scheme; following the system
+    /// leaves it to the device.
+    var preferredScheme: ColorScheme? {
+        selection == Self.systemSelection
+            ? nil : (palette.isDark ? .dark : .light)
+    }
+
+    func select(_ palette: SodaPalette) {
+        selection = palette.id
+    }
+
+    func selectSystem() {
+        selection = Self.systemSelection
+    }
+
+    func setCustomAccent(_ color: Color) {
+        customAccentHex = SodaRGB(color: color).hex
+        selection = Self.customSelection
+    }
+
+    func setCustomBackground(_ color: Color) {
+        customBackgroundHex = SodaRGB(color: color).hex
+        selection = Self.customSelection
+    }
+
+    var customAccentColor: Color {
+        (SodaRGB.parse(customAccentHex) ?? SodaThemes.cream.accentRGB).color
+    }
+
+    var customBackgroundColor: Color {
+        (SodaRGB.parse(customBackgroundHex)
+            ?? SodaThemes.cream.backgroundRGB).color
+    }
+}
+
+// MARK: - Themed surfaces
+
+/// Page background: the theme's fixed colour with a faint accent
+/// wash at the top. No cover-derived colour anywhere.
+struct ThemeBackground: View {
+    @ObservedObject private var store = ThemeStore.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        let palette = store.palette
+        ZStack {
+            palette.background
+            LinearGradient(
+                stops: [
+                    .init(color: palette.accent.opacity(
+                        palette.isDark ? 0.10 : 0.07), location: 0),
+                    .init(color: palette.accent.opacity(0), location: 0.45),
+                ],
+                startPoint: .top, endPoint: .bottom)
+        }
+        .ignoresSafeArea()
+        .animation(SodaMotion.animation(reduceMotion: reduceMotion,
+                                        kind: .theme),
+                   value: palette.id)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct ThemeBackgroundModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background { ThemeBackground() }
+            .scrollContentBackground(.hidden)
+    }
+}
+
+extension View {
+    func themeBackground() -> some View {
+        modifier(ThemeBackgroundModifier())
+    }
+}
+
+/// Form rows sit on the theme card colour so settings and storage
+/// cards match every other surface.
+struct ThemeCardBackground: View {
+    @ObservedObject private var store = ThemeStore.shared
+    var body: some View {
+        store.palette.card
+            .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    func themeCardRow() -> some View {
+        listRowBackground(ThemeCardBackground())
+            .listRowSeparatorTint(Color.primary.opacity(0.08))
+    }
+}
+
+/// Deepened theme gradient for surfaces that keep white controls
+/// (player, car mode, report hero).
+struct ThemeBackdrop: View {
+    @ObservedObject private var store = ThemeStore.shared
+    var body: some View {
+        let palette = store.palette
+        LinearGradient(colors: [palette.playerTop, palette.playerBottom],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Root wrapper: applies the theme's scheme, tint and text colour
+/// to the whole app and keeps the store told about the system
+/// scheme while following it.
+struct ThemedRoot<Content: View>: View {
+    @ObservedObject private var store = ThemeStore.shared
+    @Environment(\.colorScheme) private var scheme
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        content()
+            .tint(store.palette.accent)
+            .foregroundStyle(store.palette.text)
+            .preferredColorScheme(store.preferredScheme)
+            .onAppear { noteSystemScheme() }
+            .onChange(of: scheme) { _ in noteSystemScheme() }
+            .onChange(of: store.selection) { _ in noteSystemScheme() }
+    }
+
+    private func noteSystemScheme() {
+        guard store.selection == ThemeStore.systemSelection else { return }
+        let dark = scheme == .dark
+        if store.systemIsDark != dark {
+            store.systemIsDark = dark
+        }
+    }
+}

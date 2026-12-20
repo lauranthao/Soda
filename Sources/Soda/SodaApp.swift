@@ -6,7 +6,7 @@ struct SodaApp: App {
     @StateObject private var player = Player.shared
     var body: some Scene {
         WindowGroup {
-            Group {
+            ThemedRoot {
                 #if DEBUG
                 if let style = ScreenshotMode.lyricsStyle {
                     ScreenshotModeView(style: style)

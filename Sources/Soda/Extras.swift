@@ -36,13 +36,9 @@ struct CarModeView: View {
         GeometryReader { geo in
             let m = CarMetrics(size: geo.size)
             ZStack {
-                Color.black.ignoresSafeArea()
-                if let song = player.current {
-                    SodaBackdrop(cover: song.cover, blurRadius: 30,
-                                 opacity: 0.55)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .ignoresSafeArea()
-                    LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.55), .black.opacity(0.85)],
+                ThemeBackdrop().ignoresSafeArea()
+                if player.current != nil {
+                    LinearGradient(colors: [.black.opacity(0.20), .black.opacity(0.35), .black.opacity(0.65)],
                                    startPoint: .top, endPoint: .bottom)
                         .ignoresSafeArea()
                 }
@@ -93,6 +89,7 @@ struct CarModeView: View {
                 .frame(width: geo.size.width, height: geo.size.height)
             }
         }
+        .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueue) { carQueue.sodaBottomSheet(.medium) }
     }
@@ -500,7 +497,7 @@ struct OfflineView: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .ambientBackground()
+            .themeBackground()
             .navigationTitle("离线")
         }
     }
@@ -562,7 +559,7 @@ struct RingtoneView: View {
                         }
                     }
                 }
-                .ambientCardRow()
+                .themeCardRow()
 
                 if isLoading {
                     Section {
@@ -572,7 +569,7 @@ struct RingtoneView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    .ambientCardRow()
+                    .themeCardRow()
                 } else if sourceURL == nil {
                     Section {
                         Label("这首歌还没有下载到本地，先下载再截取铃声。",
@@ -595,7 +592,7 @@ struct RingtoneView: View {
                                 .font(.caption).foregroundStyle(.red)
                         }
                     }
-                    .ambientCardRow()
+                    .themeCardRow()
                 } else {
                     Section {
                         trimSlider(title: "开始", value: $start,
@@ -620,7 +617,7 @@ struct RingtoneView: View {
                     } footer: {
                         Text("铃声最长 40 秒。导出后存到文件 App 的「铃声」文件夹；iOS 不能直接设置铃声，需要用 GarageBand 或电脑把文件导入为铃声。")
                     }
-                    .ambientCardRow()
+                    .themeCardRow()
 
                     Section {
                         if let exportedURL {
@@ -651,11 +648,11 @@ struct RingtoneView: View {
                                 .font(.caption).foregroundStyle(.red)
                         }
                     }
-                    .ambientCardRow()
+                    .themeCardRow()
                 }
             }
             .scrollContentBackground(.hidden)
-            .ambientBackground()
+            .themeBackground()
             .navigationTitle("截取铃声")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
