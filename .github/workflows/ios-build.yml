@@ -35,6 +35,10 @@ jobs:
           echo "Picked: $UDID"
           test -n "$UDID"
           echo "id=$UDID" >> "$GITHUB_OUTPUT"
+      - name: Show destinations
+        run: |
+          xcodebuild -project HAoMusic.xcodeproj -scheme HAoMusic -showdestinations 2>&1 | head -n 40 | while IFS= read -r line; do echo "::notice::dest: $line"; done
+          xcrun simctl list runtimes | head -n 20 | while IFS= read -r line; do echo "::notice::runtime: $line"; done
       - name: Build for simulator (unsigned)
         run: |
           set -o pipefail
