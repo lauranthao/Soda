@@ -170,8 +170,13 @@ struct LibraryView: View {
             }
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(item: $route) { route in
-                switch route {
+            // navigationDestination(item:) is iOS 17; deployment is
+            // iOS 16, so drive the same single push with isPresented.
+            .navigationDestination(isPresented: Binding(
+                get: { route != nil },
+                set: { if !$0 { route = nil } }
+            )) {
+                switch route ?? .liked {
                 case .liked:
                     SongListView(title: "我喜欢的音乐", songs: library.liked, live: .liked)
                 case .recent:
