@@ -206,6 +206,41 @@ jobs:
               if p.stat().st_size < 40000:
                   sys.exit(f'screenshot check failed: {p.name} looks blank')
           PYEOF
+      - name: Publish clean screenshots to README and website
+        if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-screenshots]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYEOF'
+          import pathlib, subprocess
+          src = pathlib.Path('/tmp/soda-screenshots')
+          dst = pathlib.Path('docs/screenshots')
+          mapping = {'first-screen-light.png': 'search', 'first-screen-dark.png': 'search-dark'}
+          for style in 'classic karaoke poster turntable glass vinyl'.split():
+              mapping[f'lyrics-{style}.png'] = f'lyrics-{style}'
+          for style in 'classic fullscreen poster turntable glass vinyl'.split():
+              mapping[f'player-{style}.png'] = style
+          rename = {'search': 'search-results', 'import': 'import-playlist', 'poster': 'lyric-poster'}
+          for page in 'onboarding search roam library settings liked recent downloads import artist album playlist comments report diagnostics storage car offline ringtone poster'.split():
+              mapping[f'page-{page}.png'] = rename.get(page, page)
+          assert len(mapping) == 34, len(mapping)
+          for old in dst.glob('*-real.jpg'):
+              old.unlink()
+          for png, name in mapping.items():
+              out = dst / f'{name}-clean.jpg'
+              subprocess.run(['sips', '-z', '1298', '600', '-s', 'format', 'jpeg',
+                              '-s', 'formatOptions', '80', str(src / png),
+                              '--out', str(out)], check=True, capture_output=True)
+          for doc in [pathlib.Path('README.md'), pathlib.Path('docs/index.html'),
+                      pathlib.Path('docs/en/index.html')]:
+              doc.write_text(doc.read_text().replace('-real.jpg', '-clean.jpg'))
+          print('published', len(list(dst.glob('*-clean.jpg'))), 'clean screenshots')
+          PYEOF
+          git config user.name "Soda CI"
+          git config user.email "ci@haostudio.local"
+          git add README.md docs
+          git commit -qm "[skip ci] Publish clean screenshots"
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:main
       - name: Publish screenshots to inspection branch
         if: always()
         env:
