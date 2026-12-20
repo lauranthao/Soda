@@ -27,7 +27,8 @@ jobs:
       - run: flutter pub get
       - name: Analyze
         shell: bash
-        run: flutter analyze 2>&1 | tee analyze.log; test ${PIPESTATUS[0]} -eq 0
+        run: |
+          flutter analyze > analyze.log 2>&1; code=$?; grep -E 'error|warning|info' analyze.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done; exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -57,7 +58,8 @@ jobs:
       - run: flutter pub get
       - name: Build Windows
         shell: bash
-        run: flutter build windows --release 2>&1 | tee windows.log; test ${PIPESTATUS[0]} -eq 0
+        run: |
+          flutter build windows --release > windows.log 2>&1; code=$?; tail -40 windows.log | while IFS= read -r line; do echo "::error::$line"; done; exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:
