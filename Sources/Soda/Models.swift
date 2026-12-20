@@ -1,5 +1,21 @@
 import Foundation
 
+extension URL {
+    /// ATS is not opened globally: every network address the app
+    /// actually loads is upgraded to https at the request entry.
+    /// File URLs and already-secure URLs pass through unchanged.
+    var httpsUpgraded: URL {
+        guard scheme?.lowercased() == "http",
+              var parts = URLComponents(url: self, resolvingAgainstBaseURL: false)
+        else { return self }
+        parts.scheme = "https"
+        return parts.url ?? self
+    }
+    var isLoadableNetworkURL: Bool {
+        scheme?.lowercased() == "https" && host != nil
+    }
+}
+
 enum Platform: String, Codable, CaseIterable {
     case netease, qq, kugou, qishui, bodian, kuwo, migu, spotify, youtube, local
     var name: String {

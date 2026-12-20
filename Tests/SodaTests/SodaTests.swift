@@ -78,3 +78,19 @@ final class NativeSourceConfigTests: XCTestCase {
                        NativeSourceConfig.defaults.version)
     }
 }
+
+final class ATSUpgradeTests: XCTestCase {
+    func testHttpUpgradedToHttps() {
+        let url = URL(string: "http://music.example.com/a.mp3?x=1")!
+        XCTAssertEqual(url.httpsUpgraded.absoluteString,
+                       "https://music.example.com/a.mp3?x=1")
+        XCTAssertTrue(url.httpsUpgraded.isLoadableNetworkURL)
+    }
+    func testHttpsAndFileUnchanged() {
+        let https = URL(string: "https://music.example.com/a.mp3")!
+        XCTAssertEqual(https.httpsUpgraded, https)
+        let file = URL(fileURLWithPath: "/tmp/a.mp3")
+        XCTAssertEqual(file.httpsUpgraded, file)
+        XCTAssertFalse(file.isLoadableNetworkURL)
+    }
+}

@@ -57,7 +57,7 @@ struct NativeSourceUpdate: Sendable {
 /// the published configuration, so a fresh install works before
 /// the first update check.
 struct NativeSourceConfig: Codable, Sendable {
-    var version: Int = 6
+    var version: Int = 7
     var matchTier1Seconds: Int = 5
     var matchTier2Seconds: Int = 8
     var artistMode: String = "exact"
@@ -116,7 +116,7 @@ struct NativeSourceConfig: Codable, Sendable {
         "tx": ["Referer": "https://y.qq.com/"],
         "txLegacy": ["Referer": "https://y.qq.com/portal/player.html"],
         "kw": ["Referer": "https://www.kuwo.cn/"],
-        "mg": ["Referer": "http://music.migu.cn/", "channel": "0146921"],
+        "mg": ["Referer": "https://music.migu.cn/", "channel": "0146921"],
         "bili": ["Referer": "https://www.bilibili.com/"],
     ]
     /// Quality tier names per line group, keyed by the app token.
@@ -1086,7 +1086,10 @@ struct NativeSourceProvider {
         var bases: [String] = []
         let sips = array(reqData["sip"]).compactMap { text($0) }
         for base in sips + config.list("qqCDN", []) {
-            let normalized = base.hasSuffix("/") ? base : base + "/"
+            var normalized = base.hasSuffix("/") ? base : base + "/"
+            if normalized.lowercased().hasPrefix("http://") {
+                normalized = "https://" + normalized.dropFirst("http://".count)
+            }
             if !bases.contains(normalized) { bases.append(normalized) }
         }
         let suffix = purl.hasPrefix("/") ? String(purl.dropFirst()) : purl
@@ -2164,7 +2167,7 @@ struct NativeSourceProvider {
         headers: [String: String] = [:], body: Data? = nil,
         timeout: TimeInterval = 4.5, allowErrorStatus: Bool = false
     ) async throws -> Data {
-        var request = URLRequest(url: url, timeoutInterval: timeout)
+        var request = URLRequest(url: url.httpsUpgraded, timeoutInterval: timeout)
         request.httpMethod = method
         request.httpBody = body
         for (field, value) in headers {

@@ -21,7 +21,7 @@ enum Net {
     }()
     static func json(_ url: URL, method: String = "GET", body: Data? = nil,
                      headers: [String: String] = [:], timeout: TimeInterval = 8) async throws -> [String: Any] {
-        var req = URLRequest(url: url, timeoutInterval: timeout)
+        var req = URLRequest(url: url.httpsUpgraded, timeoutInterval: timeout)
         req.httpMethod = method; req.httpBody = body
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         for (k, v) in NativeSourceConfig.current.headers["net"] ?? [:] {
@@ -47,7 +47,7 @@ enum Net {
     }
     static func text(_ url: URL, headers: [String: String] = [:],
                      timeout: TimeInterval = 12) async throws -> String {
-        var req = URLRequest(url: url, timeoutInterval: timeout)
+        var req = URLRequest(url: url.httpsUpgraded, timeoutInterval: timeout)
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36",
                      forHTTPHeaderField: "User-Agent")
         for (k, v) in NativeSourceConfig.current.headers["netText"] ?? [:] {

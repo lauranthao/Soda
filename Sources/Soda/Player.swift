@@ -1995,7 +1995,7 @@ final class Player: ObservableObject {
 
     private func fetchDownload(_ song: Song, from url: URL) async throws -> Song {
         if url.isFileURL { return song }
-        var request = URLRequest(url: url, timeoutInterval: 120)
+        var request = URLRequest(url: url.httpsUpgraded, timeoutInterval: 120)
         request.setValue(
             "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
             forHTTPHeaderField: "User-Agent")

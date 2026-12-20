@@ -215,7 +215,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
     }
 
     init(remoteURL: URL, songID: String, tier: String, discardExisting: Bool = false) {
-        self.remoteURL = remoteURL
+        self.remoteURL = remoteURL.httpsUpgraded
         let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
         var ext = remoteURL.pathExtension.lowercased()
         if !allowed.contains(ext) { ext = "mp3" }
