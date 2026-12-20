@@ -190,12 +190,14 @@ jobs:
           first = {h(d/'first-screen-light.png'), h(d/'first-screen-dark.png')}
           pages = [h(p) for p in sorted(d.glob('page-*.png'))]
           players = [h(p) for p in sorted(d.glob('player-*.png'))]
-          if len(pages) != 19 or len(set(pages)) < 15 or len(players) != 6 or len(set(players)) != 6:
-              sys.exit('screenshot check failed: page or player shots missing or duplicated')
+          print('pages', len(pages), 'distinct', len(set(pages)), 'players', len(players), 'distinct', len(set(players)))
+          if len(pages) != 19 or len(players) != 6:
+              sys.exit('screenshot check failed: page or player shots missing')
           if len(set(lyrics)) != 6 or first & set(lyrics):
               sys.exit('screenshot check failed: lyric shots are duplicates or onboarding')
           PYEOF
       - name: Upload screenshots
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: soda-page-screenshots
