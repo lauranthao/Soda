@@ -114,6 +114,15 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 
 Tap Update Line Configuration in settings to pull the latest line configuration and check the latency of all seven lines, no reinstall needed. Matching tolerance and racing parameters arrive with the configuration.
 
+## Android and Windows versions
+
+Soda also has an Android version and a Windows version. The code lives in [`flutter/`](flutter/), one Flutter codebase for both, with the same liquid-glass look as the iOS version.
+
+- **Android version**: build the APK with `flutter build apk --release`.
+- **Windows version**: build with `flutter build windows --release`, shipped as a zip.
+
+The Flutter Android Windows GitHub Actions workflow builds the Android APK and the Windows zip automatically.
+
 ## Install
 
 1. Download the latest `Soda.ipa` from [GitHub Releases](https://github.com/lauranthao/Soda/releases).

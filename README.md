@@ -124,6 +124,15 @@ Cruel Summer，六种歌词排版。
 
 在设置中点击「更新线路配置」，即可拉取最新线路配置并检测七条线路延迟，无需重新安装。匹配容差与竞速参数随配置下发。
 
+## 安卓版与 Windows 版
+
+Soda 另有安卓版与 Windows 版，代码在 [`flutter/`](flutter/) 目录，一套 Flutter 代码两端共用，界面照 iOS 版的液态玻璃做。
+
+- **安卓版**：`flutter build apk --release` 打包 APK。
+- **Windows 版**：`flutter build windows --release` 打包，产物压缩为 zip。
+
+GitHub Actions 的 Flutter Android Windows 工作流会自动打包安卓版 APK 与 Windows 版 zip。
+
 ## 安装
 
 1. 前往 [GitHub Releases](https://github.com/lauranthao/Soda/releases) 下载最新版 `Soda.ipa`。
