@@ -197,7 +197,7 @@ jobs:
           pages = [h(p) for p in sorted(d.glob('page-*.png'))]
           players = [h(p) for p in sorted(d.glob('player-*.png'))]
           print('pages', len(pages), 'distinct', len(set(pages)), 'players', len(players), 'distinct', len(set(players)))
-          if len(pages) != 19 or len(players) != 6:
+          if len(pages) != 20 or len(players) != 6:
               sys.exit('screenshot check failed: page or player shots missing')
           if len(set(lyrics)) != 6 or first & set(lyrics):
               sys.exit('screenshot check failed: lyric shots are duplicates or onboarding')
