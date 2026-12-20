@@ -19,7 +19,7 @@ extension PlayerStyleName on PlayerStyle {
       };
 
   String get detail => switch (this) {
-        PlayerStyle.classic => '左对齐大字，当前行浅红强调条',
+        PlayerStyle.classic => '左对齐大字，当前行柔光底衬',
         PlayerStyle.fullscreen => '居中舞台大字，带进度条和下一句提示',
         PlayerStyle.poster => '衬线大字，非当前行缩进，当前行带时间标记',
         PlayerStyle.turntable => '衬线字，左侧金色时间轴节点',
@@ -141,8 +141,8 @@ class _LyricsViewState extends State<LyricsView> {
       Scrollable.ensureVisible(
         ctx,
         alignment: alignment,
-        duration: const Duration(milliseconds: 450),
-        curve: Curves.easeOutCubic,
+        duration: SodaMotion.of(context, SodaMotion.slow),
+        curve: SodaMotion.enter,
       );
       return;
     }
@@ -159,8 +159,8 @@ class _LyricsViewState extends State<LyricsView> {
         Scrollable.ensureVisible(
           c,
           alignment: alignment,
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOutCubic,
+          duration: SodaMotion.of(context, SodaMotion.standard),
+          curve: SodaMotion.enter,
         );
       }
     });
@@ -436,37 +436,36 @@ class _LyricsViewState extends State<LyricsView> {
 
   // ------------------------------ six layouts ----------------------------
 
-  /// 经典: 3pt accent bar, 14 gap, active line in light red.
+  /// 经典: left-aligned large type; the current line rests on a soft
+  /// accent wash (no side bar), inactive lines stay bare.
   Widget _classicLine(
     BuildContext context,
     LyricLine line, {
     required bool isCurrent,
     required double fontSize,
   }) {
-    final tint = Theme.of(context).colorScheme.onSurface;
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Container(
-            width: 3,
-            constraints: const BoxConstraints(minHeight: 30),
-            decoration: BoxDecoration(
-              color: isCurrent ? sodaLight : tint.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: _content(
-              context,
-              line,
-              isCurrent: isCurrent,
-              fontSize: fontSize,
-              style: PlayerStyle.classic,
-            ),
-          ),
-        ],
+    return AnimatedContainer(
+      duration: SodaMotion.of(context, SodaMotion.standard),
+      curve: SodaMotion.enter,
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: isCurrent
+            ? LinearGradient(
+                colors: [
+                  sodaRed.withValues(alpha: 0.13),
+                  sodaRed.withValues(alpha: 0.04),
+                ],
+              )
+            : null,
+      ),
+      child: _content(
+        context,
+        line,
+        isCurrent: isCurrent,
+        fontSize: fontSize,
+        style: PlayerStyle.classic,
       ),
     );
   }
@@ -639,7 +638,9 @@ class _LyricsViewState extends State<LyricsView> {
     );
   }
 
-  /// 毛玻璃: every line on a material card, radius 22, padding 20/14.
+  /// 毛玻璃: every line on a layered glass card, radius 22. The ambient
+  /// wash behind is already blurred, so lines use a gradient fill rather
+  /// than a backdrop filter each — same look, far cheaper to scroll.
   Widget _glassLine(
     BuildContext context,
     LyricLine line, {
@@ -647,35 +648,48 @@ class _LyricsViewState extends State<LyricsView> {
     required double fontSize,
   }) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(22),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          width: double.infinity,
-          padding: EdgeInsets.all(isCurrent ? 20 : 14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(22),
-            color: Colors.white.withValues(
-              alpha:
-                  dark ? (isCurrent ? 0.14 : 0.05) : (isCurrent ? 0.55 : 0.28),
-            ),
-            border: Border.all(
-              color: Colors.white.withValues(
-                alpha:
-                    dark ? (isCurrent ? 0.3 : 0.1) : (isCurrent ? 0.65 : 0.4),
-              ),
-              width: 0.5,
-            ),
-          ),
-          child: _content(
-            context,
-            line,
-            isCurrent: isCurrent,
-            fontSize: fontSize,
-            style: PlayerStyle.glass,
-          ),
+    return AnimatedContainer(
+      duration: SodaMotion.of(context, SodaMotion.standard),
+      curve: SodaMotion.enter,
+      width: double.infinity,
+      padding: EdgeInsets.all(isCurrent ? 20 : 14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? [
+                  Colors.white.withValues(alpha: isCurrent ? 0.16 : 0.07),
+                  Colors.white.withValues(alpha: isCurrent ? 0.07 : 0.03),
+                ]
+              : [
+                  Colors.white.withValues(alpha: isCurrent ? 0.72 : 0.42),
+                  Colors.white.withValues(alpha: isCurrent ? 0.42 : 0.22),
+                ],
         ),
+        border: Border.all(
+          color: isCurrent
+              ? sodaRed.withValues(alpha: 0.20)
+              : Colors.white.withValues(alpha: dark ? 0.10 : 0.45),
+          width: 0.5,
+        ),
+        boxShadow: isCurrent
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: dark ? 0.30 : 0.10),
+                  blurRadius: 20,
+                  offset: const Offset(0, 8),
+                ),
+              ]
+            : null,
+      ),
+      child: _content(
+        context,
+        line,
+        isCurrent: isCurrent,
+        fontSize: fontSize,
+        style: PlayerStyle.glass,
       ),
     );
   }
@@ -820,14 +834,14 @@ class _LyricsViewState extends State<LyricsView> {
           fontSize: fontSize,
         ),
     };
-    final blur = _blur(i, current);
+    final blur = SodaMotion.reduced(context) ? 0.0 : _blur(i, current);
     Widget row = AnimatedOpacity(
-      duration: const Duration(milliseconds: 350),
-      curve: Curves.easeOut,
+      duration: SodaMotion.of(context, SodaMotion.standard),
+      curve: SodaMotion.enter,
       opacity: _opacity(i, current),
       child: AnimatedScale(
-        duration: const Duration(milliseconds: 250),
-        curve: Curves.easeOut,
+        duration: SodaMotion.of(context, SodaMotion.fast),
+        curve: SodaMotion.enter,
         scale: _pressedIndex == i ? 0.96 : (isCurrent || _browsing ? 1 : 0.98),
         alignment: style.centered ? Alignment.center : Alignment.centerLeft,
         child: layout,

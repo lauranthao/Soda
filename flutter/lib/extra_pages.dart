@@ -15,13 +15,29 @@ Widget _extraScaffold(
   return Scaffold(
     extendBodyBehindAppBar: true,
     appBar: AppBar(
-      automaticallyImplyLeading: showBack,
+      automaticallyImplyLeading: false,
       backgroundColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
+      // UI 3.0: glass back capsule, same chrome as the player.
+      leading: showBack
+          ? Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: Glass(
+                radius: 999,
+                child: SodaRoundIconButton(
+                  icon: CupertinoIcons.chevron_left,
+                  size: 19,
+                  semanticLabel: '返回',
+                  onTap: () => Navigator.pop(context),
+                ),
+              ),
+            )
+          : null,
+      leadingWidth: showBack ? 68 : null,
       title: Text(
         title,
-        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+        style: SodaType.headline(Theme.of(context).colorScheme.onSurface),
       ),
       actions: actions,
     ),
@@ -53,7 +69,7 @@ Widget _extraSection(
             ),
           ),
         ),
-        Glass(radius: 18, child: Column(children: children)),
+        SodaSurface(child: Column(children: children)),
       ],
     ),
   );

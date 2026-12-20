@@ -23,6 +23,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 part 'api_extra.dart';
 part 'lyrics_styles.dart';
 part 'extra_pages.dart';
+part 'ui30.dart';
 
 const sodaRed = Color(0xFFD94B43);
 const sodaDeep = Color(0xFFC22E38);
@@ -1161,45 +1162,13 @@ class Glass extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(radius),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: dark
-                  ? [
-                      Colors.white.withValues(alpha: 0.16),
-                      Colors.white.withValues(alpha: 0.06),
-                    ]
-                  : [
-                      Colors.white.withValues(alpha: 0.62),
-                      Colors.white.withValues(alpha: 0.34),
-                    ],
-            ),
-            border: Border.all(
-              color: dark
-                  ? Colors.white.withValues(alpha: 0.14)
-                  : Colors.black.withValues(alpha: 0.07),
-              width: 0.5,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: dark ? 0.35 : 0.10),
-                blurRadius: 18,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: child,
-        ),
-      ),
+    // UI 3.0: floating chrome uses the deep-glass surface. A zero blur
+    // keeps the layered fill and shadow without a backdrop filter.
+    return SodaSurface(
+      radius: radius,
+      padding: padding,
+      blur: blur > 0,
+      child: child,
     );
   }
 }
@@ -1224,8 +1193,11 @@ class AmbientBackground extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Container(
-          color: dark ? const Color(0xFF101112) : const Color(0xFFF6F5F2),
+        // The blurred wash repaints on its own layer, never with content.
+        RepaintBoundary(
+          child: Container(
+            color: dark ? const Color(0xFF101112) : const Color(0xFFF6F5F2),
+          ),
         ),
         if (cover != null && strength > 0.01)
           Opacity(
@@ -1236,6 +1208,8 @@ class AmbientBackground extends StatelessWidget {
             child: Image.network(
               cover!,
               fit: BoxFit.cover,
+              // The wash is blurred to nothing; decode it small.
+              cacheWidth: 320,
               errorBuilder: (_, __, ___) => const SizedBox.shrink(),
             ),
           ),
@@ -1315,10 +1289,15 @@ class Cover extends StatelessWidget {
           children: [
             placeholder,
             if (url != null)
-              Image.network(
-                url!,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+              AnimatedSwitcher(
+                duration: SodaMotion.of(context, SodaMotion.standard),
+                child: Image.network(
+                  url!,
+                  key: ValueKey(url),
+                  fit: BoxFit.cover,
+                  cacheWidth: (size * 3).round().clamp(96, 1200),
+                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                ),
               ),
             DecoratedBox(
               decoration: BoxDecoration(
@@ -1371,95 +1350,93 @@ class SongRow extends StatelessWidget {
     final accent = dark ? sodaAccentDark : sodaRed;
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: outerInset),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: onTap,
-          child: Container(
-            constraints: const BoxConstraints(minHeight: SodaLayout.rowHeight),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: playing
-                ? BoxDecoration(
-                    borderRadius: BorderRadius.circular(14),
-                    gradient: LinearGradient(
-                      colors: [
-                        sodaRed.withValues(alpha: 0.11),
-                        sodaRed.withValues(alpha: 0.04),
-                      ],
-                    ),
-                    border: Border.all(
-                      color: sodaRed.withValues(alpha: 0.18),
-                      width: 0.5,
-                    ),
-                  )
-                : null,
-            child: Row(
-              children: [
-                Cover(url: song.cover, size: SodaLayout.trackArtwork),
-                const SizedBox(width: SodaLayout.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        song.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w500,
-                          letterSpacing: -0.2,
-                          color: playing ? accent : scheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        song.artist,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
+      child: SodaPressable(
+        radius: 14,
+        onTap: onTap,
+        semanticLabel: '${song.name}，${song.artist}',
+        child: Container(
+          constraints: const BoxConstraints(minHeight: SodaLayout.rowHeight),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: playing
+              ? BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  gradient: LinearGradient(
+                    colors: [
+                      sodaRed.withValues(alpha: 0.11),
+                      sodaRed.withValues(alpha: 0.04),
                     ],
                   ),
-                ),
-                const SizedBox(width: SodaLayout.sm),
-                if (trailing != null)
-                  trailing!
-                else if (playing)
-                  Icon(CupertinoIcons.waveform, size: 14, color: accent)
-                else
-                  Text(
-                    song.durationText,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
-                    ),
+                  border: Border.all(
+                    color: sodaRed.withValues(alpha: 0.18),
+                    width: 0.5,
                   ),
-                if (onLike != null)
-                  SizedBox(
-                    width: 36,
-                    height: SodaLayout.touchTarget,
-                    child: IconButton(
-                      padding: EdgeInsets.zero,
-                      onPressed: onLike,
-                      icon: Icon(
-                        liked == true
-                            ? CupertinoIcons.heart_fill
-                            : CupertinoIcons.heart,
-                        size: 19,
-                        color: liked == true ? accent : scheme.onSurfaceVariant,
+                )
+              : null,
+          child: Row(
+            children: [
+              Cover(url: song.cover, size: SodaLayout.trackArtwork),
+              const SizedBox(width: SodaLayout.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      song.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w500,
+                        letterSpacing: -0.2,
+                        color: playing ? accent : scheme.onSurface,
                       ),
                     ),
+                    const SizedBox(height: 2),
+                    Text(
+                      song.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: SodaLayout.sm),
+              if (trailing != null)
+                trailing!
+              else if (playing)
+                SodaEqualizer(color: accent)
+              else
+                Text(
+                  song.durationText,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.75),
                   ),
-              ],
-            ),
+                ),
+              if (onLike != null)
+                SizedBox(
+                  width: 36,
+                  height: SodaLayout.touchTarget,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: onLike,
+                    icon: Icon(
+                      liked == true
+                          ? CupertinoIcons.heart_fill
+                          : CupertinoIcons.heart,
+                      size: 19,
+                      color: liked == true ? accent : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
       ),
@@ -1539,19 +1516,16 @@ class QuickAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final scheme = Theme.of(context).colorScheme;
-    return Material(
-      color: scheme.surface.withValues(alpha: 0.88),
-      borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
-        onTap: onTap,
+    return SodaPressable(
+      radius: SodaLayout.cardRadius,
+      onTap: onTap,
+      semanticLabel: title,
+      child: SodaSurface(
+        hoverLift: true,
+        accented: emphasized,
         child: Container(
           constraints: const BoxConstraints(minHeight: 112),
           padding: const EdgeInsets.all(SodaLayout.lg),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
-            border: Border.all(color: scheme.outline, width: 0.5),
-          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1636,41 +1610,42 @@ class SodaChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final fg = selected ? Colors.white : scheme.onSurface;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(999),
-        onTap: onTap,
-        child: Container(
-          constraints: const BoxConstraints(minHeight: SodaLayout.touchTarget),
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            gradient: selected ? sodaGradient : null,
-            color: selected ? null : scheme.surface.withValues(alpha: 0.9),
-            border: Border.all(
-              color: selected ? Colors.transparent : scheme.outline,
-              width: 0.5,
-            ),
+    return SodaPressable(
+      radius: 999,
+      onTap: onTap,
+      semanticLabel: title,
+      selected: selected,
+      child: AnimatedContainer(
+        duration: SodaMotion.of(context, SodaMotion.fast),
+        curve: SodaMotion.enter,
+        constraints: const BoxConstraints(minHeight: SodaLayout.touchTarget),
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(999),
+          gradient: selected ? sodaGradient : null,
+          color: selected ? null : scheme.surface.withValues(alpha: 0.9),
+          border: Border.all(
+            color: selected ? Colors.transparent : scheme.outline,
+            width: 0.5,
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icon != null) ...[
-                Icon(icon, size: 13, color: fg),
-                const SizedBox(width: 6),
-              ],
-              Text(
-                title,
-                maxLines: 1,
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w500,
-                  color: fg,
-                ),
-              ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 13, color: fg),
+              const SizedBox(width: 6),
             ],
-          ),
+            Text(
+              title,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+                color: fg,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1703,18 +1678,14 @@ class ResultCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
           SodaLayout.inset, 0, SodaLayout.inset, SodaLayout.sm),
-      child: Material(
-        color: scheme.surface.withValues(alpha: 0.88),
-        borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
-          onTap: onTap,
+      child: SodaPressable(
+        radius: SodaLayout.cardRadius,
+        onTap: onTap,
+        semanticLabel: '$title，$subtitle',
+        child: SodaSurface(
+          hoverLift: true,
           child: Container(
             padding: const EdgeInsets.all(SodaLayout.md),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
-              border: Border.all(color: scheme.outline, width: 0.5),
-            ),
             child: Row(
               children: [
                 Cover(
@@ -1855,55 +1826,53 @@ class PlayShuffleActions extends StatelessWidget {
       required bool primary,
     }) {
       return Expanded(
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: onTap,
-            child: Container(
-              height: 54,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(999),
-                gradient: primary ? sodaGradient : null,
-                color: primary ? null : scheme.surface.withValues(alpha: 0.88),
-                border: Border.all(
+        child: SodaPressable(
+          radius: 999,
+          onTap: onTap,
+          semanticLabel: label,
+          child: Container(
+            height: 54,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(999),
+              gradient: primary ? sodaGradient : null,
+              color: primary ? null : scheme.surface.withValues(alpha: 0.88),
+              border: Border.all(
+                color: primary
+                    ? Colors.white.withValues(alpha: 0.28)
+                    : scheme.outline,
+                width: 0.5,
+              ),
+              boxShadow: [
+                BoxShadow(
                   color: primary
-                      ? Colors.white.withValues(alpha: 0.28)
-                      : scheme.outline,
-                  width: 0.5,
+                      ? sodaRed.withValues(alpha: 0.22)
+                      : Colors.black.withValues(alpha: 0.10),
+                  blurRadius: primary ? 10 : 8,
+                  offset: Offset(0, primary ? 4 : 3),
                 ),
-                boxShadow: [
-                  BoxShadow(
+              ],
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon,
+                    size: 17,
                     color: primary
-                        ? sodaRed.withValues(alpha: 0.22)
-                        : Colors.black.withValues(alpha: 0.10),
-                    blurRadius: primary ? 10 : 8,
-                    offset: Offset(0, primary ? 4 : 3),
+                        ? Colors.white
+                        : (dark ? sodaAccentDark : sodaRed)),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.2,
+                    color: primary
+                        ? Colors.white
+                        : (dark ? sodaAccentDark : sodaRed),
                   ),
-                ],
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(icon,
-                      size: 17,
-                      color: primary
-                          ? Colors.white
-                          : (dark ? sodaAccentDark : sodaRed)),
-                  const SizedBox(width: 6),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.2,
-                      color: primary
-                          ? Colors.white
-                          : (dark ? sodaAccentDark : sodaRed),
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         ),
@@ -2000,6 +1969,53 @@ class _SodaAppState extends State<SodaApp> {
       useMaterial3: true,
       brightness: brightness,
       colorScheme: scheme,
+      // UI 3.0: one type ramp everywhere, visible keyboard focus,
+      // quiet hover, deep-glass sheets and snackbars.
+      textTheme: TextTheme(
+        displaySmall: SodaType.largeTitle(scheme.onSurface),
+        titleLarge: SodaType.title(scheme.onSurface),
+        titleMedium: SodaType.headline(scheme.onSurface),
+        bodyLarge: SodaType.body(scheme.onSurface),
+        bodyMedium: SodaType.body(scheme.onSurface),
+        bodySmall: SodaType.footnote(scheme.onSurfaceVariant),
+        labelSmall: SodaType.caption(scheme.onSurfaceVariant),
+      ),
+      focusColor: sodaRed.withValues(alpha: 0.16),
+      hoverColor: scheme.onSurface.withValues(alpha: 0.045),
+      highlightColor: sodaRed.withValues(alpha: 0.08),
+      splashColor: sodaRed.withValues(alpha: 0.10),
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: dark ? const Color(0xFF1E2023) : Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(SodaLayout.sheetRadius),
+          ),
+        ),
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor:
+            dark ? const Color(0xFF2A2C30) : const Color(0xFF232428),
+        contentTextStyle: const TextStyle(color: Colors.white, fontSize: 14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+      ),
+      scrollbarTheme: ScrollbarThemeData(
+        thumbColor: WidgetStateProperty.all(
+          scheme.onSurface.withValues(alpha: 0.28),
+        ),
+        radius: const Radius.circular(999),
+        thickness: WidgetStateProperty.all(5),
+      ),
       scaffoldBackgroundColor:
           dark ? const Color(0xFF101112) : const Color(0xFFF6F5F2),
       fontFamilyFallback: const ['Microsoft YaHei UI', 'PingFang SC'],
@@ -2037,6 +2053,9 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> {
   int tab = 0;
+  bool queueOpen = false;
+
+  void _select(int i) => setState(() => tab = i);
 
   @override
   Widget build(BuildContext context) {
@@ -2053,8 +2072,8 @@ class _ShellState extends State<Shell> {
       RoamPage(
         store: widget.store,
         player: widget.player,
-        onSearch: () => setState(() => tab = 0),
-        onLibrary: () => setState(() => tab = 2),
+        onSearch: () => _select(0),
+        onLibrary: () => _select(2),
       ),
       LibraryPage(store: widget.store, player: widget.player),
       SettingsPage(store: widget.store, player: widget.player),
@@ -2062,70 +2081,107 @@ class _ShellState extends State<Shell> {
     return AnimatedBuilder(
       animation: widget.player,
       builder: (context, _) {
-        return Scaffold(
-          body: AmbientBackground(
-            cover: widget.player.current?.cover,
-            intensity: widget.store.ambient,
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: Padding(
-                    padding: EdgeInsets.only(
-                      bottom: widget.player.current == null ? 84 : 148,
-                    ),
-                    child: AdaptiveContent(
-                      child: SafeArea(
-                        bottom: false,
-                        child: IndexedStack(index: tab, children: pages),
-                      ),
-                    ),
-                  ),
-                ),
-                // Mini player + tab capsule: inset 16 on phones,
-                // capped at the content width and centred on
-                // wide windows instead of stretching full width.
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 12,
-                  child: AdaptiveContent(
-                    shrinkHeight: true,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
+        final player = widget.player;
+        return CallbackShortcuts(
+          // Desktop keyboard: Ctrl+K search, Ctrl+1..4 tabs, media keys.
+          // Plain keys are left alone so text fields keep working.
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
+                _select(0),
+            for (var i = 0; i < 4; i++)
+              SingleActivator(
+                [
+                  LogicalKeyboardKey.digit1,
+                  LogicalKeyboardKey.digit2,
+                  LogicalKeyboardKey.digit3,
+                  LogicalKeyboardKey.digit4,
+                ][i],
+                control: true,
+              ): () => _select(i),
+            const SingleActivator(LogicalKeyboardKey.mediaPlayPause):
+                player.toggle,
+            const SingleActivator(LogicalKeyboardKey.mediaTrackNext): () =>
+                player.next(),
+            const SingleActivator(LogicalKeyboardKey.mediaTrackPrevious):
+                player.previous,
+          },
+          child: Focus(
+            autofocus: true,
+            child: PopScope(
+              // Android back: leave the queue / return to search first,
+              // only exit the app from the search tab.
+              canPop: tab == 0 && !queueOpen,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop) return;
+                if (queueOpen) {
+                  setState(() => queueOpen = false);
+                } else if (tab != 0) {
+                  _select(0);
+                }
+              },
+              child: Scaffold(
+                body: AmbientBackground(
+                  cover: player.current?.cover,
+                  intensity: widget.store.ambient,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final layout =
+                          SodaBreakpoints.layoutFor(constraints.maxWidth);
+                      final sideNav = SodaBreakpoints.usesSideNav(layout);
+                      final showQueue = sideNav && queueOpen;
+                      final content = _contentColumn(
+                        context,
+                        pages: pages,
+                        layout: layout,
+                        sideNav: sideNav,
+                      );
+                      if (!sideNav) return content;
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (widget.player.current != null) ...[
-                            MiniPlayer(
-                                store: widget.store, player: widget.player),
-                            const SizedBox(height: SodaLayout.sm),
-                          ],
-                          Glass(
-                            radius: 999,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: SodaLayout.sm,
-                              vertical: 6,
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceAround,
-                              children: [
-                                _navItem(0, CupertinoIcons.search, '搜索'),
-                                _navItem(
-                                    1,
-                                    CupertinoIcons.dot_radiowaves_left_right,
-                                    '漫游'),
-                                _navItem(
-                                    2, CupertinoIcons.music_note_list, '资料库'),
-                                _navItem(3, CupertinoIcons.gear, '设置'),
-                              ],
+                          SizedBox(
+                            width: SodaBreakpoints.sideNavWidth,
+                            child: SafeArea(
+                              right: false,
+                              child: SodaSideNav(
+                                tab: tab,
+                                onSelect: _select,
+                                queueOpen: queueOpen,
+                                queueCount: player.queue.length,
+                                onToggleQueue: () =>
+                                    setState(() => queueOpen = !queueOpen),
+                              ),
                             ),
                           ),
+                          Expanded(child: content),
+                          AnimatedContainer(
+                            duration:
+                                SodaMotion.of(context, SodaMotion.standard),
+                            curve: SodaMotion.enter,
+                            width:
+                                showQueue ? SodaBreakpoints.queuePanelWidth : 0,
+                            child: showQueue
+                                ? SafeArea(
+                                    left: false,
+                                    child: SodaQueuePanel(
+                                      songs: player.queue,
+                                      currentIndex: player.index,
+                                      playing: player.playing,
+                                      onTapSong: (i) =>
+                                          player.playQueue(player.queue, i),
+                                      onRemove: player.removeFromQueue,
+                                      onClose: () =>
+                                          setState(() => queueOpen = false),
+                                    ),
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
                         ],
-                      ),
-                    ),
+                      );
+                    },
                   ),
                 ),
-              ],
+              ),
             ),
           ),
         );
@@ -2133,32 +2189,127 @@ class _ShellState extends State<Shell> {
     );
   }
 
-  Widget _navItem(int i, IconData icon, String label) {
+  Widget _contentColumn(
+    BuildContext context, {
+    required List<Widget> pages,
+    required SodaShellLayout layout,
+    required bool sideNav,
+  }) {
+    final player = widget.player;
+    final hasSong = player.current != null;
+    // Bottom chrome height: capsule (+ mini player) on compact,
+    // mini player alone when the side nav carries navigation.
+    final bottomInset =
+        sideNav ? (hasSong ? 84.0 : 16.0) : (hasSong ? 148.0 : 84.0);
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Padding(
+            padding: EdgeInsets.only(bottom: bottomInset),
+            child: AdaptiveContent(
+              maxWidth: SodaBreakpoints.contentMaxWidth(layout),
+              child: SafeArea(
+                bottom: false,
+                child: IndexedStack(
+                  index: tab,
+                  children: [
+                    for (var i = 0; i < pages.length; i++)
+                      AnimatedOpacity(
+                        opacity: tab == i ? 1 : 0,
+                        duration: SodaMotion.of(context, SodaMotion.fast),
+                        curve: SodaMotion.enter,
+                        child: pages[i],
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 12,
+          child: AdaptiveContent(
+            shrinkHeight: true,
+            maxWidth: SodaBreakpoints.contentMaxWidth(layout),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (hasSong) ...[
+                    MiniPlayer(store: widget.store, player: player),
+                    if (!sideNav) const SizedBox(height: SodaLayout.sm),
+                  ],
+                  if (!sideNav)
+                    Glass(
+                      radius: 999,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: SodaLayout.sm,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceAround,
+                        children: [
+                          for (var i = 0; i < sodaNavDestinations.length; i++)
+                            _navItem(i),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _navItem(int i) {
+    final destination = sodaNavDestinations[i];
     final selected = tab == i;
-    final color =
-        selected ? sodaRed : Theme.of(context).colorScheme.onSurfaceVariant;
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: () => setState(() => tab = i),
-      child: Container(
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final color = selected
+        ? (dark ? sodaAccentDark : sodaRed)
+        : Theme.of(context).colorScheme.onSurfaceVariant;
+    return SodaPressable(
+      radius: 999,
+      onTap: () => _select(i),
+      semanticLabel: destination.label,
+      selected: selected,
+      child: AnimatedContainer(
+        duration: SodaMotion.of(context, SodaMotion.fast),
+        curve: SodaMotion.enter,
         constraints: const BoxConstraints(minWidth: 64),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(999),
-          color:
-              selected ? sodaRed.withValues(alpha: 0.14) : Colors.transparent,
+          gradient: selected
+              ? LinearGradient(
+                  colors: [
+                    sodaRed.withValues(alpha: 0.16),
+                    sodaRed.withValues(alpha: 0.07),
+                  ],
+                )
+              : null,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 22, color: color),
+            AnimatedScale(
+              scale: selected ? 1.08 : 1,
+              duration: SodaMotion.of(context, SodaMotion.fast),
+              curve: SodaMotion.enter,
+              child: Icon(destination.icon, size: 22, color: color),
+            ),
             const SizedBox(height: 2),
             Text(
-              label,
+              destination.label,
               style: TextStyle(
                 fontSize: 10,
                 color: color,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
               ),
             ),
           ],
@@ -2191,25 +2342,14 @@ class MiniPlayer extends StatelessWidget {
           ),
         );
     Widget control(IconData icon, double size, VoidCallback onPressed,
-        {bool circled = false, Color? color}) {
-      return SizedBox(
-        width: SodaLayout.touchTarget,
-        height: SodaLayout.touchTarget,
-        child: IconButton(
-          padding: EdgeInsets.zero,
-          onPressed: onPressed,
-          icon: Container(
-            width: SodaLayout.touchTarget,
-            height: SodaLayout.touchTarget,
-            decoration: circled
-                ? BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: scheme.onSurface.withValues(alpha: 0.08),
-                  )
-                : null,
-            child: Icon(icon, size: size, color: color ?? scheme.onSurface),
-          ),
-        ),
+        {bool circled = false, Color? color, String? label}) {
+      return SodaRoundIconButton(
+        icon: icon,
+        size: size,
+        filled: circled,
+        color: color,
+        semanticLabel: label,
+        onTap: onPressed,
       );
     }
 
@@ -2222,14 +2362,19 @@ class MiniPlayer extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(999),
+                  child: SodaPressable(
+                    radius: 999,
                     onTap: open,
+                    semanticLabel: '打开播放页：${song.name}',
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Cover(url: song.cover, size: 30, radius: 9),
                         const SizedBox(width: SodaLayout.sm),
+                        if (player.playing) ...[
+                          const SodaEqualizer(),
+                          const SizedBox(width: SodaLayout.sm),
+                        ],
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -2264,7 +2409,7 @@ class MiniPlayer extends StatelessWidget {
                 ),
                 const SizedBox(width: SodaLayout.xs),
                 control(CupertinoIcons.backward_fill, 15, player.previous,
-                    color: scheme.onSurfaceVariant),
+                    color: scheme.onSurfaceVariant, label: '上一首'),
                 control(
                   player.buffering
                       ? CupertinoIcons.hourglass
@@ -2274,9 +2419,10 @@ class MiniPlayer extends StatelessWidget {
                   16,
                   player.toggle,
                   circled: true,
+                  label: player.playing ? '暂停' : '播放',
                 ),
                 control(CupertinoIcons.forward_fill, 15, () => player.next(),
-                    color: scheme.onSurfaceVariant),
+                    color: scheme.onSurfaceVariant, label: '下一首'),
               ],
             ),
           ),
@@ -2284,25 +2430,7 @@ class MiniPlayer extends StatelessWidget {
             left: 14,
             right: 14,
             bottom: 3,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: SizedBox(
-                height: 3,
-                child: Stack(
-                  children: [
-                    Container(
-                      color: scheme.onSurface.withValues(alpha: 0.16),
-                    ),
-                    FractionallySizedBox(
-                      widthFactor: progress,
-                      child: Container(
-                        decoration: const BoxDecoration(gradient: sodaGradient),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            child: SodaProgressLine(progress: progress),
           ),
         ],
       ),
@@ -2331,55 +2459,57 @@ class PageHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(
-          SodaLayout.inset, SodaLayout.sm, SodaLayout.inset, 0),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (eyebrow != null) ...[
+    return FadeSlideIn(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(
+            SodaLayout.inset, SodaLayout.sm, SodaLayout.inset, 0),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (eyebrow != null) ...[
+                    Text(
+                      eyebrow!.toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.6,
+                        color: dark ? sodaAccentDark : sodaRed,
+                      ),
+                    ),
+                    const SizedBox(height: SodaLayout.xs),
+                  ],
                   Text(
-                    eyebrow!.toUpperCase(),
-                    style: TextStyle(
-                      fontSize: 12,
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 34,
                       fontWeight: FontWeight.w700,
-                      letterSpacing: 1.6,
-                      color: dark ? sodaAccentDark : sodaRed,
+                      letterSpacing: -0.8,
+                      height: 1.12,
                     ),
                   ),
-                  const SizedBox(height: SodaLayout.xs),
-                ],
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 34,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.8,
-                    height: 1.12,
-                  ),
-                ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: SodaLayout.xs),
-                  Text(
-                    subtitle!,
-                    maxLines: 2,
-                    style: TextStyle(
-                      fontSize: 15,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  if (subtitle != null) ...[
+                    const SizedBox(height: SodaLayout.xs),
+                    Text(
+                      subtitle!,
+                      maxLines: 2,
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          if (trailing != null) trailing!,
-        ],
+            if (trailing != null) trailing!,
+          ],
+        ),
       ),
     );
   }
@@ -2846,6 +2976,7 @@ class SearchPage extends StatefulWidget {
 
 class _SearchPageState extends State<SearchPage> {
   final controller = TextEditingController();
+  bool searchFocused = false;
   List<Song> results = [];
   SearchBundle? bundle;
   String category = '单曲';
@@ -2924,56 +3055,77 @@ class _SearchPageState extends State<SearchPage> {
         const SizedBox(height: SodaLayout.md),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
-          child: Container(
-            height: 40,
+          child: AnimatedContainer(
+            duration: SodaMotion.of(context, SodaMotion.fast),
+            curve: SodaMotion.enter,
+            height: 48,
             decoration: BoxDecoration(
-              color: scheme.onSurface.withValues(alpha: 0.06),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: TextField(
-              controller: controller,
-              textInputAction: TextInputAction.search,
-              style: const TextStyle(fontSize: 17),
-              decoration: InputDecoration(
-                hintText: '搜索歌曲、歌手、专辑、歌单',
-                hintStyle: TextStyle(
-                  fontSize: 17,
-                  color: scheme.onSurfaceVariant,
-                ),
-                prefixIcon: Icon(
-                  CupertinoIcons.search,
-                  size: 17,
-                  color: scheme.onSurfaceVariant,
-                ),
-                suffixIcon: controller.text.isEmpty
-                    ? null
-                    : IconButton(
-                        icon: Icon(
-                          CupertinoIcons.xmark_circle_fill,
-                          size: 17,
-                          color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                        ),
-                        onPressed: () {
-                          controller.clear();
-                          setState(() {
-                            results = [];
-                            bundle = null;
-                            error = null;
-                          });
-                        },
-                      ),
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 9),
+              color: scheme.surface.withValues(alpha: dark ? 0.10 : 0.72),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: searchFocused
+                    ? accent.withValues(alpha: 0.65)
+                    : scheme.onSurface.withValues(alpha: 0.08),
+                width: searchFocused ? 1.5 : 0.5,
               ),
-              onChanged: (value) {
-                setState(() {});
-                debounce?.cancel();
-                debounce = Timer(
-                  const Duration(milliseconds: 450),
-                  () => runSearch(value),
-                );
-              },
-              onSubmitted: runSearch,
+              boxShadow: searchFocused
+                  ? [
+                      BoxShadow(
+                        color: sodaRed.withValues(alpha: 0.16),
+                        blurRadius: 16,
+                        offset: const Offset(0, 5),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Focus(
+              onFocusChange: (value) => setState(() => searchFocused = value),
+              child: TextField(
+                controller: controller,
+                textInputAction: TextInputAction.search,
+                style: const TextStyle(fontSize: 17),
+                decoration: InputDecoration(
+                  hintText: '搜索歌曲、歌手、专辑、歌单',
+                  hintStyle: TextStyle(
+                    fontSize: 17,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  prefixIcon: Icon(
+                    CupertinoIcons.search,
+                    size: 17,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  suffixIcon: controller.text.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: Icon(
+                            CupertinoIcons.xmark_circle_fill,
+                            size: 17,
+                            color:
+                                scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                          ),
+                          onPressed: () {
+                            controller.clear();
+                            setState(() {
+                              results = [];
+                              bundle = null;
+                              error = null;
+                            });
+                          },
+                        ),
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 9),
+                ),
+                onChanged: (value) {
+                  setState(() {});
+                  debounce?.cancel();
+                  debounce = Timer(
+                    const Duration(milliseconds: 450),
+                    () => runSearch(value),
+                  );
+                },
+                onSubmitted: runSearch,
+              ),
             ),
           ),
         ),
@@ -2984,7 +3136,7 @@ class _SearchPageState extends State<SearchPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      CircularProgressIndicator(color: sodaRed),
+                      SodaEqualizer(),
                       SizedBox(height: SodaLayout.md),
                       Text('搜索中'),
                     ],
@@ -3934,407 +4086,425 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: '音质、播放、外观和数据都在这里。',
             ),
             const SizedBox(height: SodaLayout.lg),
-            _group(context, '音质', CupertinoIcons.waveform, [
-              ListTile(
-                title: const Text('播放音质'),
-                subtitle: Text(store.quality.detail),
-                trailing: qualityPicker(store.quality, (q) {
-                  store.quality = q;
-                  store.save();
-                }),
-              ),
-              ListTile(
-                title: const Text('下载音质'),
-                trailing: qualityPicker(store.downloadQuality, (q) {
-                  store.downloadQuality = q;
-                  store.save();
-                }),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: Text(
-                  '这首歌拿不到所选音质时自动降到能播的档，不会把低档冒充高档。',
-                  style:
-                      TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            SodaTwoColumn(children: [
+              _group(context, '音质', CupertinoIcons.waveform, [
+                ListTile(
+                  title: const Text('播放音质'),
+                  subtitle: Text(store.quality.detail),
+                  trailing: qualityPicker(store.quality, (q) {
+                    store.quality = q;
+                    store.save();
+                  }),
                 ),
-              ),
-            ]),
-            _group(context, '播放', CupertinoIcons.play_circle_fill, [
-              SwitchListTile(
-                title: const Text('歌词翻译'),
-                value: store.showTranslation,
-                onChanged: (v) {
-                  store.showTranslation = v;
-                  store.save();
-                },
-              ),
-              SwitchListTile(
-                title: const Text('歌词罗马音'),
-                value: store.showRomaji,
-                onChanged: (v) {
-                  store.showRomaji = v;
-                  store.save();
-                },
-              ),
-              ListTile(
-                title: const Text('睡眠定时'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    valueText(player.sleepEndsAt == null
-                        ? (player.sleepAfterSong ? '播完这首停' : '关')
-                        : '到点自动暂停'),
-                    PopupMenuButton<int>(
-                      onSelected: (m) => player.setSleepTimer(m == 0 ? null : m,
-                          afterSong: m == -1),
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 15, child: Text('15 分钟')),
-                        PopupMenuItem(value: 30, child: Text('30 分钟')),
-                        PopupMenuItem(value: 60, child: Text('60 分钟')),
-                        PopupMenuItem(value: -1, child: Text('播完这首停')),
-                        PopupMenuItem(value: 0, child: Text('取消定时')),
-                      ],
-                    ),
-                  ],
+                ListTile(
+                  title: const Text('下载音质'),
+                  trailing: qualityPicker(store.downloadQuality, (q) {
+                    store.downloadQuality = q;
+                    store.save();
+                  }),
                 ),
-              ),
-              ListTile(
-                title: const Text('音效'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [valueText(store.eqPreset), chevron()],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: Text(
+                    '这首歌拿不到所选音质时自动降到能播的档，不会把低档冒充高档。',
+                    style:
+                        TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                  ),
                 ),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => EqPage(store: store, player: player))),
-              ),
-            ]),
-            _group(context, '外观', CupertinoIcons.paintbrush_fill, [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('播放器样式', style: TextStyle(fontSize: 17)),
-                    const SizedBox(height: 10),
-                    GridView.count(
-                      crossAxisCount: 3,
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      mainAxisSpacing: 10,
-                      crossAxisSpacing: 10,
-                      childAspectRatio: 1.05,
-                      children: [
-                        for (final v in PlayerStyle.values)
-                          InkWell(
-                            borderRadius:
-                                BorderRadius.circular(SodaLayout.cardRadius),
-                            onTap: () {
-                              store.style = v;
-                              store.save();
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(vertical: 8),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(
-                                    SodaLayout.cardRadius),
-                                color: store.style == v
-                                    ? sodaAccentSoft.withValues(alpha: 0.7)
-                                    : scheme.onSurface.withValues(alpha: 0.04),
-                                border: Border.all(
-                                  color: store.style == v
-                                      ? sodaRed
-                                      : scheme.onSurface
-                                          .withValues(alpha: 0.08),
-                                  width: store.style == v ? 1.5 : 0.5,
-                                ),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Container(
-                                    height: 44,
-                                    margin: const EdgeInsets.symmetric(
-                                        horizontal: 10),
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(12),
-                                      gradient: sodaGradient,
-                                    ),
-                                    child: const Icon(
-                                      CupertinoIcons.music_note,
-                                      color: Colors.white,
-                                      size: 20,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    v.label,
-                                    maxLines: 1,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: store.style == v
-                                          ? FontWeight.w700
-                                          : FontWeight.w400,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              ListTile(
-                title: const Text('深色模式'),
-                trailing: DropdownButton<ThemeMode>(
-                  value: store.themeMode,
-                  underline: const SizedBox.shrink(),
-                  style:
-                      TextStyle(fontSize: 17, color: scheme.onSurfaceVariant),
-                  items: const [
-                    DropdownMenuItem(
-                        value: ThemeMode.system, child: Text('跟随系统')),
-                    DropdownMenuItem(value: ThemeMode.light, child: Text('浅色')),
-                    DropdownMenuItem(value: ThemeMode.dark, child: Text('深色')),
-                  ],
-                  onChanged: (mode) {
-                    if (mode == null) return;
-                    store.themeMode = mode;
+              ]),
+              _group(context, '播放', CupertinoIcons.play_circle_fill, [
+                SwitchListTile(
+                  title: const Text('歌词翻译'),
+                  value: store.showTranslation,
+                  onChanged: (v) {
+                    store.showTranslation = v;
                     store.save();
                   },
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Text('环境色强度', style: TextStyle(fontSize: 17)),
-                        const Spacer(),
-                        valueText(store.ambient < 0.01
-                            ? '关'
-                            : '${(store.ambient * 100).round()}%'),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Text('关',
-                            style: TextStyle(
-                                fontSize: 12, color: scheme.onSurfaceVariant)),
-                        Expanded(
-                          child: Slider(
-                            value: store.ambient,
-                            divisions: 20,
-                            onChanged: (v) {
-                              store.ambient = v;
-                              store.save();
-                            },
-                          ),
-                        ),
-                        Text('强',
-                            style: TextStyle(
-                                fontSize: 12, color: scheme.onSurfaceVariant)),
-                      ],
-                    ),
-                    Text(
-                      '整页淡色渐变跟着正在播放歌曲的封面变色，拉到最左关闭。',
-                      style: TextStyle(
-                          fontSize: 12, color: scheme.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Text('歌词字号', style: TextStyle(fontSize: 17)),
-                        const Spacer(),
-                        valueText('${(store.lyricScale * 100).round()}%'),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        Text('小',
-                            style: TextStyle(
-                                fontSize: 12, color: scheme.onSurfaceVariant)),
-                        Expanded(
-                          child: Slider(
-                            value: store.lyricScale,
-                            min: 0.8,
-                            max: 1.6,
-                            divisions: 16,
-                            onChanged: (v) {
-                              store.lyricScale = v;
-                              store.save();
-                            },
-                          ),
-                        ),
-                        Text('大',
-                            style: TextStyle(
-                                fontSize: 12, color: scheme.onSurfaceVariant)),
-                      ],
-                    ),
-                    Text(
-                      '歌词预览这一行',
-                      maxLines: 1,
-                      style: TextStyle(
-                        fontSize: 20 * store.lyricScale,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ]),
-            _group(
-                context, '解析服务', CupertinoIcons.antenna_radiowaves_left_right, [
-              ListTile(
-                title: const Text('更新线路配置'),
-                trailing: chevron(),
-                onTap: () async {
-                  try {
-                    final v = await ApiExtra.updateLineConfig();
-                    store.lineConfigVersion = v;
+                SwitchListTile(
+                  title: const Text('歌词罗马音'),
+                  value: store.showRomaji,
+                  onChanged: (v) {
+                    store.showRomaji = v;
                     store.save();
-                    if (context.mounted) toast(context, '线路配置已更新 $v');
-                  } catch (_) {
-                    if (context.mounted) toast(context, '更新失败，稍后再试');
-                  }
-                },
-              ),
-              ListTile(
-                title: Text('配置版本',
-                    style: TextStyle(color: scheme.onSurfaceVariant)),
-                trailing: valueText('v${store.lineConfigVersion}'),
-              ),
-              ListTile(
-                title: const Text('一键换线'),
-                subtitle: const Text('当前歌播不了时换条线路播'),
-                onTap: () {
-                  final c = player.current;
-                  if (c != null) {
-                    player.playQueue(player.queue, player.index);
-                  }
-                },
-              ),
-            ]),
-            _group(context, '通用', CupertinoIcons.gear_alt_fill, [
-              ListTile(
-                title: const Text('存储空间'),
-                trailing: chevron(),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => StoragePage(store: store, player: player))),
-              ),
-              ListTile(
-                title: const Text('车载模式'),
-                trailing: chevron(),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => CarPage(store: store, player: player))),
-              ),
-              SwitchListTile(
-                title: const Text('离线模式'),
-                subtitle: const Text('断网也能听，只播已下载'),
-                value: store.offline,
-                onChanged: (v) {
-                  store.offline = v;
-                  store.save();
-                },
-              ),
-              ListTile(
-                title: const Text('听歌报告'),
-                trailing: chevron(),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => ReportPage(store: store, player: player))),
-              ),
-              ListTile(
-                title: const Text('我喜欢的音乐'),
-                trailing: valueText('${store.liked.length} 首'),
-              ),
-              ListTile(
-                title: const Text('我的歌单'),
-                trailing: valueText('${store.playlists.length} 个'),
-              ),
-              ListTile(
-                title: const Text('导出歌单数据'),
-                onTap: () => _exportBackup(context),
-              ),
-              ListTile(
-                title: const Text('导入歌单数据'),
-                onTap: () => _importBackup(context),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: Text(
-                  '导出包含我喜欢、本地歌单、最近播放和听歌记录，存成文件换手机也不丢。导入是合并去重，不覆盖现有数据。',
-                  style:
-                      TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                  },
                 ),
-              ),
-            ]),
-            _group(context, '帮助与隐私', CupertinoIcons.question_circle_fill, [
-              ListTile(
-                title: const Text('反馈与诊断'),
-                trailing: chevron(),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) =>
-                        DiagnosticsPage(store: store, player: player))),
-              ),
-              ListTile(
-                title: const Text('帮助与隐私'),
-                trailing: chevron(),
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => HelpPage(store: store, player: player))),
-              ),
-            ]),
-            _group(context, '关于', CupertinoIcons.info_circle_fill, [
-              ListTile(
-                title: const Text('Soda'),
-                trailing: valueText('0.1.0'),
-              ),
-              ListTile(
-                title: const Text('发行人'),
-                trailing: valueText('HAo Studio'),
-              ),
-              ListTile(
-                title: const Text('官网'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'lauranthao.github.io/Soda',
-                      style: TextStyle(
-                          fontSize: 15, color: scheme.onSurfaceVariant),
-                    ),
-                    const SizedBox(width: 4),
-                    Icon(CupertinoIcons.arrow_up_right,
-                        size: 12, color: scheme.onSurfaceVariant),
-                  ],
+                ListTile(
+                  title: const Text('睡眠定时'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      valueText(player.sleepEndsAt == null
+                          ? (player.sleepAfterSong ? '播完这首停' : '关')
+                          : '到点自动暂停'),
+                      PopupMenuButton<int>(
+                        onSelected: (m) => player.setSleepTimer(
+                            m == 0 ? null : m,
+                            afterSong: m == -1),
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 15, child: Text('15 分钟')),
+                          PopupMenuItem(value: 30, child: Text('30 分钟')),
+                          PopupMenuItem(value: 60, child: Text('60 分钟')),
+                          PopupMenuItem(value: -1, child: Text('播完这首停')),
+                          PopupMenuItem(value: 0, child: Text('取消定时')),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              ListTile(
-                title: const Text('检查更新'),
-                onTap: () async {
-                  final tag = await ApiExtra.checkUpdate();
-                  if (context.mounted) {
-                    toast(context, tag == null ? '检查失败，稍后再试' : '最新发行版 $tag');
-                  }
-                },
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: Text(
-                  '无登录，歌单和喜欢都存在本机。',
-                  style:
-                      TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                ListTile(
+                  title: const Text('音效'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [valueText(store.eqPreset), chevron()],
+                  ),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => EqPage(store: store, player: player))),
                 ),
-              ),
+              ]),
+              _group(context, '外观', CupertinoIcons.paintbrush_fill, [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('播放器样式', style: TextStyle(fontSize: 17)),
+                      const SizedBox(height: 10),
+                      GridView.count(
+                        crossAxisCount: 3,
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        mainAxisSpacing: 10,
+                        crossAxisSpacing: 10,
+                        childAspectRatio: 1.05,
+                        children: [
+                          for (final v in PlayerStyle.values)
+                            InkWell(
+                              borderRadius:
+                                  BorderRadius.circular(SodaLayout.cardRadius),
+                              onTap: () {
+                                store.style = v;
+                                store.save();
+                              },
+                              child: Container(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 8),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(
+                                      SodaLayout.cardRadius),
+                                  color: store.style == v
+                                      ? sodaAccentSoft.withValues(alpha: 0.7)
+                                      : scheme.onSurface
+                                          .withValues(alpha: 0.04),
+                                  border: Border.all(
+                                    color: store.style == v
+                                        ? sodaRed
+                                        : scheme.onSurface
+                                            .withValues(alpha: 0.08),
+                                    width: store.style == v ? 1.5 : 0.5,
+                                  ),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Container(
+                                      height: 44,
+                                      margin: const EdgeInsets.symmetric(
+                                          horizontal: 10),
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(12),
+                                        gradient: sodaGradient,
+                                      ),
+                                      child: const Icon(
+                                        CupertinoIcons.music_note,
+                                        color: Colors.white,
+                                        size: 20,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      v.label,
+                                      maxLines: 1,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: store.style == v
+                                            ? FontWeight.w700
+                                            : FontWeight.w400,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                ListTile(
+                  title: const Text('深色模式'),
+                  trailing: DropdownButton<ThemeMode>(
+                    value: store.themeMode,
+                    underline: const SizedBox.shrink(),
+                    style:
+                        TextStyle(fontSize: 17, color: scheme.onSurfaceVariant),
+                    items: const [
+                      DropdownMenuItem(
+                          value: ThemeMode.system, child: Text('跟随系统')),
+                      DropdownMenuItem(
+                          value: ThemeMode.light, child: Text('浅色')),
+                      DropdownMenuItem(
+                          value: ThemeMode.dark, child: Text('深色')),
+                    ],
+                    onChanged: (mode) {
+                      if (mode == null) return;
+                      store.themeMode = mode;
+                      store.save();
+                    },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Text('环境色强度', style: TextStyle(fontSize: 17)),
+                          const Spacer(),
+                          valueText(store.ambient < 0.01
+                              ? '关'
+                              : '${(store.ambient * 100).round()}%'),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          Text('关',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: scheme.onSurfaceVariant)),
+                          Expanded(
+                            child: Slider(
+                              value: store.ambient,
+                              divisions: 20,
+                              onChanged: (v) {
+                                store.ambient = v;
+                                store.save();
+                              },
+                            ),
+                          ),
+                          Text('强',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: scheme.onSurfaceVariant)),
+                        ],
+                      ),
+                      Text(
+                        '整页淡色渐变跟着正在播放歌曲的封面变色，拉到最左关闭。',
+                        style: TextStyle(
+                            fontSize: 12, color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Text('歌词字号', style: TextStyle(fontSize: 17)),
+                          const Spacer(),
+                          valueText('${(store.lyricScale * 100).round()}%'),
+                        ],
+                      ),
+                      Row(
+                        children: [
+                          Text('小',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: scheme.onSurfaceVariant)),
+                          Expanded(
+                            child: Slider(
+                              value: store.lyricScale,
+                              min: 0.8,
+                              max: 1.6,
+                              divisions: 16,
+                              onChanged: (v) {
+                                store.lyricScale = v;
+                                store.save();
+                              },
+                            ),
+                          ),
+                          Text('大',
+                              style: TextStyle(
+                                  fontSize: 12,
+                                  color: scheme.onSurfaceVariant)),
+                        ],
+                      ),
+                      Text(
+                        '歌词预览这一行',
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: 20 * store.lyricScale,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ]),
+              _group(context, '解析服务',
+                  CupertinoIcons.antenna_radiowaves_left_right, [
+                ListTile(
+                  title: const Text('更新线路配置'),
+                  trailing: chevron(),
+                  onTap: () async {
+                    try {
+                      final v = await ApiExtra.updateLineConfig();
+                      store.lineConfigVersion = v;
+                      store.save();
+                      if (context.mounted) toast(context, '线路配置已更新 $v');
+                    } catch (_) {
+                      if (context.mounted) toast(context, '更新失败，稍后再试');
+                    }
+                  },
+                ),
+                ListTile(
+                  title: Text('配置版本',
+                      style: TextStyle(color: scheme.onSurfaceVariant)),
+                  trailing: valueText('v${store.lineConfigVersion}'),
+                ),
+                ListTile(
+                  title: const Text('一键换线'),
+                  subtitle: const Text('当前歌播不了时换条线路播'),
+                  onTap: () {
+                    final c = player.current;
+                    if (c != null) {
+                      player.playQueue(player.queue, player.index);
+                    }
+                  },
+                ),
+              ]),
+              _group(context, '通用', CupertinoIcons.gear_alt_fill, [
+                ListTile(
+                  title: const Text('存储空间'),
+                  trailing: chevron(),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) =>
+                          StoragePage(store: store, player: player))),
+                ),
+                ListTile(
+                  title: const Text('车载模式'),
+                  trailing: chevron(),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => CarPage(store: store, player: player))),
+                ),
+                SwitchListTile(
+                  title: const Text('离线模式'),
+                  subtitle: const Text('断网也能听，只播已下载'),
+                  value: store.offline,
+                  onChanged: (v) {
+                    store.offline = v;
+                    store.save();
+                  },
+                ),
+                ListTile(
+                  title: const Text('听歌报告'),
+                  trailing: chevron(),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) =>
+                          ReportPage(store: store, player: player))),
+                ),
+                ListTile(
+                  title: const Text('我喜欢的音乐'),
+                  trailing: valueText('${store.liked.length} 首'),
+                ),
+                ListTile(
+                  title: const Text('我的歌单'),
+                  trailing: valueText('${store.playlists.length} 个'),
+                ),
+                ListTile(
+                  title: const Text('导出歌单数据'),
+                  onTap: () => _exportBackup(context),
+                ),
+                ListTile(
+                  title: const Text('导入歌单数据'),
+                  onTap: () => _importBackup(context),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: Text(
+                    '导出包含我喜欢、本地歌单、最近播放和听歌记录，存成文件换手机也不丢。导入是合并去重，不覆盖现有数据。',
+                    style:
+                        TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              ]),
+              _group(context, '帮助与隐私', CupertinoIcons.question_circle_fill, [
+                ListTile(
+                  title: const Text('反馈与诊断'),
+                  trailing: chevron(),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) =>
+                          DiagnosticsPage(store: store, player: player))),
+                ),
+                ListTile(
+                  title: const Text('帮助与隐私'),
+                  trailing: chevron(),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => HelpPage(store: store, player: player))),
+                ),
+              ]),
+              _group(context, '关于', CupertinoIcons.info_circle_fill, [
+                ListTile(
+                  title: const Text('Soda'),
+                  trailing: valueText('0.1.0'),
+                ),
+                ListTile(
+                  title: const Text('发行人'),
+                  trailing: valueText('HAo Studio'),
+                ),
+                ListTile(
+                  title: const Text('官网'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 180),
+                        child: Text(
+                          'lauranthao.github.io/Soda',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 15, color: scheme.onSurfaceVariant),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(CupertinoIcons.arrow_up_right,
+                          size: 12, color: scheme.onSurfaceVariant),
+                    ],
+                  ),
+                ),
+                ListTile(
+                  title: const Text('检查更新'),
+                  onTap: () async {
+                    final tag = await ApiExtra.checkUpdate();
+                    if (context.mounted) {
+                      toast(context, tag == null ? '检查失败，稍后再试' : '最新发行版 $tag');
+                    }
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: Text(
+                    '无登录，歌单和喜欢都存在本机。',
+                    style:
+                        TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              ]),
             ]),
             const SizedBox(height: SodaLayout.xxl),
           ],
@@ -4390,28 +4560,19 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget _group(BuildContext context, String title, IconData icon,
       List<Widget> children) {
     final scheme = Theme.of(context).colorScheme;
-    final dark = Theme.of(context).brightness == Brightness.dark;
     final open = expanded.contains(title);
     return Padding(
       padding: const EdgeInsets.fromLTRB(
           SodaLayout.inset, 0, SodaLayout.inset, SodaLayout.lg),
-      child: Container(
-        decoration: BoxDecoration(
-          // AmbientCardBackground: translucent wash over the page.
-          color: dark
-              ? Colors.white.withValues(alpha: 0.07)
-              : Colors.white.withValues(alpha: 0.5),
-          borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
-          border: Border.all(
-            color: scheme.onSurface.withValues(alpha: 0.08),
-            width: 0.5,
-          ),
-        ),
+      child: SodaSurface(
         child: ClipRRect(
           borderRadius: BorderRadius.circular(SodaLayout.cardRadius),
           child: Column(
             children: [
-              InkWell(
+              SodaPressable(
+                radius: SodaLayout.cardRadius,
+                semanticLabel: title,
+                selected: open,
                 onTap: () => setState(() {
                   if (open) {
                     expanded.remove(title);
@@ -4448,7 +4609,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       const Spacer(),
                       AnimatedRotation(
                         turns: open ? 0.25 : 0,
-                        duration: const Duration(milliseconds: 250),
+                        duration: SodaMotion.of(context, SodaMotion.standard),
                         child: Icon(
                           CupertinoIcons.chevron_right,
                           size: 13,
@@ -4492,7 +4653,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 crossFadeState:
                     open ? CrossFadeState.showSecond : CrossFadeState.showFirst,
-                duration: const Duration(milliseconds: 250),
+                duration: SodaMotion.of(context, SodaMotion.standard),
               ),
             ],
           ),
@@ -4514,6 +4675,7 @@ class PlayerPage extends StatefulWidget {
 
 class _PlayerPageState extends State<PlayerPage> {
   bool showLyrics = false;
+  bool scrubHover = false;
   final lyricScroll = ScrollController();
   int lastLyricIndex = -1;
 
@@ -4558,20 +4720,35 @@ class _PlayerPageState extends State<PlayerPage> {
             );
           });
         }
-        return Scaffold(
-          body: AmbientBackground(
-            cover: song.cover,
-            intensity: widget.store.ambient,
-            child: SafeArea(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final wide = constraints.maxWidth >= 900 ||
-                      (constraints.maxWidth > constraints.maxHeight &&
-                          constraints.maxWidth >= 700);
-                  return wide
-                      ? _widePage(context, song, constraints)
-                      : _portraitPage(context, song, constraints);
-                },
+        return CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.escape): () =>
+                Navigator.pop(context),
+            const SingleActivator(LogicalKeyboardKey.mediaPlayPause):
+                player.toggle,
+            const SingleActivator(LogicalKeyboardKey.mediaTrackNext): () =>
+                player.next(),
+            const SingleActivator(LogicalKeyboardKey.mediaTrackPrevious):
+                player.previous,
+          },
+          child: Focus(
+            autofocus: true,
+            child: Scaffold(
+              body: AmbientBackground(
+                cover: song.cover,
+                intensity: widget.store.ambient,
+                child: SafeArea(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final wide = constraints.maxWidth >= 900 ||
+                          (constraints.maxWidth > constraints.maxHeight &&
+                              constraints.maxWidth >= 700);
+                      return wide
+                          ? _widePage(context, song, constraints)
+                          : _portraitPage(context, song, constraints);
+                    },
+                  ),
+                ),
               ),
             ),
           ),
@@ -4596,42 +4773,81 @@ class _PlayerPageState extends State<PlayerPage> {
           padding: EdgeInsets.only(top: topPadding, bottom: bottomPadding),
           child: Column(
             children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: SizedBox(
-                  width: SodaLayout.touchTarget,
-                  height: SodaLayout.touchTarget,
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(CupertinoIcons.chevron_down, size: 22),
-                  ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragEnd: (details) {
+                  // Touch: flick the top bar down to close the player.
+                  if ((details.primaryVelocity ?? 0) > 320) {
+                    Navigator.pop(context);
+                  }
+                },
+                child: Row(
+                  children: [
+                    SodaRoundIconButton(
+                      icon: CupertinoIcons.chevron_down,
+                      size: 22,
+                      semanticLabel: '关闭播放页',
+                      onTap: () => Navigator.pop(context),
+                    ),
+                    const Spacer(),
+                    Container(
+                      width: 40,
+                      height: 5,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        color: Theme.of(context)
+                            .colorScheme
+                            .onSurface
+                            .withValues(alpha: 0.22),
+                      ),
+                    ),
+                    const Spacer(),
+                    const SizedBox(width: SodaLayout.touchTarget),
+                  ],
                 ),
               ),
               Expanded(
-                child: showLyrics
-                    ? Center(
-                        child: SizedBox(
-                          width: controlsWidth,
-                          child: LyricsView(
-                              store: widget.store, player: widget.player),
-                        ),
-                      )
-                    : Center(
-                        child: GestureDetector(
-                          onTap: () => setState(() => showLyrics = true),
-                          child: LayoutBuilder(
-                            builder: (context, box) {
-                              final side = min(
-                                  width,
-                                  box.maxHeight.isFinite
-                                      ? box.maxHeight
-                                      : width);
-                              return _artwork(song, side);
-                            },
+                child: AnimatedSwitcher(
+                  duration: SodaMotion.of(context, SodaMotion.standard),
+                  switchInCurve: SodaMotion.enter,
+                  switchOutCurve: SodaMotion.exit,
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.02),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
+                    ),
+                  ),
+                  child: showLyrics
+                      ? Center(
+                          key: const ValueKey('lyrics'),
+                          child: SizedBox(
+                            width: controlsWidth,
+                            child: LyricsView(
+                                store: widget.store, player: widget.player),
+                          ),
+                        )
+                      : Center(
+                          key: const ValueKey('artwork'),
+                          child: GestureDetector(
+                            onTap: () =>
+                                setState(() => showLyrics = !showLyrics),
+                            child: LayoutBuilder(
+                              builder: (context, box) {
+                                final side = min(
+                                    width,
+                                    box.maxHeight.isFinite
+                                        ? box.maxHeight
+                                        : width);
+                                return _artwork(song, side);
+                              },
+                            ),
                           ),
                         ),
-                      ),
+                ),
               ),
               Center(
                 child: SizedBox(
@@ -4728,21 +4944,33 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _artwork(Song song, double side) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(SodaLayout.coverRadius),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.20),
-            blurRadius: 24,
-            offset: const Offset(0, 12),
-          ),
-        ],
-      ),
-      child: Cover(
-        url: song.cover,
-        size: side,
-        radius: SodaLayout.coverRadius,
+    final playing = widget.player.playing;
+    return AnimatedScale(
+      // Paused artwork settles back a touch; reduced motion snaps.
+      scale: playing ? 1 : 0.955,
+      duration: SodaMotion.of(context, SodaMotion.slow),
+      curve: SodaMotion.emphasized,
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(SodaLayout.coverRadius),
+          boxShadow: [
+            BoxShadow(
+              color: sodaRed.withValues(alpha: playing ? 0.28 : 0.12),
+              blurRadius: 44,
+              offset: const Offset(0, 18),
+            ),
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.22),
+              blurRadius: 24,
+              offset: const Offset(0, 12),
+            ),
+          ],
+        ),
+        child: Cover(
+          url: song.cover,
+          size: side,
+          radius: SodaLayout.coverRadius,
+        ),
       ),
     );
   }
@@ -4819,21 +5047,26 @@ class _PlayerPageState extends State<PlayerPage> {
     );
     return Column(
       children: [
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 7,
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-            activeTrackColor: scheme.onSurface,
-            inactiveTrackColor: scheme.onSurface.withValues(alpha: 0.18),
-            thumbColor: scheme.onSurface,
-          ),
-          child: Slider(
-            value: progress,
-            onChanged: total <= 0
-                ? null
-                : (v) =>
-                    player.seek(Duration(milliseconds: (v * total).round())),
+        MouseRegion(
+          onEnter: (_) => setState(() => scrubHover = true),
+          onExit: (_) => setState(() => scrubHover = false),
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: scrubHover ? 9 : 7,
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+              thumbShape:
+                  RoundSliderThumbShape(enabledThumbRadius: scrubHover ? 9 : 7),
+              activeTrackColor: scheme.onSurface,
+              inactiveTrackColor: scheme.onSurface.withValues(alpha: 0.18),
+              thumbColor: scheme.onSurface,
+            ),
+            child: Slider(
+              value: progress,
+              onChanged: total <= 0
+                  ? null
+                  : (v) =>
+                      player.seek(Duration(milliseconds: (v * total).round())),
+            ),
           ),
         ),
         const SizedBox(height: 5),
@@ -4865,26 +5098,29 @@ class _PlayerPageState extends State<PlayerPage> {
     Widget slot(Widget child) =>
         Expanded(child: SizedBox(height: 82, child: child));
     Widget button(IconData icon, double size, VoidCallback onPressed,
-        {bool active = false}) {
-      return IconButton(
-        padding: EdgeInsets.zero,
-        onPressed: onPressed,
-        icon: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-          decoration: active
-              ? BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  color: scheme.onSurface.withValues(alpha: 0.06),
-                  border: Border.all(
-                    color: scheme.onSurface.withValues(alpha: 0.08),
-                    width: 0.5,
-                  ),
-                )
-              : null,
-          child: Icon(
-            icon,
-            size: size,
-            color: active ? sodaRed : scheme.onSurface,
+        {bool active = false, String? label}) {
+      return Center(
+        child: SodaPressable(
+          radius: 999,
+          onTap: onPressed,
+          semanticLabel: label,
+          selected: active,
+          child: AnimatedContainer(
+            duration: SodaMotion.of(context, SodaMotion.fast),
+            curve: SodaMotion.enter,
+            width: SodaLayout.touchTarget + 8,
+            height: SodaLayout.touchTarget + 8,
+            decoration: active
+                ? BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: sodaRed.withValues(alpha: 0.12),
+                  )
+                : null,
+            child: Icon(
+              icon,
+              size: size,
+              color: active ? sodaRed : scheme.onSurface,
+            ),
           ),
         ),
       );
@@ -4897,22 +5133,51 @@ class _PlayerPageState extends State<PlayerPage> {
           17,
           () => setState(() => player.shuffle = !player.shuffle),
           active: player.shuffle,
+          label: '随机播放',
         )),
-        slot(button(CupertinoIcons.backward_fill, 28, player.previous)),
-        slot(IconButton(
-          padding: EdgeInsets.zero,
-          onPressed: player.toggle,
-          icon: Icon(
-            player.buffering
-                ? CupertinoIcons.hourglass
-                : player.playing
-                    ? CupertinoIcons.pause_fill
-                    : CupertinoIcons.play_fill,
-            size: 40,
-            color: scheme.onSurface,
+        slot(button(CupertinoIcons.backward_fill, 28, player.previous,
+            label: '上一首')),
+        slot(Center(
+          child: SodaPressable(
+            radius: 999,
+            onTap: player.toggle,
+            semanticLabel: player.playing ? '暂停' : '播放',
+            child: Container(
+              width: 68,
+              height: 68,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: sodaGradient,
+                boxShadow: [
+                  BoxShadow(
+                    color: sodaRed.withValues(alpha: 0.38),
+                    blurRadius: 22,
+                    offset: const Offset(0, 9),
+                  ),
+                ],
+              ),
+              child: AnimatedSwitcher(
+                duration: SodaMotion.of(context, SodaMotion.fast),
+                transitionBuilder: (child, animation) => ScaleTransition(
+                  scale: animation,
+                  child: FadeTransition(opacity: animation, child: child),
+                ),
+                child: Icon(
+                  player.buffering
+                      ? CupertinoIcons.hourglass
+                      : player.playing
+                          ? CupertinoIcons.pause_fill
+                          : CupertinoIcons.play_fill,
+                  key: ValueKey('${player.buffering}-${player.playing}'),
+                  size: 30,
+                  color: Colors.white,
+                ),
+              ),
+            ),
           ),
         )),
-        slot(button(CupertinoIcons.forward_fill, 28, () => player.next())),
+        slot(button(CupertinoIcons.forward_fill, 28, () => player.next(),
+            label: '下一首')),
         slot(button(
           player.repeat == RepeatMode.one
               ? CupertinoIcons.repeat_1
@@ -4926,6 +5191,7 @@ class _PlayerPageState extends State<PlayerPage> {
             };
           }),
           active: player.repeat != RepeatMode.off,
+          label: '循环播放',
         )),
       ],
     );
@@ -4965,30 +5231,28 @@ class _PlayerPageState extends State<PlayerPage> {
     final scheme = Theme.of(context).colorScheme;
     Widget utility(IconData icon, String tooltip, VoidCallback onPressed,
         {bool selected = false}) {
-      return SizedBox(
-        width: SodaLayout.touchTarget,
-        height: SodaLayout.touchTarget,
-        child: IconButton(
-          padding: EdgeInsets.zero,
-          tooltip: tooltip,
-          onPressed: onPressed,
-          icon: Container(
-            width: 36,
-            height: 36,
+      return Tooltip(
+        message: tooltip,
+        child: SodaPressable(
+          radius: 999,
+          onTap: onPressed,
+          semanticLabel: tooltip,
+          selected: selected,
+          child: AnimatedContainer(
+            duration: SodaMotion.of(context, SodaMotion.fast),
+            curve: SodaMotion.enter,
+            width: SodaLayout.touchTarget,
+            height: SodaLayout.touchTarget,
             decoration: selected
                 ? BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
-                    color: scheme.onSurface.withValues(alpha: 0.08),
-                    border: Border.all(
-                      color: scheme.onSurface.withValues(alpha: 0.10),
-                      width: 0.5,
-                    ),
+                    shape: BoxShape.circle,
+                    color: sodaRed.withValues(alpha: 0.12),
                   )
                 : null,
             child: Icon(
               icon,
               size: 20,
-              color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
+              color: selected ? sodaRed : scheme.onSurfaceVariant,
             ),
           ),
         ),
@@ -5017,9 +5281,14 @@ class _PlayerPageState extends State<PlayerPage> {
               }
             },
           ),
-          const SizedBox(width: SodaLayout.sm),
+          const SizedBox(width: SodaLayout.xs),
           PopupMenuButton<PlayerStyle>(
             tooltip: '播放器样式',
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(
+              minWidth: SodaLayout.touchTarget,
+              minHeight: SodaLayout.touchTarget,
+            ),
             initialValue: widget.store.style,
             onSelected: (v) {
               widget.store.style = v;
@@ -5033,7 +5302,7 @@ class _PlayerPageState extends State<PlayerPage> {
             icon: Icon(CupertinoIcons.square_stack_3d_up,
                 size: 20, color: scheme.onSurfaceVariant),
           ),
-          const SizedBox(width: SodaLayout.sm),
+          const SizedBox(width: SodaLayout.xs),
           utility(
             CupertinoIcons.chat_bubble_text,
             '评论',
@@ -5041,9 +5310,9 @@ class _PlayerPageState extends State<PlayerPage> {
                 builder: (_) =>
                     CommentsPage(store: widget.store, player: player))),
           ),
-          const SizedBox(width: SodaLayout.sm),
+          const SizedBox(width: SodaLayout.xs),
           utility(CupertinoIcons.list_bullet, '播放列表', () => _queue(context)),
-          const SizedBox(width: SodaLayout.sm),
+          const SizedBox(width: SodaLayout.xs),
           utility(
             CupertinoIcons.text_quote,
             '歌词',
