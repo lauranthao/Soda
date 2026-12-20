@@ -8,6 +8,7 @@
 
 /* Begin PBXFileReference section */
 		AA0000000000000000000001 /* HAoMusic.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = HAoMusic.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AA0000000000000000000020 /* SodaTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SodaTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -19,6 +20,7 @@
 			path = Sources/Soda;
 			sourceTree = "<group>";
 		};
+		AA0000000000000000000021 /* SodaTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests/SodaTests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -36,6 +38,7 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000002 /* Soda */,
+				AA0000000000000000000021 /* SodaTests */,
 				AA0000000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -44,12 +47,19 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000001 /* HAoMusic.app */,
+				AA0000000000000000000020 /* SodaTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
 
+/* Begin PBXContainerItemProxy section */
+		AA0000000000000000000022 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = 181B021210331D736ECB540F /* Project object */; proxyType = 1; remoteGlobalIDString = 47D110BD895045A1925BB671; remoteInfo = HAoMusic; };
+/* End PBXContainerItemProxy section */
+/* Begin PBXTargetDependency section */
+		AA0000000000000000000023 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = 47D110BD895045A1925BB671 /* HAoMusic */; targetProxy = AA0000000000000000000022 /* PBXContainerItemProxy */; };
+/* End PBXTargetDependency section */
 /* Begin PBXNativeTarget section */
 		47D110BD895045A1925BB671 /* HAoMusic */ = {
 			isa = PBXNativeTarget;
@@ -71,6 +81,18 @@
 			productReference = AA0000000000000000000001 /* HAoMusic.app */;
 			productType = "com.apple.product-type.application";
 		};
+		AA0000000000000000000024 /* SodaTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AA0000000000000000000025 /* Build configuration list for PBXNativeTarget "SodaTests" */;
+			buildPhases = (AA0000000000000000000026 /* Sources */, AA0000000000000000000027 /* Frameworks */, AA0000000000000000000028 /* Resources */);
+			buildRules = ();
+			dependencies = (AA0000000000000000000023 /* PBXTargetDependency */);
+			fileSystemSynchronizedGroups = (AA0000000000000000000021 /* SodaTests */);
+			name = SodaTests;
+			productName = SodaTests;
+			productReference = AA0000000000000000000020 /* SodaTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -81,9 +103,8 @@
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
-					47D110BD895045A1925BB671 = {
-						CreatedOnToolsVersion = 16.0;
-					};
+					47D110BD895045A1925BB671 = {CreatedOnToolsVersion = 16.0;};
+					AA0000000000000000000024 = {CreatedOnToolsVersion = 16.0; TestTargetID = 47D110BD895045A1925BB671;};
 				};
 			};
 			buildConfigurationList = AA0000000000000000000010 /* Build configuration list for PBXProject "HAoMusic" */;
@@ -100,6 +121,7 @@
 			projectRoot = "";
 			targets = (
 				47D110BD895045A1925BB671 /* HAoMusic */,
+				AA0000000000000000000024 /* SodaTests */,
 			);
 		};
 /* End PBXProject section */
@@ -112,6 +134,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000026 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -122,6 +145,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000027 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXResourcesBuildPhase section */
@@ -132,6 +156,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		AA0000000000000000000028 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
@@ -195,6 +220,8 @@
 			};
 			name = Release;
 		};
+		AA0000000000000000000029 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; CURRENT_PROJECT_VERSION = 129; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 16.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"); MARKETING_VERSION = 0.1.0; PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.soda.tests; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HAoMusic.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HAoMusic"; }; name = Debug; };
+		AA0000000000000000000030 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; CURRENT_PROJECT_VERSION = 129; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 16.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks"); MARKETING_VERSION = 0.1.0; PRODUCT_BUNDLE_IDENTIFIER = com.haostudio.soda.tests; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/HAoMusic.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HAoMusic"; }; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -216,6 +243,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		AA0000000000000000000025 /* Build configuration list for PBXNativeTarget "SodaTests" */ = {isa = XCConfigurationList; buildConfigurations = (AA0000000000000000000029 /* Debug */, AA0000000000000000000030 /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 	};
 	rootObject = 181B021210331D736ECB540F /* Project object */;

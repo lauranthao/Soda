@@ -2,9 +2,10 @@ name: iOS Build
 
 on:
   push:
-    branches: [master]
+    branches: [main, soda-0.2.0-audit-fix]
   pull_request:
-    branches: [master]
+    branches: [main]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -16,16 +17,14 @@ jobs:
       - name: Build for simulator (unsigned)
         run: |
           xcodebuild -project HAoMusic.xcodeproj \
-            -target HAoMusic \
+            -scheme HAoMusic \
             -configuration Debug \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO \
             build
 
-  # The 400+ unit tests only ran on the developer's machine before this job:
-  # nothing in CI caught a broken test, and the shared scheme already lists
-  # HAoMusicTests in its TestAction, so `xcodebuild test` works as committed.
+  # SodaTests is a real unit-test target listed in the shared scheme TestAction.
   test:
     runs-on: macos-latest
     steps:
@@ -49,3 +48,11 @@ jobs:
             -configuration Debug \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.id }}" \
             CODE_SIGNING_ALLOWED=NO
+
+  release-build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Release for device (unsigned)
+        run: |
+          xcodebuild -project HAoMusic.xcodeproj -scheme HAoMusic -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build

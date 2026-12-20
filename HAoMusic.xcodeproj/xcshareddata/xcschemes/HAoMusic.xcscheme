@@ -17,5 +17,8 @@
          <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="47D110BD895045A1925BB671" BuildableName="HAoMusic.app" BlueprintName="HAoMusic" ReferencedContainer="container:HAoMusic.xcodeproj"/>
       </BuildableProductRunnable>
    </ProfileAction>
+   <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES">
+      <Testables><TestableReference skipped="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="AA0000000000000000000024" BuildableName="SodaTests.xctest" BlueprintName="SodaTests" ReferencedContainer="container:HAoMusic.xcodeproj"/></TestableReference></Testables>
+   </TestAction>
    <ArchiveAction buildConfiguration="Release" revealArchiveInOrganizer="YES"/>
 </Scheme>
