@@ -4,6 +4,7 @@ import SwiftUI
 /// requests. Shown once; existing libraries are never interrupted
 /// because ContentView only presents it on an empty library.
 struct OnboardingView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

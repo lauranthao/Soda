@@ -83,6 +83,7 @@ extension View {
 }
 
 struct PageTitleHeader: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -93,6 +94,7 @@ struct PageTitleHeader: View {
 }
 
 struct SodaSectionHeader: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     var subtitle: String? = nil
     var actionTitle: String? = nil
@@ -119,6 +121,7 @@ struct SodaSectionHeader: View {
 // detail hero: big centred artwork, title2 bold title,
 // secondary subtitle, metadata capsule, 60pt play/shuffle capsules.
 struct DetailHero<Actions: View>: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let cover: String?
     let title: String
     var subtitle: String? = nil
@@ -178,6 +181,7 @@ struct SodaAnyShape: Shape {
 // primary actions: 60pt capsules, accent gradient play,
 // glass shuffle, spacing 12.
 struct PlayShuffleActions: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
     let songs: [Song]
     var body: some View {
@@ -229,22 +233,26 @@ enum SodaTypography {
     static let caption = Font.system(.caption)
 }
 struct SodaCard<Content: View>: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @Environment(\.colorScheme) private var scheme
     @ViewBuilder var content: () -> Content
     var body: some View { content().background(SodaTheme.card(scheme), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)).overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(SodaTheme.separator(scheme), lineWidth: SodaElevation.hairline)).shadow(color: .black.opacity(SodaElevation.cardShadowOpacity), radius: SodaElevation.cardShadowRadius, y: SodaElevation.cardShadowY) }
 }
 struct SodaEmptyState: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String; let icon: String; var message: String? = nil
     var body: some View { VStack(spacing: SodaSpacing.md) { Image(systemName: icon).font(.title2).foregroundStyle(sodaColor); Text(title).font(.headline); if let message { Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) } }.padding(SodaSpacing.xxl).frame(maxWidth: .infinity) }
 }
 struct SodaLoadingState: View { var text = "正在加载"; var body: some View { VStack(spacing: SodaSpacing.md) { ProgressView(); Text(text).font(.subheadline).foregroundStyle(.secondary) }.frame(maxWidth: .infinity).padding(SodaSpacing.xxl) } }
 struct SodaErrorState: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let message: String; var retry: (() -> Void)? = nil
     var body: some View { VStack(spacing: SodaSpacing.md) { Image(systemName: "exclamationmark.triangle").foregroundStyle(sodaColor); Text(message).font(.subheadline).multilineTextAlignment(.center); if let retry { SodaButton(title: "重试", icon: "arrow.clockwise", kind: .secondary, expands: false, action: retry) } }.padding(SodaSpacing.xxl).frame(maxWidth: .infinity) }
 }
 
 // MARK: - UI 2.0 page components
 struct SodaPageHeader: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let eyebrow: String
     let title: String
     var subtitle: String? = nil
@@ -275,6 +283,7 @@ struct SodaPageHeader: View {
 }
 
 struct SodaQuickAction: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     let detail: String
     let icon: String
@@ -311,6 +320,7 @@ struct SodaQuickAction: View {
 }
 
 struct SodaChip: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     var icon: String? = nil
     var selected = false
@@ -328,6 +338,7 @@ struct SodaChip: View {
 }
 
 struct SodaResultCard: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     let subtitle: String
     let cover: String?
@@ -453,6 +464,7 @@ enum SodaButtonKind {
 }
 
 struct SodaButton: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     var icon: String? = nil
     var kind: SodaButtonKind = .primary
@@ -538,6 +550,7 @@ struct SodaButton: View {
 }
 
 struct SodaIconButton: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let icon: String
     let label: String
     var isActive = false
@@ -575,6 +588,7 @@ struct SodaIconButton: View {
 /// size, a hairline edge, elevation only once the art is large
 /// enough to carry it, and a playing mark when asked.
 struct SodaArtwork: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let cover: String?
     var size: CGFloat = SodaLayout.trackArtwork
     var circular = false
@@ -623,6 +637,7 @@ struct SodaArtwork: View {
 }
 
 struct SodaBadge: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     @Environment(\.colorScheme) private var scheme
     var body: some View {
@@ -641,6 +656,7 @@ struct SodaBadge: View {
 /// Determinate progress in the app accent. The fraction is
 /// clamped here once so no call site can draw past the track.
 struct SodaProgressBar: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     var fraction: Double
     var height: CGFloat = 4
     var tint: Color = sodaColor
@@ -668,6 +684,7 @@ struct SodaProgressBar: View {
 /// In-page search field: magnifier, clear button, cancel while
 /// editing, and the query capped before it ever reaches search.
 struct SodaSearchField: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @Binding var text: String
     var prompt = "搜索歌曲、歌手、专辑、歌单"
     var onSubmit: () -> Void = {}
@@ -750,6 +767,7 @@ struct SodaSearchField: View {
 /// indicator travels with matched geometry and stands still
 /// under Reduce Motion.
 struct SodaSegmentedControl: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let titles: [String]
     @Binding var selection: Int
     @Namespace private var indicator
@@ -803,6 +821,7 @@ struct SodaSegmentedControl: View {
 
 /// Label / value row used across settings and detail metadata.
 struct SodaSettingsRow: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     var value: String? = nil
     var icon: String? = nil

@@ -326,9 +326,28 @@ final class ThemeStore: ObservableObject {
             defaults.set(customBackgroundHex, forKey: Self.customBackgroundKey)
         }
     }
-    /// Fed by the root view while following the system, so the
-    /// palette can pick the cream or vinyl theme.
-    @Published var systemIsDark = false
+    /// The device scheme, read from the screen's trait
+    /// collection. The window trait collection cannot be used:
+    /// a picked theme forces the window light or dark through
+    /// preferredColorScheme, so the SwiftUI colour-scheme
+    /// environment then reports the forced scheme, not the
+    /// system's, and "follow system" got stuck on whichever
+    /// scheme the last picked theme had forced. The screen
+    /// traits always carry the real system style.
+    @Published var systemIsDark =
+        UIScreen.main.traitCollection.userInterfaceStyle == .dark
+
+    /// Re-read the real system scheme. Called when the app
+    /// becomes active again (the only moments the user can
+    /// have changed it: Settings or Control Centre) and when
+    /// the selection changes.
+    func refreshSystemScheme() {
+        let dark =
+            UIScreen.main.traitCollection.userInterfaceStyle == .dark
+        if systemIsDark != dark {
+            systemIsDark = dark
+        }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -371,11 +390,16 @@ final class ThemeStore: ObservableObject {
         }
     }
 
-    /// A picked theme fixes the scheme; following the system
-    /// leaves it to the device.
-    var preferredScheme: ColorScheme? {
-        selection == Self.systemSelection
-            ? nil : (palette.isDark ? .dark : .light)
+    /// Always the palette's own scheme, never nil: returning
+    /// preferredColorScheme to nil does not reliably lift a
+    /// previously forced scheme, which left the app stuck
+    /// light or dark after picking a theme and then choosing
+    /// "follow system" again. While following the system the
+    /// palette already is the cream or vinyl theme matching
+    /// the device, so forcing its scheme changes nothing the
+    /// user sees except keeping system controls in step.
+    var preferredScheme: ColorScheme {
+        palette.isDark ? .dark : .light
     }
 
     func select(_ palette: SodaPalette) {
@@ -387,12 +411,19 @@ final class ThemeStore: ObservableObject {
     }
 
     func setCustomAccent(_ color: Color) {
-        customAccentHex = SodaRGB(color: color).hex
+        let hex = SodaRGB(color: color).hex
+        // The picker can report its current colour back when
+        // it appears; that must not silently switch the app
+        // off "follow system" (or a picked theme) to custom.
+        guard hex != customAccentHex else { return }
+        customAccentHex = hex
         selection = Self.customSelection
     }
 
     func setCustomBackground(_ color: Color) {
-        customBackgroundHex = SodaRGB(color: color).hex
+        let hex = SodaRGB(color: color).hex
+        guard hex != customBackgroundHex else { return }
+        customBackgroundHex = hex
         selection = Self.customSelection
     }
 
@@ -476,28 +507,52 @@ struct ThemeBackdrop: View {
     }
 }
 
+/// The current palette, carried in the environment so every
+/// view that paints with theme colours re-renders the moment
+/// the palette changes. Reading the shared store's palette
+/// through the sodaColour globals alone was not enough: a
+/// view that neither observes the store nor reads the
+/// environment keeps its old body, so switching between two
+/// light themes (no scheme change to wake anything up)
+/// recoloured only part of the app.
+private struct SodaPaletteKey: EnvironmentKey {
+    static let defaultValue = SodaThemes.cream
+}
+
+extension EnvironmentValues {
+    var sodaPalette: SodaPalette {
+        get { self[SodaPaletteKey.self] }
+        set { self[SodaPaletteKey.self] = newValue }
+    }
+}
+
 /// Root wrapper: applies the theme's scheme, tint and text colour
 /// to the whole app and keeps the store told about the system
 /// scheme while following it.
 struct ThemedRoot<Content: View>: View {
     @ObservedObject private var store = ThemeStore.shared
-    @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var scenePhase
     @ViewBuilder var content: () -> Content
     var body: some View {
         content()
+            .environment(\.sodaPalette, store.palette)
             .tint(store.palette.accent)
             .foregroundStyle(store.palette.text)
             .preferredColorScheme(store.preferredScheme)
-            .onAppear { noteSystemScheme() }
-            .onChange(of: scheme) { _ in noteSystemScheme() }
-            .onChange(of: store.selection) { _ in noteSystemScheme() }
-    }
-
-    private func noteSystemScheme() {
-        guard store.selection == ThemeStore.systemSelection else { return }
-        let dark = scheme == .dark
-        if store.systemIsDark != dark {
-            store.systemIsDark = dark
-        }
+            .onAppear { store.refreshSystemScheme() }
+            .onChange(of: store.selection) { _ in
+                store.refreshSystemScheme()
+            }
+            .onChange(of: scenePhase) { phase in
+                guard phase == .active else { return }
+                store.refreshSystemScheme()
+                // The screen traits can settle a beat after the
+                // app becomes active when the scheme was flipped
+                // in Control Centre; check once more.
+                Task {
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    store.refreshSystemScheme()
+                }
+            }
     }
 }

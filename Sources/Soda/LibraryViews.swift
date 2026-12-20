@@ -10,6 +10,7 @@ import PhotosUI
 
 
 struct LibraryView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     // .audio alone greys out flac/aac files in the picker; list extensions too.
     static let audioTypes: [UTType] = {
         var types: [UTType] = [.audio, .mp3, .mpeg4Audio, .wav, .aiff]
@@ -393,6 +394,7 @@ struct LibraryView: View {
 }
 
 struct SongListView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
     @State private var downloading = false
@@ -544,6 +546,7 @@ struct SongListView: View {
 }
 
 struct DownloadsView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     var body: some View {
@@ -584,6 +587,7 @@ struct DownloadsView: View {
 }
 
 struct ImportView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var library: Library
     @State private var text = ""

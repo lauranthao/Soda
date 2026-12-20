@@ -10,6 +10,7 @@ import PhotosUI
 
 
 struct SearchView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @State private var keyword = ""
     @State private var results: [Song] = []
     @State private var artists: [ArtistHit] = []
@@ -378,6 +379,7 @@ struct SearchView: View {
 }
 
 private struct FlowChips: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let words: [String]
     let onPick: (String) -> Void
     let onDelete: (String) -> Void

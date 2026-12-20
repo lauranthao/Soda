@@ -495,6 +495,7 @@ extension PlayerStyle {
     }
 }
 struct LyricsView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
     @ObservedObject var clock = Player.shared.clock
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -841,6 +842,7 @@ struct LyricsView: View {
 /// Whole-line lyrics: the active line is full white, the rest
 /// are graded by the row opacity. No per-character wipe.
 private struct LyricMainText: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let line: SodaLyricLine
     let isActive: Bool
     let fontSize: CGFloat

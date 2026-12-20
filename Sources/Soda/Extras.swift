@@ -28,6 +28,7 @@ private struct CarMetrics {
 }
 
 struct CarModeView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss
@@ -327,6 +328,7 @@ private struct CarProgress: View {
 /// Lyric poster: pick a line, render a shareable card with the
 /// cover, song and artist.
 struct LyricPosterView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
     @Environment(\.dismiss) var dismiss
     @State private var selected: String = ""
@@ -462,6 +464,7 @@ final class NetworkMonitor: ObservableObject {
 }
 
 struct OfflineView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     var body: some View {
         NavigationStack {
@@ -526,6 +529,7 @@ enum RingtoneTrim {
 /// the system ringtone directly, so the sheet says plainly that
 /// the file goes through GarageBand or a computer.
 struct RingtoneView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss

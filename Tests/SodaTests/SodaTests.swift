@@ -357,11 +357,12 @@ final class SodaThemeTests: XCTestCase {
     func testDefaultSelectionFollowsSystem() {
         let store = ThemeStore(defaults: isolatedDefaults())
         XCTAssertEqual(store.selection, ThemeStore.systemSelection)
-        XCTAssertNil(store.preferredScheme)
         store.systemIsDark = false
         XCTAssertEqual(store.palette.id, "cream")
+        XCTAssertEqual(store.preferredScheme, .light)
         store.systemIsDark = true
         XCTAssertEqual(store.palette.id, "vinyl")
+        XCTAssertEqual(store.preferredScheme, .dark)
     }
 
     func testPickedThemeFixesScheme() {
@@ -370,6 +371,25 @@ final class SodaThemeTests: XCTestCase {
         XCTAssertEqual(store.palette.name, "深海夜蓝")
         XCTAssertEqual(store.preferredScheme, .dark)
         store.select(SodaThemes.all[3]) // 樱花粉
+        XCTAssertEqual(store.preferredScheme, .light)
+    }
+
+    func testBackToSystemAfterPickedThemeFollowsDevice() {
+        // Regression: picking a light theme forced the window
+        // light, and returning to "follow system" then read
+        // that forced scheme as the system's, sticking the
+        // app light on a dark device. The scheme is now
+        // always the palette's own, and the device scheme is
+        // read from the screen traits, never the window.
+        let store = ThemeStore(defaults: isolatedDefaults())
+        store.systemIsDark = true
+        store.select(SodaThemes.all[3]) // 樱花粉, light
+        XCTAssertEqual(store.preferredScheme, .light)
+        store.selectSystem()
+        XCTAssertEqual(store.palette.id, "vinyl")
+        XCTAssertEqual(store.preferredScheme, .dark)
+        store.systemIsDark = false
+        XCTAssertEqual(store.palette.id, "cream")
         XCTAssertEqual(store.preferredScheme, .light)
     }
 
@@ -537,7 +557,6 @@ final class SodaThemeContrastTests: XCTestCase {
         defaults.set("#12a150", forKey: ThemeStore.customBackgroundKey)
         let store = ThemeStore(defaults: defaults)
         XCTAssertEqual(store.selection, ThemeStore.systemSelection)
-        XCTAssertNil(store.preferredScheme)
         XCTAssertEqual(store.customAccentHex,
                        SodaThemes.cream.accentRGB.hex)
         XCTAssertEqual(store.customBackgroundHex, "12A150")

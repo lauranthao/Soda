@@ -647,6 +647,7 @@ struct SettingsView: View {
 }
 
 struct EmptyState: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String; let icon: String; var detail: String? = nil
     var body: some View {
         VStack(spacing: 12) {
@@ -666,6 +667,7 @@ struct EmptyState: View {
 
 
 struct PlayerStylePreview: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let style: PlayerStyle
     var body: some View {
         ZStack {

@@ -10,6 +10,7 @@ import PhotosUI
 
 
 struct ArtistView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let artist: ArtistHit
     /// Screenshot fixture: when set, no network load runs.
     var fixtureSongs: [Song]? = nil
@@ -59,6 +60,7 @@ struct ArtistView: View {
 }
 
 struct AlbumView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let album: AlbumHit
     /// Screenshot fixture: when set, no network load runs.
     var fixtureSongs: [Song]? = nil
@@ -91,6 +93,7 @@ struct AlbumView: View {
 }
 
 struct PlaylistHitView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     let hit: PlaylistHit
     /// Screenshot fixture: when set, no network load runs.
@@ -139,6 +142,7 @@ struct PlaylistHitView: View {
 }
 
 struct CommentsView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @Environment(\.dismiss) var dismiss
     let song: Song
     /// Screenshot fixture: when set, no network load runs.
@@ -202,6 +206,7 @@ struct CommentsView: View {
 }
 
 struct ReportView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @State private var shareURL: URL?
@@ -508,6 +513,7 @@ struct ReportView: View {
 // Shareable listening-report card, same layout as HAo Music:
 // 360x640, cover header, big minutes, four stats, ranked lists.
 struct ReportPosterView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     struct TopEntry {
         let title: String
         let subtitle: String
@@ -665,6 +671,7 @@ struct ReportPosterView: View {
 /// ride along with the one-tap cache clear; liked songs and
 /// playlists (soda-library.json) are never touched.
 struct StorageSpaceView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @State private var sizes: [String: Int64] = [:]
     @State private var deviceUsed: Int64 = 0
     @State private var deviceTotal: Int64 = 0

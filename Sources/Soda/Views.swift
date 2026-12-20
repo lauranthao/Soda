@@ -302,6 +302,7 @@ final class CoverCache {
 }
 
 struct CoverImage: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let cover: String?
     var large = false
     @State private var image: UIImage?
@@ -370,6 +371,7 @@ struct MiniPlayerAccessory: ViewModifier {
 
 @available(iOS 26.0, *)
 private struct InlineAwareMiniPlayer: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @State private var lastKnownInline: Bool?
     let open: () -> Void
@@ -382,6 +384,7 @@ private struct InlineAwareMiniPlayer: View {
 }
 
 struct CoverView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let song: Song; var size: CGFloat = 48
     var body: some View {
         SodaArtwork(cover: song.cover, size: size)
@@ -389,6 +392,7 @@ struct CoverView: View {
 }
 
 struct SongRow: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     let song: Song; let list: [Song]

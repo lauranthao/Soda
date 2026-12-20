@@ -191,6 +191,7 @@ enum RoamService {
 }
 
 struct RoamView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     var onSearch: () -> Void = {}
