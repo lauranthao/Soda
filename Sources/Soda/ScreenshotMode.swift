@@ -96,5 +96,69 @@ enum ScreenshotMode {
               args.indices.contains(index + 1) else { return nil }
         return LyricsPresentationStyle(rawValue: args[index + 1])
     }
+    static var page: String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-sodaScreenshotPage"),
+              args.indices.contains(index + 1) else { return nil }
+        return args[index + 1]
+    }
+}
+
+/// Every main interface, rendered with the same neutral fixture
+/// songs so CI can capture the whole app without any account or
+/// network data. Debug only.
+struct ScreenshotPageView: View {
+    @EnvironmentObject var player: Player
+    @EnvironmentObject var library: Library
+    let page: String
+    static let songs: [Song] = [
+        Song(name: "清晨的海岸", artist: "Soda 示例", album: "示例专辑", durationMS: 240_000, platform: .local, handle: "shot1"),
+        Song(name: "风把故事吹远", artist: "Soda 示例", album: "示例专辑", durationMS: 215_000, platform: .local, handle: "shot2"),
+        Song(name: "星星落在海面", artist: "示例歌手", album: "夜航", durationMS: 198_000, platform: .local, handle: "shot3"),
+        Song(name: "一句晚安", artist: "示例歌手", album: "夜航", durationMS: 226_000, platform: .local, handle: "shot4"),
+    ]
+    var body: some View {
+        Group {
+            switch page {
+            case "onboarding": OnboardingView()
+            case "search": NavigationStack { SearchView() }
+            case "roam": NavigationStack { RoamView() }
+            case "library": NavigationStack { LibraryView() }
+            case "settings": NavigationStack { SettingsView() }
+            case "liked": NavigationStack { SongListView(title: "我喜欢的音乐", songs: Self.songs, live: .liked) }
+            case "recent": NavigationStack { SongListView(title: "最近播放", songs: Self.songs, live: .recent) }
+            case "downloads": NavigationStack { DownloadsView() }
+            case "import": ImportView()
+            case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Soda 示例", cover: nil, detail: "示例歌手")) }
+            case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "示例专辑", artist: "Soda 示例", cover: nil, detail: "示例专辑")) }
+            case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "示例歌单", cover: nil, detail: "示例歌单")) }
+            case "comments": CommentsView(song: Self.songs[0])
+            case "report": NavigationStack { ReportView() }
+            case "diagnostics": NavigationStack { DiagnosticsView() }
+            case "storage": NavigationStack { StorageSpaceView() }
+            case "car": CarModeView()
+            case "offline": OfflineView()
+            case "ringtone": RingtoneView()
+            case "poster": LyricPosterView()
+            case "player": PlayerView()
+            default: ContentView()
+            }
+        }
+        .onAppear { installFixture() }
+    }
+    private func installFixture() {
+        if library.liked.isEmpty { library.liked = Self.songs }
+        if library.recent.isEmpty { library.recent = Self.songs }
+        if library.downloads.isEmpty { library.downloads = Array(Self.songs.prefix(2)) }
+        if library.playlists.isEmpty {
+            library.playlists = [Playlist(id: "shot-list", name: "示例歌单", songs: Self.songs)]
+        }
+        if player.current == nil {
+            player.current = Self.songs[0]
+            player.position = 42.4
+            player.duration = 240
+            player.queue = Self.songs
+        }
+    }
 }
 #endif

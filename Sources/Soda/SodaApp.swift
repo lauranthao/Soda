@@ -10,6 +10,8 @@ struct SodaApp: App {
                 #if DEBUG
                 if let style = ScreenshotMode.lyricsStyle {
                     ScreenshotModeView(style: style)
+                } else if let page = ScreenshotMode.page {
+                    ScreenshotPageView(page: page)
                 } else {
                     ContentView()
                 }

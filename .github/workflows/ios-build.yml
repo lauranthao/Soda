@@ -155,7 +155,7 @@ jobs:
           xcrun simctl install "$UDID" "$APP"
           mkdir -p /tmp/soda-screenshots
           xcrun simctl ui "$UDID" appearance light
-          xcrun simctl launch "$UDID" com.haostudio.soda
+          xcrun simctl launch "$UDID" com.haostudio.soda -soda.onboardingDone YES
           sleep 6
           xcrun simctl io "$UDID" screenshot /tmp/soda-screenshots/first-screen-light.png
           xcrun simctl ui "$UDID" appearance dark
@@ -167,8 +167,34 @@ jobs:
             sleep 3
             xcrun simctl io "$UDID" screenshot "/tmp/soda-screenshots/lyrics-$style.png"
           done
+          xcrun simctl ui "$UDID" appearance light
+          for page in onboarding search roam library settings liked recent downloads import artist album playlist comments report diagnostics storage car offline ringtone poster; do
+            xcrun simctl terminate "$UDID" com.haostudio.soda || true
+            xcrun simctl launch "$UDID" com.haostudio.soda -soda.onboardingDone YES -sodaScreenshotPage "$page"
+            sleep 3
+            xcrun simctl io "$UDID" screenshot "/tmp/soda-screenshots/page-$page.png"
+          done
+          for style in classic fullscreen poster turntable glass vinyl; do
+            xcrun simctl terminate "$UDID" com.haostudio.soda || true
+            xcrun simctl launch "$UDID" com.haostudio.soda -soda.onboardingDone YES -soda.playerStyle "$style" -sodaScreenshotPage player
+            sleep 3
+            xcrun simctl io "$UDID" screenshot "/tmp/soda-screenshots/player-$style.png"
+          done
           ls -la /tmp/soda-screenshots
           test "$(find /tmp/soda-screenshots -name 'lyrics-*.png' | wc -l | tr -d ' ')" = "6"
+          python3 - <<'PYEOF'
+          import hashlib, pathlib, sys
+          d = pathlib.Path('/tmp/soda-screenshots')
+          def h(p): return hashlib.sha256(p.read_bytes()).hexdigest()
+          lyrics = [h(p) for p in sorted(d.glob('lyrics-*.png'))]
+          first = {h(d/'first-screen-light.png'), h(d/'first-screen-dark.png')}
+          pages = [h(p) for p in sorted(d.glob('page-*.png'))]
+          players = [h(p) for p in sorted(d.glob('player-*.png'))]
+          if len(pages) != 19 or len(set(pages)) < 15 or len(players) != 6 or len(set(players)) != 6:
+              sys.exit('screenshot check failed: page or player shots missing or duplicated')
+          if len(set(lyrics)) != 6 or first & set(lyrics):
+              sys.exit('screenshot check failed: lyric shots are duplicates or onboarding')
+          PYEOF
       - name: Upload screenshots
         uses: actions/upload-artifact@v4
         with:
