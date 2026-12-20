@@ -773,7 +773,7 @@ struct PlayerView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !player.lyrics.isEmpty {
-                LyricsView(bottomOverlayHeight: controlsCollapsed ? 0 : metrics.controlsHeight,
+                LyricsView(presentation: playerStyle.lyricsPresentation, bottomOverlayHeight: controlsCollapsed ? 0 : metrics.controlsHeight,
                            onTapBlank: { toggleControlsFromLyrics() },
                            onSeek: { registerControlsActivity() },
                            onControlsVisibility: { visible in
@@ -1468,7 +1468,7 @@ struct PlayerView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if !player.lyrics.isEmpty {
-                    LyricsView(tint: styledInk, serif: styledSerif)
+                    LyricsView(presentation: playerStyle.lyricsPresentation, tint: styledInk, serif: styledSerif)
                         .id(song.id)
                         .padding(.horizontal, 14)
                 } else if player.lyricsLoading {

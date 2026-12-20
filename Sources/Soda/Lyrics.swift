@@ -28,6 +28,8 @@ struct SodaLyricLine: Identifiable, Equatable {
     /// exactly `text`, so the wipe maps one opacity to one
     /// character. Nil when the line has nothing to sing.
     var words: [SodaLyricWord]?
+    /// True only for service word timing (YRC); spread LRC timing is estimated and must not drive karaoke.
+    var hasWordTiming = false
     /// Background-vocal line: rendered smaller and dimmer.
     var isBackground = false
 }
@@ -336,7 +338,7 @@ enum SodaLyricsParser {
             lines.append(SodaLyricLine(
                 id: lines.count, time: max(0, lineStart),
                 end: max(0, rawEnd.isFinite ? rawEnd : lineStart),
-                text: text, words: words))
+                text: text, words: words, hasWordTiming: true))
         }
         lines.sort { $0.time < $1.time }
         return lines.enumerated().map { index, line in
@@ -409,6 +411,18 @@ enum SodaLyricsParser {
 /// character by character, translation under each line, interlude
 /// markers in the gaps, distance-graded opacity and blur, and a
 /// mask that fades the lyrics out under the floating controls.
+enum LyricsPresentationStyle: String, CaseIterable {
+    case classic, karaoke, poster, turntable, glass, vinyl
+    var anchorY: CGFloat { switch self { case .karaoke: return 0.50; case .poster: return 0.42; case .glass: return 0.45; default: return 0.36 } }
+    var spacing: CGFloat { switch self { case .karaoke: return 34; case .poster: return 40; case .turntable: return 18; case .glass: return 22; case .vinyl: return 14; case .classic: return 25 } }
+    var centered: Bool { self == .karaoke || self == .poster || self == .glass }
+    var fontScale: CGFloat { switch self { case .karaoke: return 1.15; case .poster: return 1.08; case .turntable, .vinyl: return 0.72; case .glass: return 0.9; case .classic: return 1 } }
+}
+extension PlayerStyle {
+    var lyricsPresentation: LyricsPresentationStyle {
+        switch self { case .classic: return .classic; case .fullscreen: return .karaoke; case .poster: return .poster; case .turntable: return .turntable; case .glass: return .glass; case .vinyl: return .vinyl }
+    }
+}
 struct LyricsView: View {
     @EnvironmentObject var player: Player
     @ObservedObject var clock = Player.shared.clock
@@ -417,6 +431,7 @@ struct LyricsView: View {
     @AppStorage("showTranslation") private var showTranslation = true
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
+    var presentation: LyricsPresentationStyle = .classic
     var bottomOverlayHeight: CGFloat = 0
     var tint: Color = .white
     var serif: Bool = false
@@ -433,7 +448,7 @@ struct LyricsView: View {
     @State private var downwardDistance: CGFloat = 0
     @State private var controlsShown = true
 
-    private let anchor = UnitPoint(x: 0.5, y: 0.36)
+    private var anchor: UnitPoint { UnitPoint(x: 0.5, y: presentation.anchorY) }
 
     private var activeIndex: Int? { player.activeLyricIndex }
 
@@ -445,10 +460,10 @@ struct LyricsView: View {
 
     var body: some View {
         GeometryReader { viewport in
-            let fontSize = primaryFontSize(width: viewport.size.width)
+            let fontSize = primaryFontSize(width: viewport.size.width) * presentation.fontScale
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 25 * fontSize / 36) {
+                    LazyVStack(alignment: presentation.centered ? .center : .leading, spacing: presentation.spacing * fontSize / 36) {
                         Color.clear.frame(height: viewport.size.height * anchor.y)
                         ForEach(Array(player.lyrics.lines.enumerated()), id: \.element.id) { index, line in
                             if let interlude = player.lyrics.interludeBefore(lineAt: index) {
@@ -459,7 +474,7 @@ struct LyricsView: View {
                         }
                         Color.clear.frame(height: viewport.size.height * (1 - anchor.y))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
                     .background {
                         // A background receives only unclaimed taps,
                         // which toggle the controls. Lyric buttons
@@ -634,9 +649,25 @@ struct LyricsView: View {
                 if seekTarget == index { seekTarget = nil }
             }
         } label: {
-            VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 12) {
+                if presentation == .turntable {
+                    VStack(spacing: 0) {
+                        Circle().fill(isActive ? Color(red: 0.85, green: 0.65, blue: 0.25) : tint.opacity(0.3)).frame(width: isActive ? 9 : 5, height: isActive ? 9 : 5)
+                        Rectangle().fill(tint.opacity(0.18)).frame(width: 1).frame(minHeight: 28)
+                    }.padding(.top, 8)
+                }
+                if presentation == .vinyl {
+                    Text(String(format: "%02d", index + 1)).font(.caption.monospacedDigit()).foregroundStyle(Color(red: 0.85, green: 0.55, blue: 0.15).opacity(isActive ? 1 : 0.45)).padding(.top, 6)
+                }
+              VStack(alignment: presentation.centered ? .center : .leading, spacing: 0) {
+                if presentation == .poster, isActive {
+                    Text(String(format: "%d:%02d", Int(line.time) / 60, Int(line.time) % 60)).font(.caption.monospacedDigit()).foregroundStyle(tint.opacity(0.55)).padding(.bottom, 8)
+                }
                 LyricMainText(line: line, isActive: isActive, fontSize: fontSize,
-                              tint: tint, serif: serif)
+                              tint: presentation == .classic && isActive ? sodaLight : tint,
+                              serif: serif || presentation == .poster || presentation == .vinyl || presentation == .turntable,
+                              karaoke: presentation == .karaoke,
+                              now: player.currentLyricTime())
                 if showRomaji, let romaji = line.romaji, !romaji.isEmpty {
                     Text(romaji)
                         .font(.system(size: annotationSize * 0.85, weight: .medium))
@@ -650,11 +681,16 @@ struct LyricsView: View {
                         .padding(.bottom, 4)
                         .foregroundStyle(tint.opacity(isActive ? 0.76 : 0.25))
                 }
+              }
+              .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
             }
+            .padding(presentation == .glass && isActive ? 18 : 0)
+            .background { if presentation == .glass && isActive { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial).overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.25), lineWidth: 0.5)) } }
+            .overlay(alignment: .bottom) { if presentation == .vinyl || presentation == .turntable { Rectangle().fill(tint.opacity(0.12)).frame(height: 0.5) } }
             .foregroundStyle(tint)
-            .multilineTextAlignment(.leading)
+            .multilineTextAlignment(presentation.centered ? .center : .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
             .opacity(opacity)
             .scaleEffect(isActive || browsing || isSeekTarget ? 1 : 0.98, anchor: .leading)
             .shadow(color: tint.opacity(isActive ? 0.14 : 0), radius: 12)
@@ -696,6 +732,7 @@ private struct LyricMainText: View {
     let fontSize: CGFloat
     var tint: Color = .white
     var serif: Bool = false
+    var presentation: LyricsPresentationStyle = .classic
 
     private var size: CGFloat { line.isBackground ? fontSize * 0.72 : fontSize }
 
