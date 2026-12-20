@@ -448,12 +448,18 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         queue.async { [weak self] in
             guard let self, let entry = entry(for: dataTask) else { return }
+            var wrote = false
             if let handle = try? FileHandle(forWritingTo: fileURL) {
-                try? handle.seek(toOffset: UInt64(entry.writeOffset))
-                try? handle.write(contentsOf: data)
+                do {
+                    try handle.seek(toOffset: UInt64(entry.writeOffset))
+                    try handle.write(contentsOf: data)
+                    wrote = true
+                } catch { wrote = false }
                 try? handle.close()
             }
-            meta.add(entry.writeOffset, entry.writeOffset + Int64(data.count))
+            if wrote {
+                meta.add(entry.writeOffset, entry.writeOffset + Int64(data.count))
+            }
             entry.writeOffset += Int64(data.count)
 
             var deliverable = data

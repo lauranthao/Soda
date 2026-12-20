@@ -877,15 +877,16 @@ enum SearchService {
     /// empty fields are filled.
     static func enrichLocal(_ song: Song) async -> Song {
         let artistMissing = song.artist.isEmpty || song.artist == "本地"
+        let coverPath = song.cover ?? ""
         let coverMissing = song.cover == nil
-            || (song.cover?.hasPrefix("/") == true
-                && !FileManager.default.fileExists(atPath: song.cover!)
+            || (coverPath.hasPrefix("/")
+                && !FileManager.default.fileExists(atPath: coverPath)
                 && !FileManager.default.fileExists(atPath:
                     FileManager.default.urls(
                         for: .documentDirectory, in: .userDomainMask)[0]
                         .appendingPathComponent("local-covers")
                         .appendingPathComponent(
-                            (song.cover! as NSString).lastPathComponent).path))
+                            (coverPath as NSString).lastPathComponent).path))
         guard coverMissing || song.album.isEmpty || artistMissing
         else { return song }
         guard let match = await onlineMatch(for: song) else { return song }
