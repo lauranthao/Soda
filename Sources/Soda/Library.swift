@@ -11,6 +11,7 @@ final class Library: ObservableObject {
     @Published var stats: [PlayStat] = []
     @Published var todayPlays: Int = 0
     @Published var playDays: [String: Int] = [:]
+    @Published var saveError: String?
     private var todayKey: String = ""
 
     private var file: URL {
@@ -48,6 +49,12 @@ final class Library: ObservableObject {
             liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
             likedIDs = Set(s.liked.map(\.id))
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
+        } else if let bak = try? Data(contentsOf: file.appendingPathExtension("bak")),
+                  let s = try? JSONDecoder().decode(Store.self, from: bak) {
+            liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
+            likedIDs = Set(s.liked.map(\.id))
+            stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
+            saveError = "资料文件损坏，已从备份恢复。"
         } else {
             // Never let the next save overwrite a library that
             // merely failed to decode: quarantine it first.
@@ -59,7 +66,18 @@ final class Library: ObservableObject {
     }
     func save() {
         let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey, playDays: playDays)
-        if let data = try? JSONEncoder().encode(s) { try? data.write(to: file, options: .atomic) }
+        do {
+            let data = try JSONEncoder().encode(s)
+            let backup = file.appendingPathExtension("bak")
+            if FileManager.default.fileExists(atPath: file.path) {
+                try? FileManager.default.removeItem(at: backup)
+                try? FileManager.default.copyItem(at: file, to: backup)
+            }
+            try data.write(to: file, options: .atomic)
+            saveError = nil
+        } catch {
+            saveError = "资料保存失败，请检查存储空间后重试。"
+        }
     }
     private var likedIDs: Set<String> = []
     func isLiked(_ song: Song) -> Bool { likedIDs.contains(song.id) }
@@ -329,8 +347,8 @@ extension Library {
         var newPlaylists = 0
         for incoming in incomingPlaylists {
             if let i = playlists.firstIndex(where: { $0.name == incoming.name }) {
-                let existing = Set(playlists[i].songs.map(\.id))
-                for song in incoming.songs where !existing.contains(song.id) {
+                var seen = Set(playlists[i].songs.map(\.id))
+                for song in incoming.songs where seen.insert(song.id).inserted {
                     playlists[i].songs.append(song); newSongs += 1
                 }
             } else {
