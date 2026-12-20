@@ -38,7 +38,7 @@ h1 .grad{background:linear-gradient(92deg,var(--cyan),var(--accent));-webkit-bac
 .stat b{display:block;font-size:17px;color:var(--text)}
 .phones{position:relative;min-height:560px}
 .phone{position:absolute;width:262px;border-radius:44px;overflow:hidden;border:10px solid #111;box-shadow:0 32px 70px rgba(0,0,0,.32);background:#000}
-.phone img{width:100%}
+.phone img{width:100%;aspect-ratio:600/1298;object-fit:cover;display:block}
 .phone.a{left:6%;top:36px;transform:rotate(-5deg);z-index:1}
 .phone.b{right:4%;top:0;transform:rotate(4deg);z-index:2}
 .caption{margin-top:14px;font-size:13px;color:var(--muted);text-align:center}
@@ -49,12 +49,12 @@ h2{text-align:center;font-size:40px;line-height:1.25;letter-spacing:-.01em;margi
 .lede{text-align:center;color:var(--muted);margin:0 auto 44px;max-width:740px;font-size:17px}
 .shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(248px,1fr));gap:26px}
 .shot{background:var(--card);border-radius:26px;padding:18px;box-shadow:0 10px 34px rgba(0,0,0,.08)}
-.shot .frame{border-radius:20px;overflow:hidden;border:1px solid var(--line)}
+.shot .frame{border-radius:20px;overflow:hidden;border:1px solid var(--line);aspect-ratio:600/1298}.shot .frame img{width:100%;height:100%;object-fit:cover;display:block}
 .shot h3{font-size:19px;margin:18px 0 6px}
 .shot p{margin:0;color:var(--muted);font-size:15px}
 .styles{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:20px}
 .style{background:var(--card);border-radius:24px;padding:14px;text-align:center;box-shadow:0 8px 28px rgba(0,0,0,.07)}
-.style img{border-radius:16px;width:100%}
+.style img{border-radius:16px;width:100%;aspect-ratio:600/1298;object-fit:cover;display:block}
 .style p{font-size:16px;font-weight:600;margin:12px 0 2px}
 .style span{font-size:13px;color:var(--muted)}
 /* download */
@@ -142,7 +142,6 @@ h2{font-size:32px}
 <div class="shot"><div class="frame"><img src="screenshots/library.jpg" alt="资料库页"></div><h3>收藏都在本地</h3><p>「我喜欢的音乐」、本地歌单、已下载与最近播放集中在一处，不依赖任何账号。</p></div>
 <div class="shot"><div class="frame"><img src="screenshots/downloads.jpg" alt="已下载页"></div><h3>已下载 / 本地</h3><p>下载与本地音频在一处，离线也能播。</p></div>
 <div class="shot"><div class="frame"><img src="screenshots/import-playlist.jpg" alt="导入歌单页"></div><h3>链接粘进来，歌单就到家</h3><p>粘贴分享链接即可导入，支持主流音乐服务分享链接，短链接自动识别。</p></div>
-<div class="shot"><div class="frame"><img src="screenshots/lock-screen.jpg" alt="锁屏动态封面"></div><h3>锁屏动态封面</h3><p>封面铺满锁屏，歌词同步显示；灵动岛与控制中心同样能切歌、收藏。</p></div>
 <div class="shot"><div class="frame"><img src="screenshots/settings.jpg" alt="设置页"></div><h3>设置分组收放</h3><p>音质、播放、外观、音效、解析服务分开排，分组能收起，页面不挤。</p></div>
 <div class="shot"><div class="frame"><img src="screenshots/recent.jpg" alt="最近播放"></div><h3>最近播放</h3><p>刚听过的歌都在这里，接着听不用找。</p></div>
 <div class="shot"><div class="frame"><img src="screenshots/onboarding.jpg" alt="首次引导"></div><h3>打开就能听</h3><p>不用注册，首次打开三页说清怎么用。</p></div>
