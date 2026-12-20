@@ -11,8 +11,16 @@ import PhotosUI
 
 struct ArtistView: View {
     let artist: ArtistHit
+    /// Screenshot fixture: when set, no network load runs.
+    var fixtureSongs: [Song]? = nil
     @State private var songs: [Song] = []
     @State private var loading = true
+    init(artist: ArtistHit, fixtureSongs: [Song]? = nil) {
+        self.artist = artist
+        self.fixtureSongs = fixtureSongs
+        _songs = State(initialValue: fixtureSongs ?? [])
+        _loading = State(initialValue: fixtureSongs == nil)
+    }
     var body: some View {
         Group {
             if songs.isEmpty && loading {
@@ -38,6 +46,7 @@ struct ArtistView: View {
         .ambientBackground()
         .navigationTitle(artist.name)
         .task(id: artist.id) {
+            guard fixtureSongs == nil else { return }
             loading = true
             for await batch in SearchService.artistSongsStream(artist.id) {
                 if Task.isCancelled { return }
@@ -51,8 +60,16 @@ struct ArtistView: View {
 
 struct AlbumView: View {
     let album: AlbumHit
+    /// Screenshot fixture: when set, no network load runs.
+    var fixtureSongs: [Song]? = nil
     @State private var songs: [Song] = []
     @State private var loading = true
+    init(album: AlbumHit, fixtureSongs: [Song]? = nil) {
+        self.album = album
+        self.fixtureSongs = fixtureSongs
+        _songs = State(initialValue: fixtureSongs ?? [])
+        _loading = State(initialValue: fixtureSongs == nil)
+    }
     var body: some View {
         Group {
             if loading {
@@ -66,7 +83,10 @@ struct AlbumView: View {
         }
         .ambientBackground()
         .navigationTitle(album.name)
-        .task { songs = await SearchService.albumSongs(album.id); loading = false }
+        .task {
+            guard fixtureSongs == nil else { return }
+            songs = await SearchService.albumSongs(album.id); loading = false
+        }
     }
 }
 
@@ -112,8 +132,16 @@ struct PlaylistHitView: View {
 struct CommentsView: View {
     @Environment(\.dismiss) var dismiss
     let song: Song
+    /// Screenshot fixture: when set, no network load runs.
+    var fixtureComments: [SongComment]? = nil
     @State private var comments: [SongComment] = []
     @State private var loading = true
+    init(song: Song, fixtureComments: [SongComment]? = nil) {
+        self.song = song
+        self.fixtureComments = fixtureComments
+        _comments = State(initialValue: fixtureComments ?? [])
+        _loading = State(initialValue: fixtureComments == nil)
+    }
     var body: some View {
         NavigationStack {
             Group {
@@ -155,6 +183,7 @@ struct CommentsView: View {
             .navigationTitle("评论")
             .toolbar { Button("关闭") { dismiss() } }
             .task(id: song.id) {
+                guard fixtureComments == nil else { return }
                 loading = true; comments = []
                 let loaded = await SearchService.comments(for: song)
                 if !Task.isCancelled { comments = loaded; loading = false }

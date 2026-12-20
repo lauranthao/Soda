@@ -117,11 +117,22 @@ struct ScreenshotPageView: View {
         Song(name: "星星落在海面", artist: "示例歌手", album: "夜航", durationMS: 198_000, platform: .local, handle: "shot3"),
         Song(name: "一句晚安", artist: "示例歌手", album: "夜航", durationMS: 226_000, platform: .local, handle: "shot4"),
     ]
+    static let comments: [SongComment] = [
+        SongComment(id: "c1", nickname: "海边听歌的人", avatar: nil,
+                    content: "清晨打开这首歌，一整天都慢下来了。", liked: 128, timeMS: 1_735_689_600_000),
+        SongComment(id: "c2", nickname: "晚安电台", avatar: nil,
+                    content: "旋律像海风，副歌一进来就想循环。", liked: 86, timeMS: 1_735_776_000_000),
+        SongComment(id: "c3", nickname: "小满", avatar: nil,
+                    content: "歌词写得真好，已经加入我喜欢的音乐。", liked: 42, timeMS: 1_735_862_400_000),
+    ]
     var body: some View {
         Group {
             switch page {
             case "onboarding": OnboardingView()
-            case "search": NavigationStack { SearchView() }
+            case "search": SearchView(fixtureKeyword: "海岸", fixtureResults: Self.songs,
+                                      fixtureArtists: [ArtistHit(id: "shot", name: "Soda 示例", cover: nil, detail: "示例歌手")],
+                                      fixtureAlbums: [AlbumHit(id: "shot", name: "示例专辑", artist: "Soda 示例", cover: nil, detail: "示例专辑")],
+                                      fixturePlaylists: [PlaylistHit(id: "shot", name: "示例歌单", cover: nil, detail: "示例歌单")])
             case "roam": NavigationStack { RoamView() }
             case "library": NavigationStack { LibraryView() }
             case "settings": NavigationStack { SettingsView() }
@@ -129,10 +140,10 @@ struct ScreenshotPageView: View {
             case "recent": NavigationStack { SongListView(title: "最近播放", songs: Self.songs, live: .recent) }
             case "downloads": NavigationStack { DownloadsView() }
             case "import": ImportView()
-            case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Soda 示例", cover: nil, detail: "示例歌手")) }
-            case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "示例专辑", artist: "Soda 示例", cover: nil, detail: "示例专辑")) }
+            case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Soda 示例", cover: nil, detail: "示例歌手"), fixtureSongs: Self.songs) }
+            case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "示例专辑", artist: "Soda 示例", cover: nil, detail: "示例专辑"), fixtureSongs: Self.songs) }
             case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "示例歌单", cover: nil, detail: "示例歌单")) }
-            case "comments": CommentsView(song: Self.songs[0])
+            case "comments": CommentsView(song: Self.songs[0], fixtureComments: Self.comments)
             case "report": NavigationStack { ReportView() }
             case "diagnostics": NavigationStack { DiagnosticsView() }
             case "storage": NavigationStack { StorageSpaceView() }
@@ -152,6 +163,16 @@ struct ScreenshotPageView: View {
         if library.downloads.isEmpty { library.downloads = Array(Self.songs.prefix(2)) }
         if library.playlists.isEmpty {
             library.playlists = [Playlist(id: "shot-list", name: "示例歌单", songs: Self.songs)]
+        }
+        if library.stats.isEmpty {
+            library.stats = Self.songs.enumerated().map { index, song in
+                PlayStat(song: song, count: 36 - index * 7,
+                         lastMS: 1_735_862_400_000 - index * 86_400_000)
+            }
+        }
+        if SodaDiagnostics.shared.entries.isEmpty {
+            SodaDiagnostics.shared.record(category: "播放", message: "线路暂时不可用，已自动换一条线路")
+            SodaDiagnostics.shared.record(category: "搜索", message: "一次搜索超时，结果已用缓存补齐")
         }
         if player.current == nil {
             player.current = Self.songs[0]

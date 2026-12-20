@@ -116,6 +116,8 @@ jobs:
   # it, and capture light and dark first screens as artifacts.
   screenshots:
     runs-on: macos-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Pick an available iPhone simulator
@@ -171,7 +173,7 @@ jobs:
           for page in onboarding search roam library settings liked recent downloads import artist album playlist comments report diagnostics storage car offline ringtone poster; do
             xcrun simctl terminate "$UDID" com.haostudio.soda || true
             xcrun simctl launch "$UDID" com.haostudio.soda -soda.onboardingDone YES -sodaScreenshotPage "$page"
-            sleep 3
+            sleep 8
             xcrun simctl io "$UDID" screenshot "/tmp/soda-screenshots/page-$page.png"
           done
           for style in classic fullscreen poster turntable glass vinyl; do
@@ -195,7 +197,24 @@ jobs:
               sys.exit('screenshot check failed: page or player shots missing')
           if len(set(lyrics)) != 6 or first & set(lyrics):
               sys.exit('screenshot check failed: lyric shots are duplicates or onboarding')
+          for p in sorted(d.glob('*.png')):
+              print(p.name, p.stat().st_size)
+              if p.stat().st_size < 40000:
+                  sys.exit(f'screenshot check failed: {p.name} looks blank')
           PYEOF
+      - name: Publish screenshots to inspection branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -d /tmp/soda-screenshots || exit 0
+          cd /tmp/soda-screenshots
+          git init -q
+          git config user.name "Soda CI"
+          git config user.email "ci@haostudio.local"
+          git add -A
+          git commit -qm "CI screenshots ${{ github.sha }}"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:screenshots-ci
       - name: Upload screenshots
         if: always()
         uses: actions/upload-artifact@v4

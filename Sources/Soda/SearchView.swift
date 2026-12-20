@@ -31,6 +31,22 @@ struct SearchView: View {
     @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "soda.searchHistory") ?? []
     @State private var hotWords: [String] = []
     @State private var hotLoaded = false
+    /// Screenshot fixture: seeded results, no network load runs.
+    private var isFixture = false
+    init(fixtureKeyword: String? = nil, fixtureResults: [Song] = [],
+         fixtureArtists: [ArtistHit] = [], fixtureAlbums: [AlbumHit] = [],
+         fixturePlaylists: [PlaylistHit] = []) {
+        guard let fixtureKeyword else { return }
+        isFixture = true
+        _keyword = State(initialValue: fixtureKeyword)
+        _searchedKeyword = State(initialValue: fixtureKeyword)
+        _results = State(initialValue: fixtureResults)
+        _artists = State(initialValue: fixtureArtists)
+        _albums = State(initialValue: fixtureAlbums)
+        _playlists = State(initialValue: fixturePlaylists)
+        _searched = State(initialValue: true)
+        _hotLoaded = State(initialValue: true)
+    }
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -227,7 +243,7 @@ struct SearchView: View {
         }
     }
     func loadHotWords(force: Bool = false) {
-        guard force || !hotLoaded else { return }
+        guard !isFixture, force || !hotLoaded else { return }
         Task { await refreshHotWords() }
     }
     func refreshHotWords() async {
