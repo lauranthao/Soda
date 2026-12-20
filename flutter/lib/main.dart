@@ -5135,8 +5135,8 @@ class _PlayerPageState extends State<PlayerPage> {
       builder: (context) => StatefulBuilder(
           builder: (context, setSheet) => ReorderableListView.builder(
                 itemCount: player.queue.length,
-                onReorderItem: (a, b) {
-                  player.moveInQueue(a, b);
+                onReorder: (a, b) {
+                  player.moveInQueue(a, b > a ? b - 1 : b);
                   setSheet(() {});
                 },
                 itemBuilder: (context, i) => SongRow(
