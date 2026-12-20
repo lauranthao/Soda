@@ -19,7 +19,10 @@ Widget _extraScaffold(
       backgroundColor: Colors.transparent,
       elevation: 0,
       scrolledUnderElevation: 0,
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w800)),
+      title: Text(
+        title,
+        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+      ),
       actions: actions,
     ),
     body: AmbientBackground(
@@ -35,7 +38,7 @@ Widget _extraSection(
   List<Widget> children,
 ) {
   return Padding(
-    padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+    padding: const EdgeInsets.fromLTRB(20, 24, 20, 0),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -45,26 +48,203 @@ Widget _extraSection(
             title,
             style: TextStyle(
               fontSize: 13,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
         ),
-        Glass(radius: 24, child: Column(children: children)),
+        Glass(radius: 18, child: Column(children: children)),
       ],
     ),
   );
 }
 
 Widget _extraEmpty(String text, {IconData icon = CupertinoIcons.music_note}) {
-  return Padding(
-    padding: const EdgeInsets.fromLTRB(32, 40, 32, 40),
-    child: Column(
-      children: [
-        Icon(icon, size: 44, color: sodaRed.withValues(alpha: 0.55)),
-        const SizedBox(height: 12),
-        Text(text, textAlign: TextAlign.center),
+  return Builder(
+    builder: (context) => Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        children: [
+          Icon(icon, size: 22, color: sodaRed),
+          const SizedBox(height: 12),
+          Text(
+            text,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 15,
+              height: 1.45,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+// Muted accent for switches, as in the iOS settings controls.
+const _extraMuted = Color(0xFFD67378); // rgb(0.84, 0.45, 0.47)
+
+/// Primary capsule button: gradient fill, 54 high, semibold 17 label,
+/// white rim and accent shadow (report share / detail actions on iOS).
+Widget _extraPrimaryButton({
+  required String label,
+  IconData? icon,
+  required VoidCallback? onPressed,
+  double height = 54,
+}) {
+  final enabled = onPressed != null;
+  return Opacity(
+    opacity: enabled ? 1 : 0.45,
+    child: Container(
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [sodaLight, sodaRed, sodaDeep],
+        ),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.28),
+          width: 0.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: sodaRed.withValues(alpha: 0.3),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onPressed,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 18, color: Colors.white),
+                const SizedBox(width: 8),
+              ],
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Section header: title2 (22) bold, footnote (13) subtitle, gap 2.
+Widget _extraSectionHeader(
+  BuildContext context,
+  String title, {
+  String? subtitle,
+}) {
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.4,
+        ),
+      ),
+      if (subtitle != null) ...[
+        const SizedBox(height: 2),
+        Text(
+          subtitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 13,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
       ],
+    ],
+  );
+}
+
+/// Flat report card: primary at 4.5%, hairline stroke, radius 22.
+BoxDecoration _extraCardDecoration(BuildContext context, {double radius = 22}) {
+  final onSurface = Theme.of(context).colorScheme.onSurface;
+  return BoxDecoration(
+    color: onSurface.withValues(alpha: 0.045),
+    borderRadius: BorderRadius.circular(radius),
+    border: Border.all(color: onSurface.withValues(alpha: 0.07), width: 0.5),
+  );
+}
+
+/// Rank badge: 28 circle, orange / grey / brown for the top three.
+Widget _extraRankBadge(BuildContext context, int index) {
+  final scheme = Theme.of(context).colorScheme;
+  final color = switch (index) {
+    0 => Colors.orange,
+    1 => Colors.grey,
+    2 => Colors.brown,
+    _ => scheme.onSurface.withValues(alpha: 0.07),
+  };
+  return Container(
+    width: 28,
+    height: 28,
+    alignment: Alignment.center,
+    decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+    child: Text(
+      '${index + 1}',
+      style: TextStyle(
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+        fontFeatures: const [FontFeature.tabularFigures()],
+        color: index < 3 ? Colors.white : scheme.onSurfaceVariant,
+      ),
+    ),
+  );
+}
+
+/// Capsule progress bar with the accent gradient fill.
+Widget _extraBar(
+  BuildContext context, {
+  required double fraction,
+  required double height,
+  double minFill = 10,
+}) {
+  return LayoutBuilder(
+    builder: (context, constraints) => Container(
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.07),
+      ),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Container(
+          width: max(
+            minFill,
+            constraints.maxWidth * fraction.clamp(0.0, 1.0).toDouble(),
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            gradient: const LinearGradient(
+              colors: [sodaLight, sodaRed, sodaDeep],
+            ),
+          ),
+        ),
+      ),
     ),
   );
 }
@@ -135,6 +315,10 @@ Future<int> _extraDirBytes(Directory dir) async {
 }
 
 // ------------------------------ 听歌报告 ------------------------------------
+// Follows the iOS report: large title, 210 hero card (blurred top cover
+// under the accent gradient, 64pt total), capsule share button, 2x2 stat
+// grid, then ranked artist / song cards with gradient bars. Page inset
+// 20, section gap 28, bottom padding 110.
 
 class ReportPage extends StatelessWidget {
   const ReportPage({super.key, required this.store, required this.player});
@@ -168,6 +352,23 @@ class ReportPage extends StatelessWidget {
 
   int get _totalPlays =>
       store.playCounts.values.fold<int>(0, (sum, n) => sum + n);
+
+  int get _distinctArtists => _topArtistsAll.length;
+
+  Set<String> get _topArtistsAll {
+    final artists = <String>{};
+    for (final entry in store.playCounts.entries) {
+      final song = store.playedSongs[entry.key];
+      if (song != null && entry.value > 0) artists.add(song.artist);
+    }
+    return artists;
+  }
+
+  String get _todayText {
+    const weekdays = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
+    final now = DateTime.now();
+    return '${now.month}月${now.day}日 ${weekdays[now.weekday - 1]}';
+  }
 
   String _reportText() {
     final buffer = StringBuffer()
@@ -203,32 +404,455 @@ class ReportPage extends StatelessWidget {
     }
   }
 
-  Widget _stat(BuildContext context, String value, String label) {
-    return Expanded(
-      child: Glass(
-        radius: 24,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _hero(BuildContext context) {
+    final topCover = _topSongs.isEmpty ? null : _topSongs.first.key.cover;
+    return Container(
+      height: 210,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.22),
+          width: 0.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: sodaRed.withValues(alpha: 0.35),
+            blurRadius: 22,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(24),
+        child: Stack(
+          fit: StackFit.expand,
           children: [
-            Text(
-              value,
-              style: const TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w800,
-                color: sodaRed,
+            if (topCover != null && topCover.isNotEmpty)
+              ImageFiltered(
+                imageFilter: ImageFilter.blur(sigmaX: 36, sigmaY: 36),
+                child: Image.network(
+                  topCover,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                ),
+              ),
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    sodaLight.withValues(alpha: 0.72),
+                    sodaRed.withValues(alpha: 0.72),
+                    sodaDeep.withValues(alpha: 0.72),
+                  ],
+                ),
               ),
             ),
-            const SizedBox(height: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black.withValues(alpha: 0.05),
+                    Colors.black.withValues(alpha: 0.45),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        CupertinoIcons.chart_bar_fill,
+                        size: 12,
+                        color: Colors.white.withValues(alpha: 0.85),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _todayText,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white.withValues(alpha: 0.85),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Text(
+                        '$_totalPlays',
+                        style: const TextStyle(
+                          fontSize: 64,
+                          fontWeight: FontWeight.w700,
+                          height: 1.05,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Text(
+                        '首累计播放',
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _totalPlays == 0
+                        ? '播几首歌，这里就会有你的听歌报告'
+                        : '听过 ${store.playedSongs.length} 首歌 · '
+                            '$_distinctArtists 位歌手',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      color: Colors.white.withValues(alpha: 0.88),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _statCard(
+    BuildContext context, {
+    required IconData icon,
+    required Color color,
+    required int value,
+    required String unit,
+    required String label,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: _extraCardDecoration(context, radius: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(11),
+              boxShadow: [
+                BoxShadow(
+                  color: color.withValues(alpha: 0.35),
+                  blurRadius: 8,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Icon(icon, size: 20, color: Colors.white),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                '$value',
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                unit,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _artistsSection(
+    BuildContext context,
+    List<MapEntry<String, int>> topArtists,
+    List<MapEntry<Song, int>> topSongs,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final maxCount = topArtists.isEmpty ? 1 : topArtists.first.value;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _extraSectionHeader(context, '最常听歌手', subtitle: '按播放次数'),
+        const SizedBox(height: 16),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: _extraCardDecoration(context),
+          child: Column(
+            children: [
+              for (var i = 0; i < topArtists.length; i++) ...[
+                if (i > 0) const SizedBox(height: 18),
+                InkWell(
+                  onTap: () {
+                    final songs = [
+                      for (final entry in topSongs)
+                        if ((entry.key.artist.trim().isEmpty
+                                ? '未知歌手'
+                                : entry.key.artist.trim()) ==
+                            topArtists[i].key)
+                          entry.key,
+                    ];
+                    if (songs.isNotEmpty) player.playQueue(songs, 0);
+                  },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          _extraRankBadge(context, i),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              topArtists[i].key,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${topArtists[i].value} 次',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 40),
+                        child: _extraBar(
+                          context,
+                          fraction: topArtists[i].value / max(maxCount, 1),
+                          height: 8,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _songsSection(
+    BuildContext context,
+    List<MapEntry<Song, int>> topSongs,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final maxCount = topSongs.isEmpty ? 1 : topSongs.first.value;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _extraSectionHeader(context, '最常听歌曲', subtitle: '点一首直接播放'),
+        const SizedBox(height: 16),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          decoration: _extraCardDecoration(context),
+          child: Column(
+            children: [
+              for (var i = 0; i < topSongs.length; i++) ...[
+                if (i > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 92),
+                    child: Divider(
+                      height: 0.5,
+                      thickness: 0.5,
+                      color: scheme.onSurface.withValues(alpha: 0.08),
+                    ),
+                  ),
+                InkWell(
+                  onTap: () => player.playQueue(
+                    [for (final entry in topSongs) entry.key],
+                    i,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Row(
+                      children: [
+                        _extraRankBadge(context, i),
+                        const SizedBox(width: 12),
+                        Container(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.18),
+                                blurRadius: 8,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Cover(url: topSongs[i].key.cover),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                topSongs[i].key.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: -0.2,
+                                  color:
+                                      player.current?.id == topSongs[i].key.id
+                                          ? sodaRed
+                                          : scheme.onSurface,
+                                ),
+                              ),
+                              const SizedBox(height: 5),
+                              Text(
+                                topSongs[i].key.artist,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                              const SizedBox(height: 5),
+                              _extraBar(
+                                context,
+                                fraction: topSongs[i].value / max(maxCount, 1),
+                                height: 5,
+                                minFill: 8,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            if (player.current?.id == topSongs[i].key.id) ...[
+                              const Icon(
+                                CupertinoIcons.waveform,
+                                size: 12,
+                                color: sodaRed,
+                              ),
+                              const SizedBox(height: 3),
+                            ],
+                            Text(
+                              '${topSongs[i].value} 次',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _emptyCard(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(vertical: 30, horizontal: 20),
+      decoration: _extraCardDecoration(context),
+      child: Column(
+        children: [
+          Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [sodaLight, sodaRed, sodaDeep],
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: sodaRed.withValues(alpha: 0.35),
+                  blurRadius: 14,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: const Icon(
+              CupertinoIcons.music_note,
+              size: 28,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            '还没有听歌记录',
+            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '去搜索一首喜欢的歌，报告会自动生成',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 15, color: scheme.onSurfaceVariant),
+          ),
+        ],
       ),
     );
   }
@@ -247,114 +871,105 @@ class ReportPage extends StatelessWidget {
             IconButton(
               icon: const Icon(CupertinoIcons.share),
               tooltip: '分享报告',
-              onPressed: _totalPlays == 0 ? null : () => _share(context),
+              onPressed: () => _share(context),
             ),
           ],
           child: ListView(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 110),
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: Row(
-                  children: [
-                    _stat(context, '$_totalPlays 次', '累计播放'),
-                    const SizedBox(width: 12),
-                    _stat(context, '${store.playedSongs.length} 首', '听过歌曲'),
-                  ],
+              const Text(
+                '听歌报告',
+                style: TextStyle(
+                  fontSize: 34,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.5,
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                child: Row(
-                  children: [
-                    _stat(context, '${store.liked.length} 首', '我喜欢的音乐'),
-                    const SizedBox(width: 12),
-                    _stat(context, '${store.playlists.length} 个', '我的歌单'),
-                  ],
-                ),
+              const SizedBox(height: 28),
+              _hero(context),
+              const SizedBox(height: 28),
+              _extraPrimaryButton(
+                label: '分享报告',
+                icon: CupertinoIcons.share,
+                onPressed: () => _share(context),
               ),
-              if (_totalPlays == 0)
-                _extraEmpty(
-                  '还没有播放记录，先去听几首歌，\n这里就会生成你的听歌报告。',
-                  icon: CupertinoIcons.chart_bar_fill,
-                )
-              else ...[
-                _extraSection(context, '最常听的歌曲', [
-                  for (var i = 0; i < topSongs.length; i++)
-                    SongRow(
-                      song: topSongs[i].key,
-                      playing: player.current?.id == topSongs[i].key.id,
-                      trailing: Text(
-                        '${topSongs[i].value} 次',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      onTap: () => player.playQueue([
-                        for (final entry in topSongs) entry.key,
-                      ], i),
+              const SizedBox(height: 28),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _statCard(
+                      context,
+                      icon: CupertinoIcons.play_circle_fill,
+                      color: sodaRed,
+                      value: store.playedSongs.length,
+                      unit: '首',
+                      label: '听过歌曲',
                     ),
-                ]),
-                _extraSection(context, '最常听的歌手', [
-                  for (var i = 0; i < topArtists.length; i++)
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 2,
-                      ),
-                      leading: CircleAvatar(
-                        radius: 20,
-                        backgroundColor: sodaRed.withValues(alpha: 0.14),
-                        child: Text(
-                          '${i + 1}',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: sodaRed,
-                          ),
-                        ),
-                      ),
-                      title: Text(
-                        topArtists[i].key,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      trailing: Text(
-                        '${topArtists[i].value} 次',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      onTap: () {
-                        final songs = [
-                          for (final entry in topSongs)
-                            if ((entry.key.artist.trim().isEmpty
-                                    ? '未知歌手'
-                                    : entry.key.artist.trim()) ==
-                                topArtists[i].key)
-                              entry.key,
-                        ];
-                        if (songs.isNotEmpty) player.playQueue(songs, 0);
-                      },
-                    ),
-                ]),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: sodaRed,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                    ),
-                    onPressed: () => _share(context),
-                    icon: const Icon(CupertinoIcons.share),
-                    label: const Text('分享报告'),
                   ),
-                ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _statCard(
+                      context,
+                      icon: CupertinoIcons.heart_fill,
+                      color: Colors.pink,
+                      value: store.liked.length,
+                      unit: '首',
+                      label: '我喜欢的音乐',
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _statCard(
+                      context,
+                      icon: CupertinoIcons.arrow_down_circle_fill,
+                      color: Colors.blue,
+                      value: store.downloads.length,
+                      unit: '首',
+                      label: '已下载 / 本地',
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _statCard(
+                      context,
+                      icon: CupertinoIcons.music_note_list,
+                      color: Colors.orange,
+                      value: store.playlists.length,
+                      unit: '个',
+                      label: '我的歌单',
+                    ),
+                  ),
+                ],
+              ),
+              if (topArtists.isNotEmpty) ...[
+                const SizedBox(height: 28),
+                _artistsSection(context, topArtists, topSongs),
+              ],
+              if (topSongs.isNotEmpty) ...[
+                const SizedBox(height: 28),
+                _songsSection(context, topSongs),
+              ],
+              if (_totalPlays == 0) ...[
+                const SizedBox(height: 28),
+                _emptyCard(context),
               ],
               const SizedBox(height: 32),
+              Text(
+                '数据只保存在这台手机上',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.onSurface.withValues(alpha: 0.35),
+                ),
+              ),
             ],
           ),
         );
@@ -517,7 +1132,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
                   ),
                   title: const Text('离线模式'),
                   subtitle: const Text('开启后只播放已下载和本地歌曲'),
-                  activeColor: sodaRed,
+                  activeThumbColor: _extraMuted,
                   value: store.offline,
                   onChanged: (value) {
                     store.offline = value;
@@ -539,9 +1154,9 @@ class _DownloadsPageState extends State<DownloadsPage> {
               ]),
               if (player.downloadProgress >= 0)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
                   child: Glass(
-                    radius: 24,
+                    radius: 18,
                     padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -551,34 +1166,25 @@ class _DownloadsPageState extends State<DownloadsPage> {
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         const SizedBox(height: 10),
-                        LinearProgressIndicator(
-                          value: player.downloadProgress.clamp(0.0, 1.0),
-                          color: sodaRed,
-                          backgroundColor: sodaRed.withValues(alpha: 0.16),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(3),
+                          child: LinearProgressIndicator(
+                            value: player.downloadProgress.clamp(0.0, 1.0),
+                            minHeight: 6,
+                            color: sodaRed,
+                            backgroundColor: sodaRed.withValues(alpha: 0.16),
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: sodaRed,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                  ),
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                child: _extraPrimaryButton(
+                  label: _importing ? '正在导入…' : '导入本地音频',
+                  icon: CupertinoIcons.folder_fill,
                   onPressed: _importing ? null : _import,
-                  icon: _importing
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(CupertinoIcons.folder_fill),
-                  label: Text(_importing ? '正在导入…' : '导入本地音频'),
                 ),
               ),
               if (downloads.isEmpty)
@@ -667,6 +1273,58 @@ class _EqPageState extends State<EqPage> {
     return '$sign${gain.toStringAsFixed(1)} dB';
   }
 
+  /// Capsule chip: gradient + white label when selected, card fill with
+  /// a hairline stroke otherwise, 44 minimum height.
+  Widget _presetChip(BuildContext context, String name, List<double> gains) {
+    final scheme = Theme.of(context).colorScheme;
+    final selected = store.eqPreset == name;
+    return Opacity(
+      opacity: store.eqEnabled ? 1 : 0.45,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 44),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(999),
+          gradient: selected
+              ? const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [sodaLight, sodaRed, sodaDeep],
+                )
+              : null,
+          color: selected ? null : scheme.surface.withValues(alpha: 0.9),
+          border: Border.all(
+            color: selected
+                ? Colors.transparent
+                : scheme.onSurface.withValues(alpha: 0.12),
+            width: 0.5,
+          ),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(999),
+            onTap: store.eqEnabled ? () => _applyPreset(name, gains) : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: Center(
+                widthFactor: 1,
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                    color: selected ? Colors.white : scheme.onSurface,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return _extraScaffold(
@@ -679,7 +1337,7 @@ class _EqPageState extends State<EqPage> {
               secondary: const Icon(CupertinoIcons.waveform, color: sodaRed),
               title: const Text('均衡器'),
               subtitle: Text('当前预设：${store.eqPreset}'),
-              activeColor: sodaRed,
+              activeThumbColor: _extraMuted,
               value: store.eqEnabled,
               onChanged: (value) {
                 setState(() => store.eqEnabled = value);
@@ -692,27 +1350,11 @@ class _EqPageState extends State<EqPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
               child: Wrap(
-                spacing: 10,
-                runSpacing: 10,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   for (final entry in _extraEqPresets.entries)
-                    ChoiceChip(
-                      label: Text(entry.key),
-                      selected: store.eqPreset == entry.key,
-                      selectedColor: sodaRed.withValues(alpha: 0.16),
-                      labelStyle: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: store.eqPreset == entry.key ? sodaRed : null,
-                      ),
-                      side: BorderSide(
-                        color: store.eqPreset == entry.key
-                            ? sodaRed
-                            : Theme.of(context).colorScheme.outlineVariant,
-                      ),
-                      onSelected: store.eqEnabled
-                          ? (_) => _applyPreset(entry.key, entry.value)
-                          : null,
-                    ),
+                    _presetChip(context, entry.key, entry.value),
                 ],
               ),
             ),
@@ -741,9 +1383,9 @@ class _EqPageState extends State<EqPage> {
                         label: _gainText(store.eqGains[i]),
                         onChanged: store.eqEnabled
                             ? (value) => setState(() {
-                                store.eqGains[i] = value;
-                                store.eqPreset = '自定义';
-                              })
+                                  store.eqGains[i] = value;
+                                  store.eqPreset = '自定义';
+                                })
                             : null,
                         onChangeEnd: store.eqEnabled
                             ? (_) {
@@ -760,6 +1402,7 @@ class _EqPageState extends State<EqPage> {
                         textAlign: TextAlign.end,
                         style: TextStyle(
                           fontSize: 13,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                           color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
                       ),
@@ -783,7 +1426,7 @@ class _EqPageState extends State<EqPage> {
             ),
           ]),
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 16, 22, 0),
+            padding: const EdgeInsets.fromLTRB(36, 16, 36, 0),
             child: Text(
               '增益会保存在本机。当前播放器不支持均衡器时'
               '（例如 Windows 播放器），增益已保存，'
@@ -803,35 +1446,121 @@ class _EqPageState extends State<EqPage> {
 }
 
 // ------------------------------ 车载模式 ------------------------------------
+// Follows the iOS car mode: black backdrop with the blurred cover, every
+// size scaled by one unit so the page fits a single screen, oversized
+// transport (88 side circles, 112 white play circle), a toggle row
+// (shuffle / like / repeat one / queue) and a volume capsule.
 
-class CarPage extends StatelessWidget {
+class CarPage extends StatefulWidget {
   const CarPage({super.key, required this.store, required this.player});
   final Store store;
   final PlayerCtl player;
 
-  Widget _bigButton(
-    BuildContext context, {
-    required IconData icon,
-    required String tooltip,
-    required VoidCallback? onPressed,
-    bool primary = false,
-  }) {
-    final size = primary ? 104.0 : 80.0;
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      iconSize: primary ? 52 : 40,
-      style: IconButton.styleFrom(
-        backgroundColor: primary
-            ? sodaRed
-            : Theme.of(context).colorScheme.surface.withValues(alpha: 0.55),
-        foregroundColor: primary
-            ? Colors.white
-            : Theme.of(context).colorScheme.onSurface,
-        fixedSize: Size(size, size),
-        shape: const CircleBorder(),
+  @override
+  State<CarPage> createState() => _CarPageState();
+}
+
+class _CarPageState extends State<CarPage> {
+  Store get store => widget.store;
+  PlayerCtl get player => widget.player;
+
+  void _showQueue(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      icon: Icon(icon),
+      builder: (sheetContext) => AnimatedBuilder(
+        animation: player,
+        builder: (context, _) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 12, 8),
+                child: Row(
+                  children: [
+                    const Text(
+                      '播放队列',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      onPressed: () => Navigator.pop(sheetContext),
+                      child: const Text('关闭'),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: player.queue.length,
+                  itemBuilder: (context, i) {
+                    final song = player.queue[i];
+                    final playing = player.current?.id == song.id;
+                    return InkWell(
+                      onTap: () {
+                        Navigator.pop(sheetContext);
+                        player.playQueue(List.of(player.queue), i);
+                      },
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 72),
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: Row(
+                          children: [
+                            Cover(url: song.cover, size: 56, radius: 10),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    song.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.w600,
+                                      color: playing ? sodaRed : null,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    song.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (playing)
+                              const Icon(
+                                CupertinoIcons.waveform,
+                                color: sodaRed,
+                              ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -841,130 +1570,546 @@ class CarPage extends StatelessWidget {
       animation: Listenable.merge([store, player]),
       builder: (context, _) {
         final song = player.current;
-        final width = MediaQuery.sizeOf(context).width;
-        final coverSize = min(width * 0.66, 340.0);
-        final total = player.duration;
-        final progress = total.inMilliseconds <= 0
-            ? 0.0
-            : (player.position.inMilliseconds / total.inMilliseconds)
-                  .clamp(0.0, 1.0)
-                  .toDouble();
-        return _extraScaffold(
-          context,
-          title: '车载模式',
-          cover: song?.cover,
-          actions: [
-            IconButton(
-              icon: const Icon(CupertinoIcons.xmark),
-              tooltip: '退出车载模式',
-              onPressed: () => Navigator.pop(context),
-            ),
-          ],
-          child: song == null
-              ? Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    _extraEmpty(
-                      '还没有正在播放的歌曲。\n先选一首歌，再进入车载模式。',
-                      icon: CupertinoIcons.music_note,
+        final size = MediaQuery.sizeOf(context);
+        final landscape = size.width > size.height;
+        final unit = landscape
+            ? min(max(min(size.height / 430, size.width / 920), 0.62), 1.0)
+            : min(max(min(size.height / 860, size.width / 380), 0.62), 1.08);
+        double s(double v) => v * unit;
+        double f(double v) => max(12.0, v * unit);
+        final coverSize = landscape
+            ? min(250 * unit, min(size.height * 0.52, size.width * 0.34))
+            : min(215 * unit, min(size.width * 0.62, size.height * 0.27));
+
+        Widget topBar() => Row(
+              children: [
+                Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: s(16),
+                    vertical: s(10),
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    color: Colors.white.withValues(alpha: 0.12),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.14),
                     ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(backgroundColor: sodaRed),
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('返回'),
-                    ),
-                  ],
-                )
-              : SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
-                  child: Column(
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Cover(url: song.cover, size: coverSize, radius: 28),
-                      const SizedBox(height: 24),
-                      Text(
-                        song.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 30,
-                          fontWeight: FontWeight.w800,
-                        ),
+                      Icon(
+                        CupertinoIcons.car_fill,
+                        size: f(16),
+                        color: Colors.white.withValues(alpha: 0.85),
                       ),
-                      const SizedBox(height: 6),
+                      SizedBox(width: s(6)),
                       Text(
-                        song.artist,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
+                        '车载模式',
                         style: TextStyle(
-                          fontSize: 19,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-                      LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 6,
-                        borderRadius: BorderRadius.circular(3),
-                        color: sodaRed,
-                        backgroundColor: sodaRed.withValues(alpha: 0.18),
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            _extraDurationText(player.position),
-                            style: const TextStyle(fontSize: 15),
-                          ),
-                          Text(
-                            _extraDurationText(total),
-                            style: const TextStyle(fontSize: 15),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 28),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          _bigButton(
-                            context,
-                            icon: CupertinoIcons.backward_fill,
-                            tooltip: '上一首',
-                            onPressed: () => player.previous(),
-                          ),
-                          const SizedBox(width: 28),
-                          _bigButton(
-                            context,
-                            icon: player.playing
-                                ? CupertinoIcons.pause_fill
-                                : CupertinoIcons.play_fill,
-                            tooltip: player.playing ? '暂停' : '播放',
-                            onPressed: () => player.toggle(),
-                            primary: true,
-                          ),
-                          const SizedBox(width: 28),
-                          _bigButton(
-                            context,
-                            icon: CupertinoIcons.forward_fill,
-                            tooltip: '下一首',
-                            onPressed: () => player.next(),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 28),
-                      TextButton.icon(
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(CupertinoIcons.xmark),
-                        label: const Text(
-                          '退出车载模式',
-                          style: TextStyle(fontSize: 17),
+                          fontSize: f(16),
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white.withValues(alpha: 0.85),
                         ),
                       ),
                     ],
                   ),
                 ),
+                const Spacer(),
+                IconButton(
+                  tooltip: '退出车载模式',
+                  onPressed: () => Navigator.pop(context),
+                  iconSize: f(20),
+                  style: IconButton.styleFrom(
+                    backgroundColor: Colors.white.withValues(alpha: 0.12),
+                    foregroundColor: Colors.white.withValues(alpha: 0.9),
+                    fixedSize: Size(max(44.0, s(52)), max(44.0, s(52))),
+                    shape: CircleBorder(
+                      side: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.14),
+                      ),
+                    ),
+                  ),
+                  icon: const Icon(CupertinoIcons.xmark),
+                ),
+              ],
+            );
+
+        Widget cover(Song song) => Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(s(28)),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.16),
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.55),
+                    blurRadius: s(28),
+                    offset: Offset(0, s(14)),
+                  ),
+                ],
+              ),
+              child: Cover(url: song.cover, size: coverSize, radius: s(28)),
+            );
+
+        Widget titles(Song song) => Column(
+              children: [
+                Text(
+                  song.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: f(30),
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+                SizedBox(height: s(6)),
+                Text(
+                  song.artist,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: f(19),
+                    fontWeight: FontWeight.w500,
+                    color: Colors.white.withValues(alpha: 0.6),
+                  ),
+                ),
+              ],
+            );
+
+        Widget lyricLine() {
+          final lines = player.lyricLines;
+          final i = player.lyricIndex;
+          final current = i >= 0 && i < lines.length ? lines[i].text : ' ';
+          final next =
+              i + 1 >= 0 && i + 1 < lines.length ? lines[i + 1].text : ' ';
+          return Column(
+            children: [
+              Container(
+                constraints: BoxConstraints(minHeight: s(60)),
+                alignment: Alignment.center,
+                child: Text(
+                  current,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: f(24),
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              SizedBox(height: s(4)),
+              Container(
+                constraints: BoxConstraints(minHeight: s(24)),
+                alignment: Alignment.center,
+                child: Text(
+                  next,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: f(18),
+                    color: Colors.white.withValues(alpha: 0.45),
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+
+        Widget progress() {
+          final total = player.duration;
+          final fraction = total.inMilliseconds <= 0
+              ? 0.0
+              : (player.position.inMilliseconds / total.inMilliseconds)
+                  .clamp(0.0, 1.0)
+                  .toDouble();
+          final remaining = total - player.position;
+          return Column(
+            children: [
+              SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  activeTrackColor: Colors.white,
+                  inactiveTrackColor: Colors.white.withValues(alpha: 0.3),
+                  thumbColor: Colors.white,
+                  trackHeight: max(6.0, s(8)),
+                ),
+                child: Slider(
+                  value: fraction,
+                  onChanged: total.inMilliseconds <= 0
+                      ? null
+                      : (v) => player.seek(
+                            Duration(
+                              milliseconds: (total.inMilliseconds * v).round(),
+                            ),
+                          ),
+                ),
+              ),
+              SizedBox(height: s(2)),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    _extraDurationText(player.position),
+                    style: TextStyle(
+                      fontSize: f(17),
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: Colors.white.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  Text(
+                    '-${_extraDurationText(remaining.isNegative ? Duration.zero : remaining)}',
+                    style: TextStyle(
+                      fontSize: f(17),
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: Colors.white.withValues(alpha: 0.7),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          );
+        }
+
+        Widget sideButton(IconData icon, String tooltip, VoidCallback onTap) {
+          return IconButton(
+            tooltip: tooltip,
+            onPressed: onTap,
+            iconSize: s(36),
+            style: IconButton.styleFrom(
+              backgroundColor: Colors.white.withValues(alpha: 0.14),
+              foregroundColor: Colors.white,
+              fixedSize: Size(s(88), s(88)),
+              shape: CircleBorder(
+                side: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.14),
+                ),
+              ),
+            ),
+            icon: Icon(icon),
+          );
+        }
+
+        Widget transport() => Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                sideButton(
+                  CupertinoIcons.backward_fill,
+                  '上一首',
+                  () => player.previous(),
+                ),
+                SizedBox(width: s(28)),
+                IconButton(
+                  tooltip: player.playing ? '暂停' : '播放',
+                  onPressed: () => player.toggle(),
+                  iconSize: s(60),
+                  style: IconButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black,
+                    fixedSize: Size(s(112), s(112)),
+                    shape: const CircleBorder(),
+                    shadowColor: Colors.black.withValues(alpha: 0.4),
+                    elevation: 8,
+                  ),
+                  icon: Icon(
+                    player.playing
+                        ? CupertinoIcons.pause_fill
+                        : CupertinoIcons.play_fill,
+                  ),
+                ),
+                SizedBox(width: s(28)),
+                sideButton(
+                  CupertinoIcons.forward_fill,
+                  '下一首',
+                  () => player.next(),
+                ),
+              ],
+            );
+
+        Widget toggle(
+          IconData icon,
+          String label, {
+          required bool active,
+          Color tint = Colors.white,
+          required VoidCallback onTap,
+        }) {
+          return Expanded(
+            child: Container(
+              constraints: BoxConstraints(minHeight: max(52.0, s(72))),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(s(20)),
+                color: active
+                    ? tint.withValues(alpha: 0.24)
+                    : Colors.white.withValues(alpha: 0.10),
+                border: Border.all(
+                  color: active
+                      ? tint.withValues(alpha: 0.35)
+                      : Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(s(20)),
+                  onTap: onTap,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        icon,
+                        size: f(28),
+                        color: active
+                            ? tint
+                            : Colors.white.withValues(alpha: 0.75),
+                      ),
+                      SizedBox(height: s(4)),
+                      Text(
+                        label,
+                        maxLines: 1,
+                        style: TextStyle(
+                          fontSize: f(15),
+                          fontWeight: FontWeight.w600,
+                          color: active
+                              ? tint
+                              : Colors.white.withValues(alpha: 0.75),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        Widget toggles(Song song) => Row(
+              children: [
+                toggle(
+                  CupertinoIcons.shuffle,
+                  '随机',
+                  active: player.shuffle,
+                  onTap: () => setState(() {
+                    player.shuffle = !player.shuffle;
+                    if (player.shuffle) player.repeat = RepeatMode.all;
+                  }),
+                ),
+                SizedBox(width: s(14)),
+                toggle(
+                  store.isLiked(song)
+                      ? CupertinoIcons.heart_fill
+                      : CupertinoIcons.heart,
+                  '我喜欢',
+                  active: store.isLiked(song),
+                  tint: Colors.pink,
+                  onTap: () => store.toggleLiked(song),
+                ),
+                SizedBox(width: s(14)),
+                toggle(
+                  CupertinoIcons.repeat_1,
+                  '单曲循环',
+                  active: player.repeat == RepeatMode.one,
+                  onTap: () => setState(() {
+                    player.repeat = player.repeat == RepeatMode.one
+                        ? RepeatMode.all
+                        : RepeatMode.one;
+                    if (player.repeat == RepeatMode.one) {
+                      player.shuffle = false;
+                    }
+                  }),
+                ),
+                SizedBox(width: s(14)),
+                toggle(
+                  CupertinoIcons.list_bullet,
+                  '队列',
+                  active: false,
+                  onTap: () => _showQueue(context),
+                ),
+              ],
+            );
+
+        Widget volume() => Container(
+              constraints: BoxConstraints(minHeight: max(44.0, s(56))),
+              padding: EdgeInsets.symmetric(horizontal: s(20)),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(999),
+                color: Colors.white.withValues(alpha: 0.10),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.12),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    CupertinoIcons.speaker_fill,
+                    size: f(20),
+                    color: Colors.white.withValues(alpha: 0.7),
+                  ),
+                  SizedBox(width: s(14)),
+                  Expanded(
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        activeTrackColor: Colors.white,
+                        inactiveTrackColor: Colors.white.withValues(alpha: 0.3),
+                        thumbColor: Colors.white,
+                        trackHeight: max(6.0, s(8)),
+                      ),
+                      child: Slider(
+                        value: player.volume.clamp(0.0, 1.0).toDouble(),
+                        onChanged: (v) => player.setVolume(v),
+                      ),
+                    ),
+                  ),
+                  SizedBox(width: s(14)),
+                  Icon(
+                    CupertinoIcons.speaker_3_fill,
+                    size: f(20),
+                    color: Colors.white.withValues(alpha: 0.7),
+                  ),
+                ],
+              ),
+            );
+
+        return Scaffold(
+          backgroundColor: Colors.black,
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (song?.cover != null && song!.cover!.isNotEmpty)
+                Opacity(
+                  opacity: 0.55,
+                  child: ImageFiltered(
+                    imageFilter: ImageFilter.blur(sigmaX: 60, sigmaY: 60),
+                    child: Image.network(
+                      song.cover!,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    ),
+                  ),
+                ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.black.withValues(alpha: 0.35),
+                      Colors.black.withValues(alpha: 0.55),
+                      Colors.black.withValues(alpha: 0.85),
+                    ],
+                  ),
+                ),
+              ),
+              SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    max(16.0, s(24)),
+                    s(8),
+                    max(16.0, s(24)),
+                    s(12),
+                  ),
+                  child: Column(
+                    children: [
+                      topBar(),
+                      SizedBox(height: s(12)),
+                      if (song == null)
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                CupertinoIcons.car_fill,
+                                size: s(64),
+                                color: Colors.white.withValues(alpha: 0.4),
+                              ),
+                              SizedBox(height: s(12)),
+                              Text(
+                                '还没播放',
+                                style: TextStyle(
+                                  fontSize: f(30),
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white.withValues(alpha: 0.7),
+                                ),
+                              ),
+                              SizedBox(height: s(12)),
+                              Text(
+                                '先选一首歌，再进车载模式',
+                                style: TextStyle(
+                                  fontSize: f(20),
+                                  color: Colors.white.withValues(alpha: 0.5),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else if (landscape)
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    cover(song),
+                                    SizedBox(height: s(12)),
+                                    titles(song),
+                                  ],
+                                ),
+                              ),
+                              SizedBox(width: s(28)),
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    lyricLine(),
+                                    SizedBox(height: s(12)),
+                                    progress(),
+                                    SizedBox(height: s(12)),
+                                    transport(),
+                                    SizedBox(height: s(12)),
+                                    toggles(song),
+                                    SizedBox(height: s(12)),
+                                    volume(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        Expanded(
+                          child: SingleChildScrollView(
+                            child: Column(
+                              children: [
+                                cover(song),
+                                SizedBox(height: s(12)),
+                                titles(song),
+                                SizedBox(height: s(12)),
+                                lyricLine(),
+                                SizedBox(height: s(12)),
+                                progress(),
+                                SizedBox(height: s(12)),
+                                transport(),
+                                SizedBox(height: s(12)),
+                                toggles(song),
+                                SizedBox(height: s(12)),
+                                volume(),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );
@@ -1046,7 +2191,7 @@ class DiagnosticsPage extends StatelessWidget {
                   ),
               ]),
               Padding(
-                padding: const EdgeInsets.fromLTRB(22, 16, 22, 0),
+                padding: const EdgeInsets.fromLTRB(36, 16, 36, 0),
                 child: Text(
                   '这里记录播放失败等问题的简要信息，只保存在本机。'
                   '复制时会自动去掉链接、文件路径等隐私内容，'
@@ -1059,33 +2204,34 @@ class DiagnosticsPage extends StatelessWidget {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
                 child: Row(
                   children: [
                     Expanded(
-                      child: FilledButton.icon(
-                        style: FilledButton.styleFrom(
-                          backgroundColor: sodaRed,
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                        ),
-                        onPressed: records.isEmpty
-                            ? null
-                            : () => _copy(context),
-                        icon: const Icon(CupertinoIcons.doc_on_clipboard_fill),
-                        label: const Text('复制脱敏记录'),
+                      child: _extraPrimaryButton(
+                        label: '复制脱敏记录',
+                        icon: CupertinoIcons.doc_on_clipboard_fill,
+                        onPressed:
+                            records.isEmpty ? null : () => _copy(context),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          minimumSize: const Size.fromHeight(54),
+                          shape: const StadiumBorder(),
                         ),
-                        onPressed: records.isEmpty
-                            ? null
-                            : () => _clear(context),
-                        icon: const Icon(CupertinoIcons.trash),
-                        label: const Text('清空记录'),
+                        onPressed:
+                            records.isEmpty ? null : () => _clear(context),
+                        icon: const Icon(CupertinoIcons.trash, size: 18),
+                        label: const Text(
+                          '清空记录',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                     ),
                   ],
@@ -1219,6 +2365,32 @@ class _StoragePageState extends State<StoragePage> {
     );
   }
 
+  /// 8pt capsule: secondary track, accent fill for the download share.
+  Widget _usageBar(BuildContext context) {
+    final downloads = _downloadBytes ?? 0;
+    final total = downloads + (_cacheBytes ?? 0);
+    final fraction = total <= 0 ? 0.0 : downloads / total;
+    return Container(
+      height: 8,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        color: Theme.of(
+          context,
+        ).colorScheme.onSurfaceVariant.withValues(alpha: 0.2),
+      ),
+      child: FractionallySizedBox(
+        alignment: Alignment.centerLeft,
+        widthFactor: fraction.clamp(0.0, 1.0).toDouble(),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            color: sodaRed,
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -1236,6 +2408,56 @@ class _StoragePageState extends State<StoragePage> {
           ],
           child: ListView(
             children: [
+              _extraSection(context, '概览', [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          const Text(
+                            'Soda 占用',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const Spacer(),
+                          Text(
+                            (_downloadBytes == null || _cacheBytes == null)
+                                ? '计算中…'
+                                : _extraFormatBytes(
+                                    _downloadBytes! + _cacheBytes!,
+                                  ),
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      _usageBar(context),
+                      const SizedBox(height: 8),
+                      Text(
+                        '已下载 ${_extraFormatBytes(_downloadBytes ?? 0)} · '
+                        '缓存 ${_extraFormatBytes(_cacheBytes ?? 0)}',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: Theme.of(
+                            context,
+                          ).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ]),
               _extraSection(context, '已下载', [
                 ListTile(
                   leading: const Icon(
@@ -1273,28 +2495,15 @@ class _StoragePageState extends State<StoragePage> {
                 ),
               ]),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: sodaRed,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                  ),
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                child: _extraPrimaryButton(
+                  label: _clearing ? '正在清理…' : '清理缓存',
+                  icon: CupertinoIcons.trash,
                   onPressed: _clearing ? null : _clearCache,
-                  icon: _clearing
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(CupertinoIcons.trash),
-                  label: Text(_clearing ? '正在清理…' : '清理缓存'),
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(22, 16, 22, 0),
+                padding: const EdgeInsets.fromLTRB(36, 16, 36, 0),
                 child: Text(
                   '清理缓存只删临时文件，不会删已下载和导入的歌曲。'
                   '想释放更多空间，可以在「已下载 / 本地」里删除不需要的歌。',
@@ -1323,12 +2532,22 @@ class HelpPage extends StatelessWidget {
 
   Widget _row(BuildContext context, IconData icon, String title, String body) {
     return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       leading: Icon(icon, color: sodaRed),
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+      title: Text(
+        title,
+        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+      ),
       subtitle: Padding(
         padding: const EdgeInsets.only(top: 4),
-        child: Text(body, style: const TextStyle(height: 1.5)),
+        child: Text(
+          body,
+          style: TextStyle(
+            fontSize: 15,
+            height: 1.5,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
       ),
     );
   }
@@ -1522,34 +2741,41 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Container(
-                        width: 132,
-                        height: 132,
-                        decoration: const BoxDecoration(
+                        width: 104,
+                        height: 104,
+                        decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          gradient: LinearGradient(
+                          gradient: const LinearGradient(
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
-                            colors: [sodaLight, sodaDeep],
+                            colors: [sodaLight, sodaRed, sodaDeep],
                           ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: sodaRed.withValues(alpha: 0.30),
+                              blurRadius: 18,
+                              offset: const Offset(0, 8),
+                            ),
+                          ],
                         ),
-                        child: Icon(icon, size: 60, color: Colors.white),
+                        child: Icon(icon, size: 44, color: Colors.white),
                       ),
-                      const SizedBox(height: 36),
+                      const SizedBox(height: 18),
                       Text(
                         title,
                         textAlign: TextAlign.center,
                         style: const TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.w800,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 18),
                       Text(
                         body,
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          fontSize: 16,
-                          height: 1.6,
+                          fontSize: 17,
+                          height: 1.45,
                           color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
                       ),
@@ -1570,16 +2796,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   height: 8,
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(4),
-                    color: i == _page
-                        ? sodaRed
-                        : sodaRed.withValues(alpha: 0.25),
+                    color:
+                        i == _page ? sodaRed : sodaRed.withValues(alpha: 0.25),
                   ),
                 ),
             ],
           ),
-          const SizedBox(height: 28),
+          const SizedBox(height: 24),
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 28),
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
             child: Row(
               children: [
                 if (_page > 0)
@@ -1588,23 +2813,13 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       duration: const Duration(milliseconds: 320),
                       curve: Curves.easeOutCubic,
                     ),
-                    child: const Text('上一步', style: TextStyle(fontSize: 16)),
-                  )
-                else
-                  const SizedBox(width: 72),
-                const Spacer(),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: sodaRed,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 34,
-                      vertical: 15,
-                    ),
+                    child: const Text('上一步', style: TextStyle(fontSize: 17)),
                   ),
-                  onPressed: _next,
-                  child: Text(
-                    isLast ? '开始听歌' : '下一步',
-                    style: const TextStyle(fontSize: 17),
+                Expanded(
+                  child: _extraPrimaryButton(
+                    label: isLast ? '开始听歌' : '下一步',
+                    height: 52,
+                    onPressed: _next,
                   ),
                 ),
               ],
