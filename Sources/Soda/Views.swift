@@ -214,6 +214,13 @@ enum SodaLayout {
     static var trackArtwork: CGFloat { min(56, max(44, screenWidth * 0.13)) }
     static var rowHeight: CGFloat { trackArtwork + 16 }
     static let contentMaxWidth: CGFloat = 680
+    // Shared shape and touch tokens: cards, covers and rows
+    // round the same way on every page, and tappable rows
+    // never shrink below the system touch target.
+    static let cardRadius: CGFloat = 16
+    static let coverRadius: CGFloat = 10
+    static let touchTarget: CGFloat = 44
+    static let sectionSpacing: CGFloat = 20
 }
 
 private struct AdaptiveContentModifier: ViewModifier {
@@ -867,6 +874,8 @@ struct SearchView: View {
                         runSearch()
                     }
                     .font(.caption).foregroundStyle(.orange)
+                    .frame(minHeight: SodaLayout.touchTarget)
+                    .accessibilityHint("重新搜索")
                     .padding(.bottom, 6)
                 }
                 content
@@ -5502,6 +5511,21 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     } label: {
                         sectionLabel("通用", "gearshape.fill")
+                    }
+                }
+                .ambientCardRow()
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("帮助与隐私")) {
+                    Text("导入歌单：在资料库点导入，粘贴歌单链接即可，导入的歌会合并进本机歌单。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text("备份：在通用里导出歌单数据，换手机或重装前先导出，导入时合并去重，不覆盖现有数据。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text("离线播放：先把歌曲下载到本机，再打开通用里的离线模式，已下载的歌断网也能播。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text("收藏、歌单、最近播放和听歌记录都存在本机，不用注册账号。搜索和播放时只向解析服务发送歌曲名、歌手名等找歌必需的信息。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    } label: {
+                        sectionLabel("帮助与隐私", "questionmark.circle.fill")
                     }
                 }
                 .ambientCardRow()
