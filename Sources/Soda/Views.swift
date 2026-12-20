@@ -367,6 +367,8 @@ struct ContentView: View {
     @State private var showPlayer = false
     @State private var selectedTab = 0
     @State private var showBackupReminder = false
+    @AppStorage("soda.onboardingDone") private var onboardingDone = false
+    @State private var showOnboarding = false
     var body: some View {
         tabInterface
         .background { AmbientBackground() }
@@ -399,6 +401,7 @@ struct ContentView: View {
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
+        .sheet(isPresented: $showOnboarding) { OnboardingView() }
         .alert("播放失败", isPresented: Binding(get: { player.error != nil && !showPlayer }, set: { if !$0 { player.error = nil } })) {
             Button("一键换线") { player.switchSource() }
             Button("好", role: .cancel) { player.error = nil }
@@ -408,6 +411,16 @@ struct ContentView: View {
             Button("稍后", role: .cancel) {}
         } message: { Text("已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在设置 → 通用里导出。") }
         .onAppear {
+            // First launch only: an existing library means this is
+            // not a new user, never interrupt with the guide.
+            if !onboardingDone {
+                if library.liked.isEmpty, library.playlists.isEmpty,
+                   library.recent.isEmpty, library.downloads.isEmpty {
+                    showOnboarding = true
+                } else {
+                    onboardingDone = true
+                }
+            }
             if library.backupDue { showBackupReminder = true }
             if UserDefaults.standard.bool(forKey: "soda.weeklyReport") {
                 library.scheduleWeeklyReport()
@@ -5527,6 +5540,12 @@ struct SettingsView: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                     Text("收藏、歌单、最近播放和听歌记录都存在本机，不用注册账号。搜索和播放时只向解析服务发送歌曲名、歌手名等找歌必需的信息。")
                         .font(.subheadline).foregroundStyle(.secondary)
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        Label("反馈与诊断", systemImage: "stethoscope")
+                            .frame(minHeight: SodaLayout.touchTarget)
+                    }
                     } label: {
                         sectionLabel("帮助与隐私", "questionmark.circle.fill")
                     }

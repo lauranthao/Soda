@@ -94,3 +94,17 @@ final class ATSUpgradeTests: XCTestCase {
         XCTAssertFalse(file.isLoadableNetworkURL)
     }
 }
+
+final class DiagnosticsSanitizerTests: XCTestCase {
+    func testSanitizerStripsURLsAndTokens() {
+        let raw = "播放失败 https://cdn.example.com/a.mp3?token=abcdef0123456789abcdef0123456789 超时"
+        let clean = SodaDiagnostics.sanitized(raw)
+        XCTAssertFalse(clean.contains("https://"))
+        XCTAssertFalse(clean.contains("token="))
+        XCTAssertFalse(clean.contains("abcdef0123456789"))
+        XCTAssertTrue(clean.contains("播放失败"))
+    }
+    func testSanitizerKeepsPlainMessage() {
+        XCTAssertEqual(SodaDiagnostics.sanitized("线路超时"), "线路超时")
+    }
+}

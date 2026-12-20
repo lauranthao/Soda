@@ -38,7 +38,13 @@ final class Player: ObservableObject {
     @Published var isLoading = false
     @Published var lyrics = SodaLyrics()
     @Published var lyricsLoading = false
-    @Published var error: String?
+    @Published var error: String? {
+        didSet {
+            if let error {
+                SodaDiagnostics.shared.record(category: "播放", message: error)
+            }
+        }
+    }
     @Published var shuffle = false {
         didSet {
             if shuffle { repeatOne = false }
