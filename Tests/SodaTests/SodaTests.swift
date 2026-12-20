@@ -147,3 +147,22 @@ final class DiagnosticsSanitizerTests: XCTestCase {
         XCTAssertEqual(SodaDiagnostics.sanitized("线路超时"), "线路超时")
     }
 }
+
+final class LyricsPresentationTests: XCTestCase {
+    func testSixStylesMapToSixLayouts() {
+        let mapped = PlayerStyle.allCases.map(\.lyricsPresentation)
+        XCTAssertEqual(mapped.count, 6)
+        XCTAssertEqual(Set(mapped.map(\.rawValue)).count, 6)
+        XCTAssertEqual(PlayerStyle.fullscreen.lyricsPresentation, .karaoke)
+    }
+    func testEstimatedLRCWordsAreNotKaraokeTiming() {
+        let lyrics = SodaLyricsParser.parse(lrc: "[00:01.00]你好世界", yrc: "", translation: "")
+        XCTAssertEqual(lyrics.lines.first?.hasWordTiming, false)
+    }
+    func testYRCWordsAreRealTiming() {
+        let yrc = "[1000,2000](1000,1000,0)你好(2000,1000,0)世界"
+        let lyrics = SodaLyricsParser.parse(lrc: "", yrc: yrc, translation: "")
+        XCTAssertEqual(lyrics.lines.first?.hasWordTiming, true)
+        XCTAssertEqual(lyrics.lines.first?.words?.count, 2)
+    }
+}

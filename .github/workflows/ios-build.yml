@@ -2,7 +2,7 @@ name: iOS Build
 
 on:
   push:
-    branches: [main, soda-0.2.0-audit-fix]
+    branches: [main, soda-0.2.0-audit-fix, feature/soda-ui-2.0]
   pull_request:
     branches: [main]
   workflow_dispatch:
