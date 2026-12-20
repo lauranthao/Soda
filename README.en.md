@@ -126,7 +126,6 @@ Tap Update Line Configuration in settings to pull the latest line configuration 
 ## Contributors
 
 - HAo Studio
-- Muse
 
 ## License
 

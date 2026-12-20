@@ -136,7 +136,6 @@ Cruel Summer，六种歌词排版。
 ## 贡献者
 
 - HAo Studio
-- Muse
 
 ## 许可
 
