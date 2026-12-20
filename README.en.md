@@ -26,39 +26,39 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 
 | Classic | Full-Screen Artwork | Poster |
 | --- | --- | --- |
-| <img src="docs/screenshots/classic-132.jpg" alt="Classic" width="220"> | <img src="docs/screenshots/fullscreen-132.jpg" alt="Full-Screen Artwork" width="220"> | <img src="docs/screenshots/poster-132.jpg" alt="Poster" width="220"> |
+| <img src="docs/screenshots/classic-140.jpg" alt="Classic" width="220"> | <img src="docs/screenshots/fullscreen-140.jpg" alt="Full-Screen Artwork" width="220"> | <img src="docs/screenshots/poster-140.jpg" alt="Poster" width="220"> |
 
 | Turntable | Vinyl | Frosted Glass |
 | --- | --- | --- |
-| <img src="docs/screenshots/turntable-132.jpg" alt="Turntable" width="220"> | <img src="docs/screenshots/vinyl-132.jpg" alt="Vinyl" width="220"> | <img src="docs/screenshots/glass-132.jpg" alt="Frosted Glass" width="220"> |
+| <img src="docs/screenshots/turntable-140.jpg" alt="Turntable" width="220"> | <img src="docs/screenshots/vinyl-140.jpg" alt="Vinyl" width="220"> | <img src="docs/screenshots/glass-140.jpg" alt="Frosted Glass" width="220"> |
 
 ## Screens
 
 | Search | Roam | Library | Settings |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/search-132.jpg" alt="Search" width="220"> | <img src="docs/screenshots/roam-132.jpg" alt="Roam" width="220"> | <img src="docs/screenshots/library-132.jpg" alt="Library" width="220"> | <img src="docs/screenshots/settings-132.jpg" alt="Settings" width="220"> |
+| <img src="docs/screenshots/search-140.jpg" alt="Search" width="220"> | <img src="docs/screenshots/roam-140.jpg" alt="Roam" width="220"> | <img src="docs/screenshots/library-140.jpg" alt="Library" width="220"> | <img src="docs/screenshots/settings-140.jpg" alt="Settings" width="220"> |
 
 | Liked | Recent | Downloads | Playlist Import |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/liked-132.jpg" alt="Liked" width="220"> | <img src="docs/screenshots/recent-132.jpg" alt="Recent" width="220"> | <img src="docs/screenshots/downloads-132.jpg" alt="Downloads" width="220"> | <img src="docs/screenshots/import-playlist-132.jpg" alt="Playlist Import" width="220"> |
+| <img src="docs/screenshots/liked-140.jpg" alt="Liked" width="220"> | <img src="docs/screenshots/recent-140.jpg" alt="Recent" width="220"> | <img src="docs/screenshots/downloads-140.jpg" alt="Downloads" width="220"> | <img src="docs/screenshots/import-playlist-140.jpg" alt="Playlist Import" width="220"> |
 
 | First Launch | Playlist | Offline | Ringtone |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/onboarding-132.jpg" alt="First Launch" width="220"> | <img src="docs/screenshots/playlist-132.jpg" alt="Playlist" width="220"> | <img src="docs/screenshots/offline-132.jpg" alt="Offline" width="220"> | <img src="docs/screenshots/ringtone-132.jpg" alt="Ringtone" width="220"> |
+| <img src="docs/screenshots/onboarding-140.jpg" alt="First Launch" width="220"> | <img src="docs/screenshots/playlist-140.jpg" alt="Playlist" width="220"> | <img src="docs/screenshots/offline-140.jpg" alt="Offline" width="220"> | <img src="docs/screenshots/ringtone-140.jpg" alt="Ringtone" width="220"> |
 
 | Lyric Poster | Dark Search |  |  |
 | --- | --- | --- |
-| <img src="docs/screenshots/lyric-poster-132.jpg" alt="Lyric Poster" width="220"> | <img src="docs/screenshots/search-dark-132.jpg" alt="Dark Search" width="220"> |  |  |
+| <img src="docs/screenshots/lyric-poster-140.jpg" alt="Lyric Poster" width="220"> | <img src="docs/screenshots/search-dark-140.jpg" alt="Dark Search" width="220"> |  |  |
 
 ## Six Lyric Layouts
 
 | Classic | Karaoke | Poster |
 | --- | --- | --- |
-| <img src="docs/screenshots/lyrics-classic-132.jpg" alt="Classic lyrics" width="220"> | <img src="docs/screenshots/lyrics-karaoke-132.jpg" alt="Karaoke lyrics" width="220"> | <img src="docs/screenshots/lyrics-poster-132.jpg" alt="Poster lyrics" width="220"> |
+| <img src="docs/screenshots/lyrics-classic-140.jpg" alt="Classic lyrics" width="220"> | <img src="docs/screenshots/lyrics-karaoke-140.jpg" alt="Karaoke lyrics" width="220"> | <img src="docs/screenshots/lyrics-poster-140.jpg" alt="Poster lyrics" width="220"> |
 
 | Turntable | Glass | Vinyl |
 | --- | --- | --- |
-| <img src="docs/screenshots/lyrics-turntable-132.jpg" alt="Turntable lyrics" width="220"> | <img src="docs/screenshots/lyrics-glass-132.jpg" alt="Glass lyrics" width="220"> | <img src="docs/screenshots/lyrics-vinyl-132.jpg" alt="Vinyl lyrics" width="220"> |
+| <img src="docs/screenshots/lyrics-turntable-140.jpg" alt="Turntable lyrics" width="220"> | <img src="docs/screenshots/lyrics-glass-140.jpg" alt="Glass lyrics" width="220"> | <img src="docs/screenshots/lyrics-vinyl-140.jpg" alt="Vinyl lyrics" width="220"> |
 
 ## Features
 

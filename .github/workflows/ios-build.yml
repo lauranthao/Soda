@@ -259,7 +259,7 @@ jobs:
           PYEOF
           git config user.name "Soda CI"
           git config user.email "ci@haostudio.local"
-          git add README.md docs
+          git add README.md README.en.md docs
           git commit -qm "[skip ci] Publish build 140 screenshots"
           git push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:main
       - name: Publish screenshots to inspection branch
