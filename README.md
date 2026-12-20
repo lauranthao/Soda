@@ -46,9 +46,17 @@ Soda 是一款为 iPhone 设计的音乐播放器。它不要求注册或登录�
 | --- | --- | --- | --- |
 | <img src="docs/screenshots/onboarding-132.jpg" alt="首次引导" width="220"> | <img src="docs/screenshots/playlist-132.jpg" alt="歌单" width="220"> | <img src="docs/screenshots/offline-132.jpg" alt="离线" width="220"> | <img src="docs/screenshots/ringtone-132.jpg" alt="截取铃声" width="220"> |
 
-| 歌词海报 | 深色搜索 |  |  |
+| 歌词海报 | 深色搜索 | 歌手 | 专辑 |
 | --- | --- | --- | --- |
-| <img src="docs/screenshots/lyric-poster-132.jpg" alt="歌词海报" width="220"> | <img src="docs/screenshots/search-dark-132.jpg" alt="深色搜索" width="220"> |  |  |
+| <img src="docs/screenshots/lyric-poster-132.jpg" alt="歌词海报" width="220"> | <img src="docs/screenshots/search-dark-132.jpg" alt="深色搜索" width="220"> | <img src="docs/screenshots/artist-132.jpg" alt="歌手" width="220"> | <img src="docs/screenshots/album-132.jpg" alt="专辑" width="220"> |
+
+| 搜索结果 | 评论 | 听歌报告 | 车载模式 |
+| --- | --- | --- | --- |
+| <img src="docs/screenshots/search-results-132.jpg" alt="搜索结果" width="220"> | <img src="docs/screenshots/comments-132.jpg" alt="评论" width="220"> | <img src="docs/screenshots/report-132.jpg" alt="听歌报告" width="220"> | <img src="docs/screenshots/car-132.jpg" alt="车载模式" width="220"> |
+
+| 反馈与诊断 | 存储空间 |  |  |
+| --- | --- | --- | --- |
+| <img src="docs/screenshots/diagnostics-132.jpg" alt="反馈与诊断" width="220"> | <img src="docs/screenshots/storage-132.jpg" alt="存储空间" width="220"> |  |  |
 
 ## 六套歌词
 
