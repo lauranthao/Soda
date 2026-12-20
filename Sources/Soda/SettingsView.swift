@@ -1,0 +1,650 @@
+import SwiftUI
+import UIKit
+import QuartzCore
+import AVKit
+import AVFoundation
+import MediaPlayer
+import UniformTypeIdentifiers
+import CoreImage
+import PhotosUI
+
+
+struct SodaUpdate {
+    let versionLabel: String
+    let notes: String?
+    let downloadURL: URL
+    let releaseURL: URL
+}
+
+enum SodaUpdateChecker {
+    static let websiteURL = URL(string: "https://lauranthao.github.io/Soda/")!
+    static let repositoryURL = URL(string: "https://github.com/lauranthao/Soda")!
+    private static let latestReleaseURL =
+        URL(string: "https://api.github.com/repos/lauranthao/Soda/releases?per_page=10")!
+
+    static var currentVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+    }
+    static var currentBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+    }
+
+    private struct Release: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let browserDownloadURL: URL
+            enum CodingKeys: String, CodingKey {
+                case name
+                case browserDownloadURL = "browser_download_url"
+            }
+        }
+        let tagName: String
+        let draft: Bool?
+        let prerelease: Bool?
+        let name: String?
+        let body: String?
+        let htmlURL: URL
+        let assets: [Asset]
+        enum CodingKeys: String, CodingKey {
+            case tagName = "tag_name"
+            case draft, prerelease
+            case name, body, assets
+            case htmlURL = "html_url"
+        }
+    }
+
+    enum CheckError: LocalizedError {
+        case noRelease
+        case badResponse(Int)
+        var errorDescription: String? {
+            switch self {
+            case .noRelease: return "还没有发布过发行版。"
+            case .badResponse(let code): return "GitHub 返回了 \(code)，稍后再试。"
+            }
+        }
+    }
+
+    /// Returns the newer release, or nil when already up to date.
+    static func check() async throws -> SodaUpdate? {
+        // Never serve a cached answer: a stale "latest" from before a
+        // release was published reads as already up to date.
+        var request = URLRequest(
+            url: latestReleaseURL,
+            cachePolicy: .reloadIgnoringLocalAndRemoteCacheData,
+            timeoutInterval: 15)
+        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Soda/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            if http.statusCode == 404 { throw CheckError.noRelease }
+            throw CheckError.badResponse(http.statusCode)
+        }
+        let releases = try JSONDecoder().decode([Release].self, from: data)
+        // Pick the highest version/build among published releases
+        // instead of trusting list order or a single latest pointer.
+        let published = releases.filter { $0.draft != true && $0.prerelease != true }
+        guard let release = published.max(by: {
+            rank(tag: $0.tagName).lexicographicallyPrecedes(rank(tag: $1.tagName))
+        })
+        else { throw CheckError.noRelease }
+        guard isNewer(tag: release.tagName) else { return nil }
+        let package = release.assets.first { $0.name.lowercased().hasSuffix(".ipa") }
+        let notes = release.body.map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return SodaUpdate(
+            versionLabel: release.name?.isEmpty == false ? release.name! : release.tagName,
+            notes: notes?.isEmpty == true ? nil : notes,
+            downloadURL: package?.browserDownloadURL ?? release.htmlURL,
+            releaseURL: release.htmlURL)
+    }
+
+    private static func rank(tag: String) -> [Int] {
+        let lowered = tag.lowercased()
+        let core = versionCore(in: lowered) ?? [0, 0, 0]
+        let build = firstNumber(in: lowered, pattern: #"build[-_ ]?(\d+)"#) ?? 0
+        return core + [build]
+    }
+
+    private static func isNewer(tag: String) -> Bool {
+        let lowered = tag.lowercased()
+        let releaseBuild = firstNumber(in: lowered, pattern: #"build[-_ ]?(\d+)"#)
+        let currentBuildNumber = Int(currentBuild) ?? 0
+        if let core = versionCore(in: lowered) {
+            let current = versionCore(in: currentVersion) ?? [0, 0, 0]
+            if core != current { return core.lexicographicallyPrecedes(current) == false }
+            // Same version: only a higher build number is an update.
+            guard let releaseBuild else { return false }
+            return releaseBuild > currentBuildNumber
+        }
+        if let releaseBuild { return releaseBuild > currentBuildNumber }
+        // Unrecognised tag shape: surface it rather than hide a release.
+        return lowered != "v\(currentVersion)" && lowered != currentVersion
+    }
+
+    private static func versionCore(in text: String) -> [Int]? {
+        guard let match = firstMatch(in: text, pattern: #"(\d+)\.(\d+)(?:\.(\d+))?"#) else {
+            return nil
+        }
+        var parts = [match[1], match[2]].compactMap { $0.flatMap(Int.init) }
+        parts.append(match.count > 3 ? (match[3].flatMap(Int.init) ?? 0) : 0)
+        return parts
+    }
+
+    private static func firstNumber(in text: String, pattern: String) -> Int? {
+        firstMatch(in: text, pattern: pattern)?[1].flatMap(Int.init)
+    }
+
+    private static func firstMatch(in text: String, pattern: String) -> [String?]? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(
+                in: text, range: NSRange(text.startIndex..., in: text)) else {
+            return nil
+        }
+        return (0..<match.numberOfRanges).map { index in
+            let range = match.range(at: index)
+            guard range.location != NSNotFound,
+                  let swiftRange = Range(range, in: text) else { return nil }
+            return String(text[swiftRange])
+        }
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var player: Player
+    @Environment(\.openURL) private var openURL
+    @State private var message: String?
+    @State private var checkingUpdate = false
+    @State private var availableUpdate: SodaUpdate?
+    @State private var updatingSource = false
+    @State private var checkingLines = false
+    @State private var lineResults: [NativeLine: NativeLineProbeResult] = [:]
+    @State private var lastSourceUpdate: Date? = NativeSourceProvider.lastConfigurationUpdate
+    @State private var sourceConfig: NativeSourceConfig = .current
+    @State private var expandedSections: Set<String> = ["音质", "播放", "外观"]
+    @State private var showCarMode = false
+    @State private var exportURL: URL?
+    @State private var showExportShare = false
+    @AppStorage("showTranslation") private var showTranslation = true
+    @AppStorage("showRomaji") private var showRomaji = true
+    @AppStorage("offlineMode") private var offlineMode = false
+    @AppStorage("soda.weeklyReport") private var weeklyReport = false
+    @ObservedObject private var ambientTheme = AmbientTheme.shared
+    @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
+    @AppStorage("soda.playerStyle") private var playerStyleRaw = PlayerStyle.classic.rawValue
+    private func sectionBinding(_ name: String) -> Binding<Bool> {
+        Binding(get: { expandedSections.contains(name) },
+                set: { if $0 { expandedSections.insert(name) } else { expandedSections.remove(name) } })
+    }
+    private func sectionLabel(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(LinearGradient(colors: [sodaLight, sodaMuted],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Text(title).font(.headline)
+        }
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("音质")) {
+                    Picker("播放音质", selection: Binding(
+                        get: { player.quality },
+                        set: { player.setQuality($0) })) {
+                        ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
+                    }
+                    Picker("下载音质", selection: $player.downloadQuality) {
+                        ForEach(Quality.allCases) { q in Text(q.name).tag(q) }
+                    }
+                    Text("这首歌拿不到所选音质时自动降到能播的档，不会把低档冒充高档。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    } label: {
+                        sectionLabel("音质", "waveform")
+                    }
+                }
+                .ambientCardRow()
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("播放")) {
+                    Toggle("AutoMix 交叉淡化", isOn: $player.autoMix).controlSize(.small)
+                    Toggle("动态封面（播放页 + 锁屏）", isOn: $player.dynamicCover).controlSize(.small)
+                    Toggle("锁屏显示歌词", isOn: $player.lockLyrics).controlSize(.small)
+                    Toggle("音量均衡", isOn: $player.loudnessNormalize).controlSize(.small)
+                    Toggle("歌词翻译", isOn: $showTranslation).controlSize(.small)
+                    Toggle("歌词罗马音", isOn: $showRomaji).controlSize(.small)
+                    Menu {
+                        Button("15 分钟") { player.setSleep(minutes: 15) }
+                        Button("30 分钟") { player.setSleep(minutes: 30) }
+                        Button("60 分钟") { player.setSleep(minutes: 60) }
+                        Button("播完这首停") { player.setSleepAfterCurrent() }
+                        if player.sleepLabel != nil {
+                            Button("取消定时", role: .destructive) { player.clearSleep() }
+                        }
+                    } label: {
+                        HStack {
+                            Text("睡眠定时").foregroundStyle(.primary)
+                            Spacer()
+                            Text(player.sleepLabel ?? "关").foregroundStyle(.secondary)
+                        }
+                    }
+                    } label: {
+                        sectionLabel("播放", "play.circle.fill")
+                    }
+                }
+                .ambientCardRow()
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("外观")) {
+                    Picker("播放器样式", selection: $playerStyleRaw) {
+                        ForEach(PlayerStyle.allCases) { style in
+                            Text(style.name).tag(style.rawValue)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("环境色强度")
+                            Spacer()
+                            Text(ambientTheme.intensity < 0.01 ? "关" : "\(Int(ambientTheme.intensity * 100))%")
+                                .foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Slider(value: $ambientTheme.intensity, in: 0...1, step: 0.05) {
+                            Text("环境色强度")
+                        } minimumValueLabel: {
+                            Text("关").font(.caption).foregroundStyle(.secondary)
+                        } maximumValueLabel: {
+                            Text("强").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("整页淡色渐变跟着正在播放歌曲的封面变色，拉到最左关闭。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("歌词字号")
+                            Spacer()
+                            Text("\(Int(lyricFontScale * 100))%")
+                                .foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Slider(value: $lyricFontScale, in: 0.8...1.6, step: 0.05) {
+                            Text("歌词字号")
+                        } minimumValueLabel: {
+                            Text("小").font(.caption).foregroundStyle(.secondary)
+                        } maximumValueLabel: {
+                            Text("大").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text("歌词预览这一行")
+                            .font(.system(size: 20 * lyricFontScale, weight: .bold))
+                            .lineLimit(1)
+                    }
+                    } label: {
+                        sectionLabel("外观", "paintpalette.fill")
+                    }
+                }
+                .ambientCardRow()
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("音效")) {
+                    Picker("均衡器", selection: $player.eqPreset) {
+                        ForEach(EQPreset.allCases) { preset in Text(preset.name).tag(preset) }
+                    }
+                    } label: {
+                        sectionLabel("音效", "slider.horizontal.3")
+                    }
+                }
+                .ambientCardRow()
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("解析服务")) {
+                    Button {
+                        updateSource()
+                    } label: {
+                        HStack {
+                            Text(updatingSource ? "更新中…" : "更新线路配置")
+                            Spacer()
+                            if updatingSource { ProgressView() }
+                        }
+                    }.disabled(updatingSource)
+                    HStack {
+                        Text("配置版本").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("v\(sourceConfig.version)").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("同歌匹配容差").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(sourceConfig.matchTier1Seconds) 秒 / \(sourceConfig.matchTier2Seconds) 秒")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("歌手匹配").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(sourceConfig.artistMode == "exact" ? "精确" : "任一名").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("竞速对冲").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(sourceConfig.hedgeFastMS)/\(sourceConfig.hedgeNormalMS)ms").foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Text("下一首预解析").foregroundStyle(.secondary)
+                        Spacer()
+                        Text("提前 \(sourceConfig.preresolveLeadSeconds) 秒").foregroundStyle(.secondary)
+                    }
+                    if let lastSourceUpdate {
+                        HStack {
+                            Text("上次更新").foregroundStyle(.secondary)
+                            Spacer()
+                            Text(lastSourceUpdate.formatted(date: .abbreviated, time: .shortened))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    HStack {
+                        Text("配置校验").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(NativeSourceProvider.lastConfigurationValidation == nil
+                             ? "内置配置" : "已通过地址校验")
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(role: .destructive) {
+                        sourceConfig = NativeSourceConfig.resetToDefaults()
+                        message = "已恢复内置线路配置 v\(sourceConfig.version)，点更新线路配置可重新拉取。"
+                    } label: {
+                        Text("恢复内置线路配置")
+                    }
+                    Button {
+                        checkLines()
+                    } label: {
+                        HStack {
+                            Text(checkingLines ? "检测中…" : "检测线路")
+                            Spacer()
+                            if checkingLines { ProgressView() }
+                        }
+                    }.disabled(checkingLines)
+                    Text("检测的是固定测试歌能不能拿到播放地址和耗时，不代表每首歌都能播；不通时下面写明原因。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ForEach(NativeLine.allCases) { line in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack {
+                                Text(line.displayName)
+                                Spacer()
+                                if let result = lineResults[line] {
+                                    Text(result.isReachable ? "测试歌通 \(result.milliseconds)ms" : "测试歌不通 \(result.milliseconds)ms")
+                                        .foregroundStyle(result.isReachable ? .green : .red)
+                                } else {
+                                    Text(checkingLines ? "检测中" : "未检测")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if let result = lineResults[line], !result.isReachable {
+                                Text(result.displayReason)
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                    } label: {
+                        sectionLabel("解析服务", "antenna.radiowaves.left.and.right")
+                    }
+                }
+                .ambientCardRow()
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("通用")) {
+                    NavigationLink {
+                        StorageSpaceView()
+                    } label: {
+                        Label("存储空间", systemImage: "internaldrive")
+                    }
+                    Button { showCarMode = true } label: {
+                        Label("车载模式", systemImage: "car.fill")
+                    }
+                    Toggle("离线模式", isOn: $offlineMode).controlSize(.small)
+                    Toggle("听歌周报推送（每周一）", isOn: $weeklyReport).controlSize(.small)
+                        .onChange(of: weeklyReport) { on in
+                            if on { Library.shared.scheduleWeeklyReport() }
+                            else { Library.shared.cancelWeeklyReport() }
+                        }
+                    Button { exportBackup() } label: {
+                        Label("导出歌单数据", systemImage: "square.and.arrow.up")
+                    }
+                    Button { pickBackupFile() } label: {
+                        Label("导入歌单数据", systemImage: "square.and.arrow.down")
+                    }
+                    Text("导出包含我喜欢、本地歌单、最近播放和听歌记录，存成文件换手机也不丢。导入是合并去重，不覆盖现有数据。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    } label: {
+                        sectionLabel("通用", "gearshape.fill")
+                    }
+                }
+                .ambientCardRow()
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("帮助与隐私")) {
+                    Text("导入歌单：在资料库点导入，粘贴歌单链接即可，导入的歌会合并进本机歌单。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text("备份：在通用里导出歌单数据，换手机或重装前先导出，导入时合并去重，不覆盖现有数据。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text("离线播放：先把歌曲下载到本机，再打开通用里的离线模式，已下载的歌断网也能播。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text("收藏、歌单、最近播放和听歌记录都存在本机，不用注册账号。搜索和播放时只向解析服务发送歌曲名、歌手名等找歌必需的信息。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    NavigationLink {
+                        DiagnosticsView()
+                    } label: {
+                        Label("反馈与诊断", systemImage: "stethoscope")
+                            .frame(minHeight: SodaLayout.touchTarget)
+                    }
+                    } label: {
+                        sectionLabel("帮助与隐私", "questionmark.circle.fill")
+                    }
+                }
+                .ambientCardRow()
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("关于")) {
+                    HStack {
+                        Text("Soda"); Spacer()
+                        Text("\(SodaUpdateChecker.currentVersion) (\(SodaUpdateChecker.currentBuild))")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack { Text("发行人"); Spacer(); Text("HAo Studio").foregroundStyle(.secondary) }
+                    Link(destination: SodaUpdateChecker.websiteURL) {
+                        HStack {
+                            Text("官网"); Spacer()
+                            Text("lauranthao.github.io/Soda")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    Link(destination: SodaUpdateChecker.repositoryURL) {
+                        HStack {
+                            Text("GitHub"); Spacer()
+                            Text("github.com/lauranthao/Soda")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                    Button {
+                        checkForUpdate()
+                    } label: {
+                        HStack {
+                            Label("检查更新", systemImage: "arrow.down.circle")
+                            Spacer()
+                            if checkingUpdate { ProgressView() }
+                        }
+                    }.disabled(checkingUpdate)
+                    if let availableUpdate {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("新版本 \(availableUpdate.versionLabel)")
+                                .font(.headline)
+                            if let notes = availableUpdate.notes, !notes.isEmpty {
+                                Text(notes)
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(6)
+                            }
+                            HStack(spacing: 12) {
+                                Button {
+                                    openURL(availableUpdate.downloadURL)
+                                } label: {
+                                    Label("下载更新", systemImage: "arrow.down.to.line")
+                                        .font(.body.weight(.semibold))
+                                }
+                                Button("查看发行页") {
+                                    openURL(availableUpdate.releaseURL)
+                                }
+                            }
+                            Text("下载后用 TrollStore 或自签工具安装，覆盖旧版即可，歌单和喜欢不会丢。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    Text("无登录，歌单和喜欢都存在本机。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    } label: {
+                        sectionLabel("关于", "info.circle.fill")
+                    }
+                }
+                .ambientCardRow()
+            }
+            .ambientBackground()
+            .tint(sodaMuted)
+            .animation(.easeInOut(duration: 0.25), value: expandedSections)
+            .sheet(isPresented: $showExportShare) {
+                VStack(spacing: 18) {
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 40)).foregroundStyle(sodaColor)
+                    Text("歌单备份已生成").font(.headline)
+                    Text(exportURL?.lastPathComponent ?? "")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let exportURL {
+                        ShareLink(item: exportURL,
+                                  preview: SharePreview("Soda 歌单备份")) {
+                            Label("保存或分享备份文件", systemImage: "square.and.arrow.up")
+                                .font(.body.weight(.semibold))
+                                .frame(maxWidth: .infinity).frame(height: 50)
+                                .foregroundStyle(.white)
+                                .background(sodaGradient, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button("关闭") { showExportShare = false }
+                }
+                .padding(24)
+                .presentationDetents([.medium])
+            }
+            .fullScreenCover(isPresented: $showCarMode) {
+                CarModeView().environmentObject(player).environmentObject(Library.shared)
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.large)
+            .background {
+                Color.clear
+                    .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                        Button("好") { message = nil }
+                    } message: { Text(message ?? "") }
+            }
+        }
+    }
+    private func exportBackup() {
+        do {
+            exportURL = try Library.shared.exportBackupFile()
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "soda.lastBackupExport")
+            showExportShare = true
+        } catch {
+            message = "导出失败：\(error.localizedDescription)"
+        }
+    }
+    // Same route as local audio import: the system picker copies the
+    // file into the sandbox first (iCloud files included). The SwiftUI
+    // fileImporter stacked with the share sheet, car-mode cover and
+    // alert on this page swallowed the pick, so the backup never read.
+    private func pickBackupFile() {
+        LocalAudioPicker.present(types: [.json, .plainText, .data],
+                                 multiple: false) { urls in
+            guard let url = urls.first else { return }
+            Task { @MainActor in
+                // Let the picker finish dismissing before the alert,
+                // or the result dialog is swallowed with it.
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                do {
+                    let data = try Data(contentsOf: url)
+                    let outcome = try Library.shared.importBackup(data: data)
+                    message = outcome.summary
+                } catch {
+                    message = "导入失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+    private func checkForUpdate() {
+        checkingUpdate = true
+        Task {
+            do {
+                if let update = try await SodaUpdateChecker.check() {
+                    availableUpdate = update
+                } else {
+                    availableUpdate = nil
+                    message = "已是最新版（\(SodaUpdateChecker.currentVersion) build \(SodaUpdateChecker.currentBuild)）。"
+                }
+            } catch {
+                message = "检查更新失败：\(error.localizedDescription)"
+            }
+            checkingUpdate = false
+        }
+    }
+    private func updateSource() {
+        updatingSource = true
+        Task {
+            do {
+                let update = try await NativeSourceProvider.refreshConfiguration()
+                lastSourceUpdate = update.updatedAt
+                sourceConfig = update.config
+                message = "已更新到配置 v\(update.config.version)，线路 \(update.lines.count) 条，匹配容差 \(update.config.matchTier1Seconds)/\(update.config.matchTier2Seconds) 秒"
+                updatingSource = false
+                checkLines()
+                return
+            } catch {
+                message = "更新失败：\(error.localizedDescription)"
+            }
+            updatingSource = false
+        }
+    }
+    private func checkLines() {
+        checkingLines = true
+        lineResults = [:]
+        Task {
+            await withTaskGroup(of: NativeLineProbeResult.self) { group in
+                for line in NativeLine.allCases {
+                    group.addTask { await NativeSourceProvider.probe(line: line) }
+                }
+                for await result in group {
+                    lineResults[result.line] = result
+                }
+            }
+            checkingLines = false
+        }
+    }
+}
+
+struct EmptyState: View {
+    let title: String; let icon: String; var detail: String? = nil
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 38, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 88, height: 88)
+                .background(sodaGradient, in: Circle())
+                .overlay(Circle().strokeBorder(.white.opacity(0.30), lineWidth: 0.5))
+                .shadow(color: sodaColor.opacity(0.32), radius: 16, y: 8)
+            Text(title).font(.title3.weight(.bold)).tracking(-0.3)
+            if let detail {
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center).padding(.horizontal, 32)
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+

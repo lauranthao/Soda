@@ -111,3 +111,60 @@ jobs:
             tail -n 30 /tmp/release.log | while IFS= read -r line; do echo "::error::tail: $line"; done
             exit 1
           }
+
+  # Page screenshot acceptance: install the simulator build, launch
+  # it, and capture light and dark first screens as artifacts.
+  screenshots:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick an available iPhone simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          cands=[]
+          for runtime,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',runtime)
+              if not m: continue
+              ver=(int(m.group(1)),int(m.group(2)))
+              if ver<(16,0): continue
+              for x in devs:
+                  if x['name'].startswith('iPhone') and x.get('isAvailable',True):
+                      cands.append((ver,x['udid']))
+          cands.sort(reverse=True)
+          print(cands[0][1] if cands else '')
+          ")
+          test -n "$UDID"
+          echo "id=$UDID" >> "$GITHUB_OUTPUT"
+      - name: Build, install and screenshot
+        run: |
+          set -o pipefail
+          UDID="${{ steps.sim.outputs.id }}"
+          xcodebuild -project HAoMusic.xcodeproj -scheme HAoMusic -configuration Debug \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath /tmp/soda-dd CODE_SIGNING_ALLOWED=NO build 2>&1 | tee /tmp/shot-build.log || {
+              grep -m 20 -E "error:|BUILD FAILED" /tmp/shot-build.log | while IFS= read -r line; do echo "::error::$line"; done
+              exit 1
+            }
+          APP=$(find /tmp/soda-dd -name 'HAoMusic.app' -path '*iphonesimulator*' | head -n 1)
+          test -n "$APP"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          mkdir -p /tmp/soda-screenshots
+          xcrun simctl ui "$UDID" appearance light
+          xcrun simctl launch "$UDID" com.haostudio.soda
+          sleep 6
+          xcrun simctl io "$UDID" screenshot /tmp/soda-screenshots/first-screen-light.png
+          xcrun simctl ui "$UDID" appearance dark
+          sleep 2
+          xcrun simctl io "$UDID" screenshot /tmp/soda-screenshots/first-screen-dark.png
+          ls -la /tmp/soda-screenshots
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: soda-page-screenshots
+          path: /tmp/soda-screenshots
+          retention-days: 14
