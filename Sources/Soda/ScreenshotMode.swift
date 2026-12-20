@@ -218,14 +218,8 @@ struct ScreenshotPageView: View {
         Song(name: "Cruel Summer", artist: "Taylor Swift", album: "Lover", durationMS: 178_000, platform: .local, handle: "shot3"),
         Song(name: "Cruel Summer", artist: "Taylor Swift", album: "Lover", durationMS: 178_000, platform: .local, handle: "shot4"),
     ]
-    static let comments: [SongComment] = [
-        SongComment(id: "c1", nickname: "海边听歌的人", avatar: nil,
-                    content: "副歌一进来就想循环。", liked: 128, timeMS: 1_735_689_600_000),
-        SongComment(id: "c2", nickname: "晚安电台", avatar: nil,
-                    content: "夏天的感觉拉满了。", liked: 86, timeMS: 1_735_776_000_000),
-        SongComment(id: "c3", nickname: "小满", avatar: nil,
-                    content: "已经加入我喜欢的音乐。", liked: 42, timeMS: 1_735_862_400_000),
-    ]
+    // No invented comments: the comments page shows its empty state.
+    static let comments: [SongComment] = []
     var body: some View {
         Group {
             if ready {
@@ -288,7 +282,7 @@ struct ScreenshotPageView: View {
             case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Taylor Swift", cover: cover, detail: "歌手"), fixtureSongs: songs) }
             case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: cover, detail: "专辑"), fixtureSongs: songs) }
             case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "Cruel Summer", cover: cover, detail: "歌单"), fixtureSongs: songs) }
-            case "hotsearch": SearchView(fixtureKeyword: "", fixtureHotWords: Array(repeating: "Cruel Summer", count: 8))
+            case "hotsearch": SearchView(fixtureKeyword: "", fixtureHotWords: [])
             case "comments": CommentsView(song: songs[0], fixtureComments: Self.comments)
             case "report": NavigationStack { ReportView() }
             case "diagnostics": NavigationStack { DiagnosticsView() }
@@ -321,16 +315,12 @@ struct ScreenshotPageView: View {
         if library.playlists.isEmpty {
             library.playlists = [Playlist(id: "shot-list", name: "Cruel Summer", songs: songs)]
         }
-        if library.stats.isEmpty {
-            library.stats = songs.enumerated().map { index, song in
-                PlayStat(song: song, count: 36 - index * 7,
-                         lastMS: 1_735_862_400_000 - index * 86_400_000)
-            }
-        }
-        if SodaDiagnostics.shared.entries.isEmpty {
-            SodaDiagnostics.shared.record(category: "播放", message: "线路暂时不可用，已自动换一条线路")
-            SodaDiagnostics.shared.record(category: "搜索", message: "一次搜索超时，结果已用缓存补齐")
-        }
+        // No invented play counts or failure records in screenshots:
+        // report and diagnostics pages show their clean empty states.
+        library.stats = []
+        library.todayPlays = 0
+        library.playDays = [:]
+        SodaDiagnostics.shared.clear()
         if player.current == nil {
             player.current = songs[0]
             player.position = 42.4
