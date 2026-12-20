@@ -33,10 +33,11 @@ jobs:
         run: |
           flutter analyze > analyze.log 2>&1; code=$?
           if [ $code -ne 0 ]; then
+            mkdir -p /tmp/cilog && cp analyze.log /tmp/cilog/
+            cd /tmp/cilog && git init -qb ci-log
             git config user.name CI; git config user.email ci@haostudio.local
-            git checkout --orphan ci-log; git rm -rf --cached . >/dev/null 2>&1 || true
-            git add -f analyze.log; git commit -qm "CI analyze log" || true
-            git push -f origin HEAD:ci-log || true
+            git add analyze.log && git commit -qm "CI analyze log"
+            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:ci-log
           fi
           exit $code
       - uses: actions/upload-artifact@v4
@@ -69,7 +70,15 @@ jobs:
       - name: Build Windows
         shell: bash
         run: |
-          flutter build windows --release > windows.log 2>&1; code=$?; tail -40 windows.log | while IFS= read -r line; do echo "::error::$line"; done; exit $code
+          flutter build windows --release > windows.log 2>&1; code=$?
+          if [ $code -ne 0 ]; then
+            mkdir -p /tmp/cilog && cp windows.log /tmp/cilog/
+            cd /tmp/cilog && git init -qb ci-log
+            git config user.name CI; git config user.email ci@haostudio.local
+            git add windows.log && git commit -qm "CI windows log"
+            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:ci-log
+          fi
+          exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:
