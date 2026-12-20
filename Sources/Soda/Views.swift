@@ -5184,12 +5184,15 @@ enum SodaUpdateChecker {
         // Pick the highest version/build among published releases
         // instead of trusting list order or a single latest pointer.
         let published = releases.filter { $0.draft != true && $0.prerelease != true }
-        guard let release = published.max(by: { rank(tag: $0.tagName) < rank(tag: $1.tagName) })
+        guard let release = published.max(by: {
+            rank(tag: $0.tagName).lexicographicallyPrecedes(rank(tag: $1.tagName))
+        })
         else { throw CheckError.noRelease }
         guard isNewer(tag: release.tagName) else { return nil }
         let package = release.assets.first { $0.name.lowercased().hasSuffix(".ipa") }
-        let notes = release.body?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = release.body.map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         return SodaUpdate(
             versionLabel: release.name?.isEmpty == false ? release.name! : release.tagName,
             notes: notes?.isEmpty == true ? nil : notes,

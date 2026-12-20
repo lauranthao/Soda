@@ -17,7 +17,21 @@ jobs:
       - name: Pick an available iPhone simulator
         id: sim
         run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; u=[x['udid'] for devs in d.values() for x in devs if x['name'].startswith('iPhone')]; print(u[0] if u else '')")
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          cands=[]
+          for runtime,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',runtime)
+              if not m: continue
+              ver=(int(m.group(1)),int(m.group(2)))
+              if ver<(16,0): continue
+              for x in devs:
+                  if x['name'].startswith('iPhone') and x.get('isAvailable',True):
+                      cands.append((ver,x['udid']))
+          cands.sort(reverse=True)
+          print(cands[0][1] if cands else '')
+          ")
           echo "Picked: $UDID"
           test -n "$UDID"
           echo "id=$UDID" >> "$GITHUB_OUTPUT"
@@ -48,7 +62,21 @@ jobs:
       - name: Pick an available iPhone simulator
         id: sim
         run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; u=[x['udid'] for devs in d.values() for x in devs if x['name'].startswith('iPhone')]; print(u[0] if u else '')")
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys,re
+          d=json.load(sys.stdin)['devices']
+          cands=[]
+          for runtime,devs in d.items():
+              m=re.search(r'iOS-(\d+)-(\d+)',runtime)
+              if not m: continue
+              ver=(int(m.group(1)),int(m.group(2)))
+              if ver<(16,0): continue
+              for x in devs:
+                  if x['name'].startswith('iPhone') and x.get('isAvailable',True):
+                      cands.append((ver,x['udid']))
+          cands.sort(reverse=True)
+          print(cands[0][1] if cands else '')
+          ")
           echo "Picked: $UDID"
           test -n "$UDID"
           echo "id=$UDID" >> "$GITHUB_OUTPUT"
