@@ -417,6 +417,15 @@ enum LyricsPresentationStyle: String, CaseIterable {
     var spacing: CGFloat { switch self { case .karaoke: return 34; case .poster: return 40; case .turntable: return 18; case .glass: return 22; case .vinyl: return 14; case .classic: return 25 } }
     var centered: Bool { self == .karaoke || self == .poster || self == .glass }
     var fontScale: CGFloat { switch self { case .karaoke: return 1.15; case .poster: return 1.08; case .turntable, .vinyl: return 0.72; case .glass: return 0.9; case .classic: return 1 } }
+    /// Structural identity of each layout, asserted by tests so
+    /// the six styles can never silently collapse into one list.
+    var layoutKind: String { rawValue }
+    var showsTimelineRail: Bool { self == .turntable }
+    var showsTrackNumber: Bool { self == .vinyl }
+    var showsGlassCard: Bool { self == .glass }
+    var showsAccentBar: Bool { self == .classic }
+    var showsTimeMark: Bool { self == .poster }
+    var showsProgressBar: Bool { self == .karaoke }
 }
 extension PlayerStyle {
     var lyricsPresentation: LyricsPresentationStyle {
@@ -431,6 +440,9 @@ struct LyricsView: View {
     @AppStorage("showTranslation") private var showTranslation = true
     @AppStorage("showRomaji") private var showRomaji = true
     @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
+    /// System Dynamic Type, stacked on top of the in-app scale:
+    /// 36pt at the default size, growing with the user's setting.
+    @ScaledMetric(relativeTo: .largeTitle) private var dynamicBase: CGFloat = 36
     var presentation: LyricsPresentationStyle = .classic
     var bottomOverlayHeight: CGFloat = 0
     var tint: Color = .white
@@ -455,7 +467,18 @@ struct LyricsView: View {
     private func primaryFontSize(width: CGFloat) -> CGFloat {
         let base = min(48, max(36, 36 + (width - 600) * 0.035))
         let scale = min(1.6, max(0.8, lyricFontScale))
-        return min(64, max(26, base * scale))
+        // Dynamic Type factor: 1.0 at default, capped so the
+        // largest accessibility sizes wrap instead of clipping.
+        let dynamic = min(1.8, max(0.85, dynamicBase / 36))
+        return min(96, max(24, base * scale * dynamic))
+    }
+    /// Pure form of the size maths, unit-tested directly.
+    static func lyricFontSize(containerWidth: CGFloat, appScale: Double,
+                              dynamicFactor: CGFloat) -> CGFloat {
+        let base = min(48, max(36, 36 + (containerWidth - 600) * 0.035))
+        let scale = min(1.6, max(0.8, appScale))
+        let dynamic = min(1.8, max(0.85, dynamicFactor))
+        return min(96, max(24, base * scale * dynamic))
     }
 
     var body: some View {
@@ -622,6 +645,11 @@ struct LyricsView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.34), value: bottom)
     }
 
+    private func lineProgress(_ line: SodaLyricLine) -> Double {
+        let span = max(line.end - line.time, 0.01)
+        return min(1, max(0, (player.currentLyricTime() - line.time) / span))
+    }
+
     private func lyricRow(index: Int, line: SodaLyricLine, fontSize: CGFloat) -> some View {
         let isActive = index == activeIndex
         let isSeekTarget = seekTarget == index
@@ -649,20 +677,13 @@ struct LyricsView: View {
                 if seekTarget == index { seekTarget = nil }
             }
         } label: {
-            HStack(alignment: .top, spacing: 12) {
-                if presentation == .turntable {
-                    VStack(spacing: 0) {
-                        Circle().fill(isActive ? Color(red: 0.85, green: 0.65, blue: 0.25) : tint.opacity(0.3)).frame(width: isActive ? 9 : 5, height: isActive ? 9 : 5)
-                        Rectangle().fill(tint.opacity(0.18)).frame(width: 1).frame(minHeight: 28)
-                    }.padding(.top, 8)
-                }
-                if presentation == .vinyl {
-                    Text(String(format: "%02d", index + 1)).font(.caption.monospacedDigit()).foregroundStyle(Color(red: 0.85, green: 0.55, blue: 0.15).opacity(isActive ? 1 : 0.45)).padding(.top, 6)
-                }
+            // One shared engine (sync/scroll/seek/copy above and
+            // below); only the visual layout differs per style.
+            LyricRowLayout(presentation: presentation, index: index,
+                           line: line, isActive: isActive,
+                           isNext: distance == 1, tint: tint,
+                           progress: lineProgress(line)) {
               VStack(alignment: presentation.centered ? .center : .leading, spacing: 0) {
-                if presentation == .poster, isActive {
-                    Text(String(format: "%d:%02d", Int(line.time) / 60, Int(line.time) % 60)).font(.caption.monospacedDigit()).foregroundStyle(tint.opacity(0.55)).padding(.bottom, 8)
-                }
                 LyricMainText(line: line, isActive: isActive, fontSize: fontSize,
                               tint: presentation == .classic && isActive ? sodaLight : tint,
                               serif: serif || presentation == .poster || presentation == .vinyl || presentation == .turntable,
@@ -807,9 +828,114 @@ private struct LyricInterludeRow: View {
 
 private struct LyricRowDecoration: ViewModifier {
     let presentation: LyricsPresentationStyle; let isActive: Bool; let tint: Color
-    func body(content: Content) -> some View {
-        content.padding(presentation == .glass && isActive ? 18 : 0)
-            .background { if presentation == .glass && isActive { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(.ultraThinMaterial).overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.25), lineWidth: 0.5)) } }
-            .overlay(alignment: .bottom) { if presentation == .vinyl || presentation == .turntable { Rectangle().fill(tint.opacity(0.12)).frame(height: 0.5) } }
+    func body(content: Content) -> some View { content }
+}
+
+/// Six structurally different row layouts over one shared lyric
+/// engine. Classic: accent bar. Karaoke: centred stage + progress
+/// bar + next-line cue. Poster: asymmetric offset + time mark.
+/// Turntable: continuous timeline rail with nodes. Glass: material
+/// card. Vinyl: track number, groove rings, sleeve divider.
+struct LyricRowLayout<Content: View>: View {
+    let presentation: LyricsPresentationStyle
+    let index: Int
+    let line: SodaLyricLine
+    let isActive: Bool
+    let isNext: Bool
+    let tint: Color
+    let progress: Double
+    @ViewBuilder var content: () -> Content
+    private var gold: Color { Color(red: 0.85, green: 0.65, blue: 0.25) }
+    private var amber: Color { Color(red: 0.85, green: 0.55, blue: 0.15) }
+    var body: some View {
+        switch presentation {
+        case .classic:
+            HStack(alignment: .top, spacing: 14) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(isActive ? sodaLight : tint.opacity(0.15))
+                    .frame(width: 3).frame(minHeight: 30)
+                content()
+            }
+        case .karaoke:
+            VStack(spacing: 10) {
+                if isActive {
+                    Text("正在演唱").font(.caption2.weight(.bold)).tracking(2)
+                        .foregroundStyle(sodaLight.opacity(0.8))
+                } else if isNext {
+                    Text("下一句").font(.caption2.weight(.semibold)).tracking(2)
+                        .foregroundStyle(tint.opacity(0.45))
+                }
+                content()
+                if isActive {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(tint.opacity(0.18))
+                            Capsule().fill(sodaLight)
+                                .frame(width: geo.size.width * progress)
+                        }
+                    }
+                    .frame(width: 160, height: 4)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        case .poster:
+            VStack(alignment: .leading, spacing: 6) {
+                if isActive {
+                    Text(String(format: "%d:%02d", Int(line.time) / 60, Int(line.time) % 60))
+                        .font(.caption.monospacedDigit()).tracking(1)
+                        .foregroundStyle(tint.opacity(0.55))
+                }
+                content()
+            }
+            .padding(.leading, isActive ? 0 : 36)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        case .turntable:
+            HStack(alignment: .top, spacing: 16) {
+                VStack(spacing: 0) {
+                    ZStack {
+                        if isActive {
+                            Circle().strokeBorder(gold.opacity(0.5), lineWidth: 1)
+                                .frame(width: 18, height: 18)
+                        }
+                        Circle().fill(isActive ? gold : tint.opacity(0.3))
+                            .frame(width: isActive ? 10 : 6, height: isActive ? 10 : 6)
+                    }
+                    .frame(width: 18, height: 18)
+                    Rectangle().fill(tint.opacity(0.2)).frame(width: 1)
+                        .frame(minHeight: 36)
+                }
+                content()
+            }
+        case .glass:
+            content()
+                .padding(isActive ? 20 : 14)
+                .background {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .opacity(isActive ? 1 : 0.35)
+                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .strokeBorder(.white.opacity(isActive ? 0.3 : 0.1), lineWidth: 0.5))
+                }
+        case .vinyl:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle().strokeBorder(amber.opacity(isActive ? 0.9 : 0.35), lineWidth: 1)
+                        Circle().strokeBorder(amber.opacity(0.35), lineWidth: 0.5).padding(4)
+                        Circle().fill(amber.opacity(isActive ? 1 : 0.4)).frame(width: 4, height: 4)
+                    }
+                    .frame(width: 22, height: 22)
+                    Text(String(format: "TRACK %02d", index + 1))
+                        .font(.caption2.weight(.bold).monospacedDigit()).tracking(1.5)
+                        .foregroundStyle(amber.opacity(isActive ? 1 : 0.5))
+                    Spacer()
+                    Text(String(format: "%d:%02d", Int(line.time) / 60, Int(line.time) % 60))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(tint.opacity(0.45))
+                }
+                content()
+                Rectangle().fill(tint.opacity(0.12)).frame(height: 0.5)
+            }
+        }
     }
 }

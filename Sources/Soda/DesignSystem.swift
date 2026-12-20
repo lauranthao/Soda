@@ -210,9 +210,20 @@ enum SodaLayout {
     // Every page scales with the screen: insets and artwork grow
     // on wide screens and shrink on narrow ones, content stops
     // stretching past a readable column on large screens.
-    static var screenWidth: CGFloat { UIScreen.main.bounds.width }
-    static var inset: CGFloat { min(28, max(16, screenWidth * 0.06)) }
-    static var trackArtwork: CGFloat { min(56, max(44, screenWidth * 0.13)) }
+    // Fixed tokens, not screen-derived: split view and Stage
+    // Manager windows are narrower than the screen, so anything
+    // width-dependent takes the actual container width instead.
+    static let inset: CGFloat = 20
+    static let trackArtwork: CGFloat = 52
+    static func inset(forContainerWidth width: CGFloat) -> CGFloat {
+        min(28, max(16, width * 0.06))
+    }
+    static func heroSide(forContainerWidth width: CGFloat) -> CGFloat {
+        max(120, min(width * 0.78, width - inset(forContainerWidth: width) * 2, 340))
+    }
+    static func posterWidth(forContainerWidth width: CGFloat) -> CGFloat {
+        max(160, min(300, width - 48))
+    }
     static var rowHeight: CGFloat { trackArtwork + 16 }
     static let contentMaxWidth: CGFloat = 680
     // Shared shape and touch tokens: cards, covers and rows
@@ -277,10 +288,14 @@ struct DetailHero<Actions: View>: View {
     var circular = false
     @ViewBuilder var actions: () -> Actions
     var body: some View {
-        let side = min(SodaLayout.screenWidth * 0.78, SodaLayout.screenWidth - SodaLayout.inset * 2, 340)
         VStack(spacing: 0) {
+                // Container-driven: fills the available column up
+                // to 340pt, shrinks in split view, never the screen.
                 CoverImage(cover: cover, large: true)
-                    .frame(width: side, height: side).clipped()
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 340)
+                    .padding(.horizontal, SodaLayout.inset)
+                    .clipped()
                     .clipShape(circular ? SodaAnyShape(Circle())
                                : SodaAnyShape(RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous)))
                     .overlay {

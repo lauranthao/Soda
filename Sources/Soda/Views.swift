@@ -42,7 +42,7 @@ struct ContentView: View {
                     }
                 }
                 .font(.caption.weight(.medium)).lineLimit(1)
-                .frame(maxWidth: SodaLayout.screenWidth - 32)
+                .frame(maxWidth: .infinity).padding(.horizontal, 16)
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding(.top, 6)

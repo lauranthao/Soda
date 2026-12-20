@@ -173,6 +173,18 @@ jobs:
             sleep 10
             xcrun simctl io "$UDID" screenshot "/tmp/soda-screenshots/lyrics-$style.png"
           done
+          # Dynamic Type acceptance: larger and largest sizes.
+          xcrun simctl ui "$UDID" content_size extra-extra-large || true
+          xcrun simctl terminate "$UDID" com.haostudio.soda || true
+          xcrun simctl launch "$UDID" com.haostudio.soda -sodaScreenshotLyrics classic
+          sleep 10
+          xcrun simctl io "$UDID" screenshot /tmp/soda-screenshots/lyrics-classic-largefont.png
+          xcrun simctl ui "$UDID" content_size accessibility-extra-extra-extra-large || true
+          xcrun simctl terminate "$UDID" com.haostudio.soda || true
+          xcrun simctl launch "$UDID" com.haostudio.soda -sodaScreenshotLyrics poster
+          sleep 10
+          xcrun simctl io "$UDID" screenshot /tmp/soda-screenshots/lyrics-poster-maxfont.png
+          xcrun simctl ui "$UDID" content_size large || true
           xcrun simctl ui "$UDID" appearance light
           for page in onboarding search roam library settings liked recent downloads import artist album playlist comments report diagnostics storage car offline ringtone poster; do
             xcrun simctl terminate "$UDID" com.haostudio.soda || true
@@ -187,12 +199,12 @@ jobs:
             xcrun simctl io "$UDID" screenshot "/tmp/soda-screenshots/player-$style.png"
           done
           ls -la /tmp/soda-screenshots
-          test "$(find /tmp/soda-screenshots -name 'lyrics-*.png' | wc -l | tr -d ' ')" = "6"
+          test "$(find /tmp/soda-screenshots -name 'lyrics-*.png' | wc -l | tr -d ' ')" = "8"
           python3 - <<'PYEOF'
           import hashlib, pathlib, sys
           d = pathlib.Path('/tmp/soda-screenshots')
           def h(p): return hashlib.sha256(p.read_bytes()).hexdigest()
-          lyrics = [h(p) for p in sorted(d.glob('lyrics-*.png'))]
+          lyrics = [h(d/f'lyrics-{n}.png') for n in ('classic','karaoke','poster','turntable','glass','vinyl')]
           first = {h(d/'first-screen-light.png'), h(d/'first-screen-dark.png')}
           pages = [h(p) for p in sorted(d.glob('page-*.png'))]
           players = [h(p) for p in sorted(d.glob('player-*.png'))]

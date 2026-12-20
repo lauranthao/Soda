@@ -166,3 +166,64 @@ final class LyricsPresentationTests: XCTestCase {
         XCTAssertEqual(lyrics.lines.first?.words?.count, 2)
     }
 }
+
+final class LyricsUI21Tests: XCTestCase {
+    func testSixLayoutsStructurallyDistinct() {
+        let styles = LyricsPresentationStyle.allCases
+        XCTAssertEqual(Set(styles.map(\.layoutKind)).count, 6)
+        XCTAssertEqual(styles.filter(\.showsTimelineRail), [.turntable])
+        XCTAssertEqual(styles.filter(\.showsTrackNumber), [.vinyl])
+        XCTAssertEqual(styles.filter(\.showsGlassCard), [.glass])
+        XCTAssertEqual(styles.filter(\.showsAccentBar), [.classic])
+        XCTAssertEqual(styles.filter(\.showsTimeMark), [.poster])
+        XCTAssertEqual(styles.filter(\.showsProgressBar), [.karaoke])
+    }
+    func testLRCSyncAndReset() {
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[00:01.00]第一句\n[00:05.00]第二句", yrc: "", translation: "")
+        XCTAssertEqual(lyrics.activeIndex(at: 0), nil)
+        XCTAssertEqual(lyrics.activeIndex(at: 2), 0)
+        XCTAssertEqual(lyrics.activeIndex(at: 6), 1)
+        XCTAssertTrue(SodaLyrics().isEmpty)
+        XCTAssertNil(SodaLyrics().activeIndex(at: 10))
+    }
+    func testInterludeAndInstrumental() {
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[00:10.00]开始", yrc: "", translation: "")
+        XCTAssertEqual(lyrics.interludeBefore(lineAt: 0)?.isPrelude, true)
+        let inst = SodaLyricsParser.parse(
+            lrc: "[00:01.00]纯音乐，请欣赏", yrc: "", translation: "")
+        XCTAssertTrue(inst.isInstrumental)
+    }
+    func testTranslationAndRomajiPairing() {
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[00:01.00]hello", yrc: "",
+            translation: "[00:01.20]你好", romaji: "[00:01.10]haro")
+        XCTAssertEqual(lyrics.lines.first?.translation, "你好")
+        XCTAssertEqual(lyrics.lines.first?.romaji, "haro")
+    }
+    func testLongAndEmptyLines() {
+        let long = String(repeating: "长", count: 200)
+        let lyrics = SodaLyricsParser.parse(
+            lrc: "[00:01.00]\(long)\n[00:03.00]\n[00:05.00]尾", yrc: "", translation: "")
+        XCTAssertEqual(lyrics.lines.first?.text.count, 200)
+        XCTAssertTrue(lyrics.lines.allSatisfy { !$0.text.isEmpty })
+    }
+    func testDynamicTypeStacksWithAppScale() {
+        let base = LyricsView.lyricFontSize(containerWidth: 390, appScale: 1, dynamicFactor: 1)
+        let bigger = LyricsView.lyricFontSize(containerWidth: 390, appScale: 1, dynamicFactor: 1.5)
+        let appBigger = LyricsView.lyricFontSize(containerWidth: 390, appScale: 1.6, dynamicFactor: 1)
+        XCTAssertGreaterThan(bigger, base)
+        XCTAssertGreaterThan(appBigger, base)
+        XCTAssertLessThanOrEqual(
+            LyricsView.lyricFontSize(containerWidth: 390, appScale: 1.6, dynamicFactor: 3), 96)
+    }
+    func testContainerWidthLayout() {
+        XCTAssertLessThan(SodaLayout.heroSide(forContainerWidth: 320), 320)
+        XCTAssertEqual(SodaLayout.heroSide(forContainerWidth: 1024), 340)
+        XCTAssertLessThan(SodaLayout.posterWidth(forContainerWidth: 320), 300)
+        XCTAssertEqual(SodaLayout.posterWidth(forContainerWidth: 1024), 300)
+        XCTAssertGreaterThan(SodaLayout.inset(forContainerWidth: 1024),
+                             SodaLayout.inset(forContainerWidth: 320))
+    }
+}

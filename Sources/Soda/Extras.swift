@@ -343,10 +343,14 @@ struct LyricPosterView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                poster
-                    .scaleEffect(min(1, (SodaLayout.screenWidth - 48) / 300))
-                    .frame(width: min(300, SodaLayout.screenWidth - 48),
-                           height: min(400, (SodaLayout.screenWidth - 48) * 4 / 3))
+                GeometryReader { geo in
+                    let width = SodaLayout.posterWidth(forContainerWidth: geo.size.width)
+                    poster
+                        .scaleEffect(width / 300)
+                        .frame(width: width, height: width * 4 / 3)
+                        .frame(maxWidth: .infinity)
+                }
+                .frame(height: 400)
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .shadow(radius: 16, y: 6)
                 if lines.isEmpty {
