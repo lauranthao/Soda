@@ -173,6 +173,7 @@ struct SettingsView: View {
     @ObservedObject private var ambientTheme = AmbientTheme.shared
     @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
     @AppStorage("soda.playerStyle") private var playerStyleRaw = PlayerStyle.classic.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private func sectionBinding(_ name: String) -> Binding<Bool> {
         Binding(get: { expandedSections.contains(name) },
                 set: { if $0 { expandedSections.insert(name) } else { expandedSections.remove(name) } })
@@ -241,7 +242,7 @@ struct SettingsView: View {
                     DisclosureGroup(isExpanded: sectionBinding("外观")) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("播放器样式").font(.body)
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
                             ForEach(PlayerStyle.allCases) { style in
                                 Button { playerStyleRaw = style.rawValue } label: {
                                     VStack(spacing: 6) {
@@ -315,32 +316,16 @@ struct SettingsView: View {
                             if updatingSource { ProgressView() }
                         }
                     }.disabled(updatingSource)
-                    HStack {
-                        Text("配置版本").foregroundStyle(.secondary)
-                        Spacer()
-                        Text("v\(sourceConfig.version)").foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Text("同歌匹配容差").foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(sourceConfig.matchTier1Seconds) 秒 / \(sourceConfig.matchTier2Seconds) 秒")
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Text("歌手匹配").foregroundStyle(.secondary)
-                        Spacer()
-                        Text(sourceConfig.artistMode == "exact" ? "精确" : "任一名").foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Text("竞速对冲").foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(sourceConfig.hedgeFastMS)/\(sourceConfig.hedgeNormalMS)ms").foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Text("下一首预解析").foregroundStyle(.secondary)
-                        Spacer()
-                        Text("提前 \(sourceConfig.preresolveLeadSeconds) 秒").foregroundStyle(.secondary)
-                    }
+                    SodaSettingsRow(title: "配置版本",
+                                    value: "v\(sourceConfig.version)")
+                    SodaSettingsRow(title: "同歌匹配容差",
+                                    value: "\(sourceConfig.matchTier1Seconds) 秒 / \(sourceConfig.matchTier2Seconds) 秒")
+                    SodaSettingsRow(title: "歌手匹配",
+                                    value: sourceConfig.artistMode == "exact" ? "精确" : "任一名")
+                    SodaSettingsRow(title: "竞速对冲",
+                                    value: "\(sourceConfig.hedgeFastMS)/\(sourceConfig.hedgeNormalMS)ms")
+                    SodaSettingsRow(title: "下一首预解析",
+                                    value: "提前 \(sourceConfig.preresolveLeadSeconds) 秒")
                     if let lastSourceUpdate {
                         HStack {
                             Text("上次更新").foregroundStyle(.secondary)
@@ -349,13 +334,9 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    HStack {
-                        Text("配置校验").foregroundStyle(.secondary)
-                        Spacer()
-                        Text(NativeSourceProvider.lastConfigurationValidation == nil
-                             ? "内置配置" : "已通过签名校验")
-                            .foregroundStyle(.secondary)
-                    }
+                    SodaSettingsRow(title: "配置校验",
+                                    value: NativeSourceProvider.lastConfigurationValidation == nil
+                                        ? "内置配置" : "已通过签名校验")
                     Button(role: .destructive) {
                         sourceConfig = NativeSourceConfig.resetToDefaults()
                         message = "已恢复内置线路配置 v\(sourceConfig.version)，点更新线路配置可重新拉取。"
@@ -380,7 +361,7 @@ struct SettingsView: View {
                                 Spacer()
                                 if let result = lineResults[line] {
                                     Text(result.isReachable ? "测试歌通 \(result.milliseconds)ms" : "测试歌不通 \(result.milliseconds)ms")
-                                        .foregroundStyle(result.isReachable ? .green : .red)
+                                        .foregroundStyle(result.isReachable ? Color.green : sodaColor)
                                 } else {
                                     Text(checkingLines ? "检测中" : "未检测")
                                         .foregroundStyle(.secondary)
@@ -450,12 +431,9 @@ struct SettingsView: View {
                 .ambientCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("关于")) {
-                    HStack {
-                        Text("Soda"); Spacer()
-                        Text("\(SodaUpdateChecker.currentVersion) (\(SodaUpdateChecker.currentBuild))")
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack { Text("发行人"); Spacer(); Text("HAo Studio").foregroundStyle(.secondary) }
+                    SodaSettingsRow(title: "Soda",
+                                    value: "\(SodaUpdateChecker.currentVersion) (\(SodaUpdateChecker.currentBuild))")
+                    SodaSettingsRow(title: "发行人", value: "HAo Studio")
                     Link(destination: SodaUpdateChecker.websiteURL) {
                         HStack {
                             Text("官网"); Spacer()
@@ -496,14 +474,14 @@ struct SettingsView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                                     .lineLimit(6)
                             }
-                            HStack(spacing: 12) {
-                                Button {
+                            HStack(spacing: SodaSpacing.md) {
+                                SodaButton(title: "下载更新",
+                                           icon: "arrow.down.to.line",
+                                           kind: .primary) {
                                     openURL(availableUpdate.downloadURL)
-                                } label: {
-                                    Label("下载更新", systemImage: "arrow.down.to.line")
-                                        .font(.body.weight(.semibold))
                                 }
-                                Button("查看发行页") {
+                                SodaButton(title: "查看发行页",
+                                           kind: .secondary) {
                                     openURL(availableUpdate.releaseURL)
                                 }
                             }
@@ -522,7 +500,7 @@ struct SettingsView: View {
             }
             .ambientBackground()
             .tint(sodaMuted)
-            .animation(.easeInOut(duration: 0.25), value: expandedSections)
+            .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: expandedSections)
             .sheet(isPresented: $showExportShare) {
                 VStack(spacing: 18) {
                     Image(systemName: "music.note.list")
@@ -541,10 +519,12 @@ struct SettingsView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Button("关闭") { showExportShare = false }
+                    SodaButton(title: "关闭", kind: .ghost, expands: false) {
+                        showExportShare = false
+                    }
                 }
                 .padding(24)
-                .presentationDetents([.medium])
+                .sodaBottomSheet(.compact)
             }
             .fullScreenCover(isPresented: $showCarMode) {
                 CarModeView().environmentObject(player).environmentObject(Library.shared)

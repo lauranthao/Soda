@@ -55,19 +55,18 @@ struct SearchView: View {
                                subtitle: searched ? "结果按单曲、歌手、专辑和歌单整理。" : "输入歌名或歌手，马上开听。")
                     .padding(.horizontal, SodaLayout.inset)
                     .padding(.top, SodaSpacing.sm).padding(.bottom, SodaSpacing.md)
+                SodaSearchField(text: $keyword) {
+                    recordHistory()
+                    runSearch()
+                }
+                .padding(.horizontal, SodaLayout.inset)
+                .padding(.bottom, SodaSpacing.md)
                 if searched {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: SodaSpacing.sm) {
-                            ForEach(Array(["单曲", "歌手", "专辑", "歌单"].enumerated()), id: \.offset) { index, title in
-                                Button { withAnimation(.easeInOut(duration: 0.2)) { tab = index } } label: {
-                                    SodaChip(title: title, selected: tab == index)
-                                }.buttonStyle(.plain)
-                                .accessibilityAddTraits(tab == index ? [.isSelected] : [])
-                            }
-                        }
+                    SodaSegmentedControl(
+                        titles: ["单曲", "歌手", "专辑", "歌单"],
+                        selection: $tab)
                         .padding(.horizontal, SodaLayout.inset)
-                    }
-                    .padding(.bottom, SodaSpacing.sm)
+                        .padding(.bottom, SodaSpacing.sm)
                 }
                 if !failedPlatforms.isEmpty {
                     Button("\(failedPlatforms.joined(separator: "、")) 搜索失败，结果不完整，点重试") {
@@ -82,18 +81,11 @@ struct SearchView: View {
             }
             .ambientBackground()
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: "搜索歌曲、歌手、专辑、歌单")
-            .onSubmit(of: .search) { recordHistory(); runSearch() }
             .onChange(of: keyword) { _ in
                 // One cancellable debounce: fast typing cancels
                 // the pending search instead of stacking sleeps
                 // that only the generation check would discard.
                 debounceTask?.cancel()
-                if keyword.count > 100 {
-                    keyword = String(keyword.prefix(100))
-                    return
-                }
                 generation += 1
                 let gen = generation
                 debounceTask = Task {
@@ -111,7 +103,7 @@ struct SearchView: View {
     }
     @ViewBuilder private var content: some View {
         if searching && results.isEmpty && artists.isEmpty {
-            ProgressView("搜索中").frame(maxHeight: .infinity)
+            SodaLoadingState(text: "搜索中").frame(maxHeight: .infinity)
         } else if !searched {
             List {
                 if !history.isEmpty {
@@ -122,13 +114,10 @@ struct SearchView: View {
                         }
                         .listRowSeparator(.hidden)
                     } header: {
-                        HStack {
-                            SodaSectionHeader(title: "搜索历史", subtitle: "点词条直接搜索")
-                            Spacer()
-                            Button("清空") {
-                                history = []
-                                UserDefaults.standard.removeObject(forKey: "soda.searchHistory")
-                            }.font(.caption.weight(.semibold))
+                        SodaSectionHeader(title: "搜索历史", subtitle: "点词条直接搜索",
+                                          actionTitle: "清空") {
+                            history = []
+                            UserDefaults.standard.removeObject(forKey: "soda.searchHistory")
                         }.textCase(nil)
                     }
                     .listRowBackground(Color.clear)
@@ -226,13 +215,13 @@ struct SearchView: View {
                             }
                     }
                     if hasMore {
-                        HStack {
-                            Spacer()
-                            if loadingMore { ProgressView() }
-                            Button(loadingMore ? "加载中…" : "加载更多") { loadMoreStalled = false; loadMore() }
-                                .disabled(loadingMore)
-                            Spacer()
+                        SodaButton(title: loadingMore ? "加载中…" : "加载更多",
+                                   icon: "chevron.down", kind: .ghost,
+                                   isLoading: loadingMore) {
+                            loadMoreStalled = false
+                            loadMore()
                         }
+                        .disabled(loadingMore)
                         .onAppear { if !loadingMore, !loadMoreStalled { loadMore() } }
                     }
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
@@ -356,13 +345,16 @@ private struct FlowChips: View {
                             .font(.subheadline.weight(.medium)).lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }.buttonStyle(.plain)
-                    Button { onDelete(word) } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                            .frame(width: 32, height: SodaLayout.touchTarget)
-                    }.buttonStyle(.plain).accessibilityLabel("删除搜索历史 \(word)")
+                    SodaIconButton(icon: "xmark.circle.fill",
+                                   label: "删除搜索历史 \(word)") {
+                        onDelete(word)
+                    }
                 }
-                .padding(.leading, 12)
+                .padding(.leading, SodaSpacing.md)
                 .background(Color.primary.opacity(0.045), in: Capsule())
+                .overlay(Capsule().strokeBorder(
+                    Color.primary.opacity(0.06),
+                    lineWidth: SodaElevation.hairline))
             }
         }
     }

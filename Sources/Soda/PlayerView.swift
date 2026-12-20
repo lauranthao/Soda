@@ -144,6 +144,7 @@ private enum AppleSliderStyle {
 }
 
 private struct AppleSliderRail: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var fraction: Double
     var fillColor: Color = .white
     var trackColor: Color = .white.opacity(AppleSliderStyle.trackOpacity)
@@ -175,7 +176,7 @@ private struct AppleSliderRail: View {
                         LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.06), .primary.opacity(0.05)],
                                        startPoint: .top, endPoint: .bottom),
                         lineWidth: 0.5))
-                    .animation(.spring(response: 0.24, dampingFraction: 0.72), value: thumbDiameter)
+                    .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: thumbDiameter)
                     .shadow(color: .black.opacity(AppleSliderStyle.thumbShadowOpacity),
                             radius: AppleSliderStyle.thumbShadowRadius,
                             y: AppleSliderStyle.thumbShadowOffset)
@@ -393,9 +394,11 @@ struct PlayerView: View {
         }
         .sheet(isPresented: $showPoster) {
             LyricPosterView().environmentObject(player)
+                .sodaBottomSheet(.large)
         }
         .sheet(isPresented: $showRingtone) {
             RingtoneView().environmentObject(player).environmentObject(library)
+                .sodaBottomSheet(.large)
         }
         .sheet(item: $artistHit) { artist in
             NavigationStack {
@@ -409,6 +412,7 @@ struct PlayerView: View {
             .environmentObject(player)
             .environmentObject(library)
             .tint(sodaColor)
+            .sodaBottomSheet(.large)
         }
         // Playback failures surface on the player page itself;
         // the root alert sits under this full-screen cover.
@@ -474,12 +478,7 @@ struct PlayerView: View {
             } else {
             Color.black
             if let song = player.current, song.cover != nil {
-                CoverImage(cover: song.cover)
-                    .frame(width: size.width / 4, height: size.height / 4)
-                    .clipped()
-                    .blur(radius: 20)
-                    .saturation(1.0)
-                    .scaleEffect(4 * 1.24)
+                SodaBackdrop(cover: song.cover, blurRadius: 20)
                     .frame(width: size.width, height: size.height)
                     .id(song.id)
                     .transition(.opacity)
@@ -1069,12 +1068,16 @@ struct PlayerView: View {
             .strokeBorder(glassRim, lineWidth: 0.5))
         .background {
             if expanded {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(backdropPrimary.opacity(player.isPlaying ? 0.45 : 0.25))
+                Ellipse()
+                    .fill(RadialGradient(
+                        colors: [backdropPrimary
+                                     .opacity(player.isPlaying ? 0.45 : 0.25),
+                                 backdropPrimary.opacity(0)],
+                        center: .center, startRadius: 0,
+                        endRadius: displayed * 0.55))
                     .frame(width: displayed, height: displayed)
                     .scaleEffect(0.92)
                     .offset(y: 18)
-                    .blur(radius: 36)
             }
         }
         .shadow(color: .black.opacity(expanded ? (player.isPlaying ? 0.34 : 0.18) : 0),
@@ -1252,12 +1255,8 @@ struct PlayerView: View {
         return ZStack {
             Color(red: 0.10, green: 0.11, blue: 0.13)
             if let song = player.current, song.cover != nil {
-                CoverImage(cover: song.cover)
-                    .frame(width: size.width / 4, height: size.height / 4)
-                    .clipped()
-                    .blur(radius: 18)
-                    .saturation(1.05)
-                    .scaleEffect(4 * 1.3)
+                SodaBackdrop(cover: song.cover, blurRadius: 18,
+                             saturation: 1.05)
                     .frame(width: size.width, height: size.height)
                     .id(song.id)
                     .transition(.opacity)
@@ -1271,7 +1270,6 @@ struct PlayerView: View {
                         endRadius: size.width * orb.2 / 2))
                     .frame(width: size.width * orb.2, height: size.width * orb.2)
                     .position(x: size.width * orb.0, y: size.height * orb.1)
-                    .blur(radius: 18)
             }
             LinearGradient(
                 stops: [
@@ -1663,7 +1661,9 @@ struct PlayerView: View {
                     .font(.system(size: 12, weight: .semibold))
             }
             .foregroundStyle(text)
-            .padding(.horizontal, 13).padding(.vertical, 6)
+            .padding(.horizontal, 13)
+            .frame(minHeight: SodaLayout.touchTarget)
+            .contentShape(Capsule())
             .background {
                 Capsule().fill(.ultraThinMaterial)
                 Capsule().fill(LinearGradient(
@@ -3153,7 +3153,7 @@ extension PlayerView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(TransportButtonStyle(diameter: min(width, height, size + 16)))
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: active)
+        .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: active)
         .accessibilityLabel(label)
         .accessibilityValue(active ? "已开启" : "")
     }
@@ -3223,7 +3223,7 @@ extension PlayerView {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: selected)
+        .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: selected)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }

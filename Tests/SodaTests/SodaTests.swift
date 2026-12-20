@@ -174,7 +174,7 @@ final class LyricsUI21Tests: XCTestCase {
         XCTAssertEqual(styles.filter(\.showsTimelineRail), [.turntable])
         XCTAssertEqual(styles.filter(\.showsTrackNumber), [.vinyl])
         XCTAssertEqual(styles.filter(\.showsGlassCard), [.glass])
-        XCTAssertEqual(styles.filter(\.showsAccentBar), [.classic])
+        XCTAssertEqual(styles.filter(\.showsLeadingMark), [.classic])
         XCTAssertEqual(styles.filter(\.showsTimeMark), [.poster])
         XCTAssertEqual(styles.filter(\.showsProgressBar), [.karaoke])
     }
@@ -225,5 +225,112 @@ final class LyricsUI21Tests: XCTestCase {
         XCTAssertEqual(SodaLayout.posterWidth(forContainerWidth: 1024), 300)
         XCTAssertGreaterThan(SodaLayout.inset(forContainerWidth: 1024),
                              SodaLayout.inset(forContainerWidth: 320))
+    }
+}
+
+final class SodaUI30Tests: XCTestCase {
+    func testReduceMotionAlwaysWins() {
+        for kind in [SodaMotion.Kind.ambient, .standard, .emphasis, .press] {
+            XCTAssertNil(SodaMotion.animation(reduceMotion: true, kind: kind))
+            XCTAssertNotNil(SodaMotion.animation(reduceMotion: false, kind: kind))
+        }
+        XCTAssertEqual(SodaMotion.pressedScale(reduceMotion: true, isPressed: true), 1)
+        XCTAssertLessThan(SodaMotion.pressedScale(reduceMotion: false, isPressed: true), 1)
+        XCTAssertEqual(SodaMotion.pressedScale(reduceMotion: false, isPressed: false), 1)
+    }
+    func testMotionDurationsStayInFamily() {
+        XCTAssertLessThan(SodaMotion.Kind.press.duration,
+                          SodaMotion.Kind.standard.duration)
+        XCTAssertLessThan(SodaMotion.Kind.standard.duration,
+                          SodaMotion.Kind.ambient.duration)
+        XCTAssertLessThan(SodaMotion.Kind.ambient.duration,
+                          SodaMotion.Kind.emphasis.duration)
+    }
+    func testWideLayoutColumn() {
+        XCTAssertEqual(SodaLayout.contentMaxWidth(isRegularWidth: false), 680)
+        XCTAssertGreaterThan(SodaLayout.contentMaxWidth(isRegularWidth: true), 680)
+        XCTAssertFalse(SodaLayout.isWide(containerWidth: 390))
+        XCTAssertTrue(SodaLayout.isWide(containerWidth: 1024))
+    }
+    func testGridColumnsGrowWithWidth() {
+        XCTAssertEqual(SodaLayout.gridColumnCount(containerWidth: 350), 2)
+        XCTAssertGreaterThan(SodaLayout.gridColumnCount(containerWidth: 900), 2)
+        XCTAssertLessThanOrEqual(SodaLayout.gridColumnCount(containerWidth: 4000), 6)
+        XCTAssertEqual(SodaLayout.gridColumnCount(containerWidth: 0), 2)
+    }
+    func testArtworkRadiusScalesWithSize() {
+        XCTAssertEqual(SodaLayout.artworkRadius(forSize: 30), 10)
+        XCTAssertEqual(SodaLayout.artworkRadius(forSize: 52), 10)
+        XCTAssertEqual(SodaLayout.artworkRadius(forSize: 118), 18)
+        XCTAssertEqual(SodaLayout.artworkRadius(forSize: 340), SodaRadius.cover)
+    }
+    func testProgressClamp() {
+        XCTAssertEqual(SodaProgressBar.clamped(-0.5), 0)
+        XCTAssertEqual(SodaProgressBar.clamped(0.42), 0.42, accuracy: 0.0001)
+        XCTAssertEqual(SodaProgressBar.clamped(1.7), 1)
+        XCTAssertEqual(SodaProgressBar.clamped(.nan), 0)
+        XCTAssertEqual(SodaProgressBar.clamped(.infinity), 0)
+    }
+    func testSearchFieldCapsAndDetectsBlank() {
+        let long = String(repeating: "歌", count: 240)
+        XCTAssertEqual(SodaSearchField.capped(long).count,
+                       SodaSearchField.maxQueryLength)
+        XCTAssertEqual(SodaSearchField.capped("晴天"), "晴天")
+        XCTAssertFalse(SodaSearchField.isSearchable("   "))
+        XCTAssertTrue(SodaSearchField.isSearchable(" 晴天 "))
+    }
+    func testSegmentedSelectionClamps() {
+        XCTAssertEqual(SodaSegmentedControl.clampedSelection(-1, count: 4), 0)
+        XCTAssertEqual(SodaSegmentedControl.clampedSelection(2, count: 4), 2)
+        XCTAssertEqual(SodaSegmentedControl.clampedSelection(9, count: 4), 3)
+        XCTAssertEqual(SodaSegmentedControl.clampedSelection(1, count: 0), 0)
+    }
+    func testCoverCacheCostIsTruePixels() {
+        XCTAssertEqual(CoverCache.cost(pixelWidth: 100, pixelHeight: 100), 40_000)
+        XCTAssertEqual(CoverCache.cost(pixelWidth: 0, pixelHeight: 100), 1)
+        XCTAssertGreaterThan(CoverCache.memoryByteLimit, 0)
+        XCTAssertLessThanOrEqual(CoverCache.memoryByteLimit, 48 * 1024 * 1024)
+        XCTAssertLessThanOrEqual(CoverCache.memoryCountLimit, 120)
+    }
+    func testLyricGradingFlattensWhenBrowsing() {
+        XCTAssertEqual(LyricsPresentationStyle.inactiveOpacity(
+            distance: 3, browsing: true, increasedContrast: false), 0.72)
+        XCTAssertEqual(LyricsPresentationStyle.inactiveOpacity(
+            distance: -2, browsing: false, increasedContrast: false), 0.30)
+        XCTAssertGreaterThan(LyricsPresentationStyle.inactiveOpacity(
+            distance: 1, browsing: false, increasedContrast: false),
+            LyricsPresentationStyle.inactiveOpacity(
+                distance: 4, browsing: false, increasedContrast: false))
+    }
+    func testLyricBlurCapsAndAccessibility() {
+        XCTAssertEqual(LyricsPresentationStyle.inactiveBlur(
+            distance: 1, browsing: false, increasedContrast: false,
+            reduceTransparency: false), 0.6, accuracy: 0.0001)
+        XCTAssertEqual(LyricsPresentationStyle.inactiveBlur(
+            distance: 9, browsing: false, increasedContrast: false,
+            reduceTransparency: false), 0)
+        XCTAssertEqual(LyricsPresentationStyle.inactiveBlur(
+            distance: 1, browsing: false, increasedContrast: false,
+            reduceTransparency: true), 0)
+        XCTAssertLessThanOrEqual(LyricsPresentationStyle.inactiveBlur(
+            distance: 4, browsing: false, increasedContrast: false,
+            reduceTransparency: false), 2.4)
+    }
+    func testSheetSizesHaveRestingDetents() {
+        XCTAssertTrue(SodaSheetSize.compact.detents.contains(.large))
+        XCTAssertTrue(SodaSheetSize.medium.detents.contains(.medium))
+        XCTAssertEqual(SodaSheetSize.large.detents, [.large])
+        XCTAssertLessThan(SodaLayout.sheetDetentHeights[0],
+                          SodaLayout.sheetDetentHeights[1])
+    }
+    func testButtonKindsFilledOnlyPrimaryAndDestructive() {
+        XCTAssertTrue(SodaButtonKind.primary.isFilled)
+        XCTAssertTrue(SodaButtonKind.destructive.isFilled)
+        XCTAssertFalse(SodaButtonKind.secondary.isFilled)
+        XCTAssertFalse(SodaButtonKind.ghost.isFilled)
+    }
+    func testTouchTargetsMeetMinimum() {
+        XCTAssertGreaterThanOrEqual(SodaLayout.touchTarget, 44)
+        XCTAssertGreaterThanOrEqual(SodaLayout.rowHeight, SodaLayout.touchTarget)
     }
 }

@@ -46,8 +46,8 @@ struct LibraryView: View {
                     VStack(alignment: .leading, spacing: SodaSpacing.lg) {
                         SodaPageHeader(eyebrow: "Soda · Library", title: "资料库",
                                        subtitle: "喜欢、歌单、下载和本地音乐都在这里。")
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: SodaSpacing.md),
-                                            GridItem(.flexible(), spacing: SodaSpacing.md)], spacing: SodaSpacing.md) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: SodaSpacing.md)],
+                                  spacing: SodaSpacing.md) {
                             Button { route = .liked } label: {
                                 SodaQuickAction(title: "我喜欢的音乐", detail: "点亮的歌曲", icon: "heart.fill", count: library.liked.count, emphasized: true)
                                     .contentShape(Rectangle())
@@ -84,11 +84,11 @@ struct LibraryView: View {
                                     // Cached loader, not a synchronous
                                     // file decode in the row body on
                                     // every render while scrolling.
-                                    CoverImage(cover: Library.coverURL(coverFile).path)
-                                        .frame(width: 52, height: 52).clipped()
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    SodaArtwork(cover: Library.coverURL(coverFile).path,
+                                                size: SodaLayout.trackArtwork)
                                 } else if let first = playlist.songs.first {
-                                    CoverView(song: first, size: 52)
+                                    SodaArtwork(cover: first.cover,
+                                                size: SodaLayout.trackArtwork)
                                 } else {
                                     ZStack {
                                         RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.secondary.opacity(0.15))
@@ -124,21 +124,22 @@ struct LibraryView: View {
                 .listRowBackground(Color.clear)
                 Section {
                     VStack(spacing: SodaSpacing.sm) {
-                        Button { showCreate = true } label: {
-                            Label("新建歌单", systemImage: "plus")
-                                .font(.body.weight(.semibold)).foregroundStyle(.white)
-                                .frame(maxWidth: .infinity, minHeight: 52)
-                                .background(sodaGradient, in: Capsule())
-                        }.buttonStyle(.plain)
+                        SodaButton(title: "新建歌单", icon: "plus", kind: .primary) {
+                            showCreate = true
+                        }
                         HStack(spacing: SodaSpacing.sm) {
-                            Button { showImport = true } label: {
-                                Label("导入歌单", systemImage: "link")
-                                    .frame(maxWidth: .infinity, minHeight: SodaLayout.touchTarget)
-                            }.buttonStyle(.bordered)
-                            Button { presentLocalAudioPicker() } label: {
-                                Label(importTotal > 0 ? "导入中 \(importDone)/\(importTotal)" : "本地音频", systemImage: "folder")
-                                    .frame(maxWidth: .infinity, minHeight: SodaLayout.touchTarget)
-                            }.buttonStyle(.bordered).disabled(importTotal > 0)
+                            SodaButton(title: "导入歌单", icon: "link",
+                                       kind: .secondary) {
+                                showImport = true
+                            }
+                            SodaButton(title: importTotal > 0
+                                           ? "导入中 \(importDone)/\(importTotal)"
+                                           : "本地音频",
+                                       icon: "folder", kind: .secondary,
+                                       isLoading: importTotal > 0) {
+                                presentLocalAudioPicker()
+                            }
+                            .disabled(importTotal > 0)
                         }
                         Text("删除歌单只移除列表，不会删除已下载的本地文件。")
                             .font(.caption).foregroundStyle(.secondary)
@@ -158,7 +159,8 @@ struct LibraryView: View {
             .overlay(alignment: .top) {
                 if importTotal > 0 {
                     HStack(spacing: 8) {
-                        ProgressView(value: Double(importDone), total: Double(max(importTotal, 1)))
+                        SodaProgressBar(fraction: Double(importDone)
+                                            / Double(max(importTotal, 1)))
                             .frame(width: 90)
                         Text("正在导入本地音频 \(importDone)/\(importTotal)")
                             .font(.caption.weight(.medium)).monospacedDigit()
@@ -187,7 +189,7 @@ struct LibraryView: View {
                     ReportView()
                 }
             }
-            .sheet(isPresented: $showImport) { ImportView() }
+            .sheet(isPresented: $showImport) { ImportView().sodaBottomSheet(.medium) }
             .photosPicker(isPresented: $showCoverPicker, selection: $coverItem, matching: .images)
             .onChange(of: coverItem) { item in
                 guard let item, let target = coverTargetID else { return }
@@ -459,7 +461,7 @@ struct SongListView: View {
                                         .font(.subheadline).monospacedDigit()
                                         .foregroundStyle(.secondary)
                                 }
-                                ProgressView(value: overall)
+                                SodaProgressBar(fraction: overall)
                             }
                         }
                         .listRowBackground(Color.clear)
@@ -598,7 +600,9 @@ struct ImportView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Color.clear)
-                Button(busy ? "导入中…" : "一键导入") {
+                SodaButton(title: busy ? "导入中…" : "一键导入",
+                           icon: "square.and.arrow.down",
+                           kind: .primary, isLoading: busy) {
                     busy = true
                     Task {
                         do {
@@ -611,7 +615,8 @@ struct ImportView: View {
                         } catch { message = error.localizedDescription }
                         busy = false
                     }
-                }.disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .disabled(busy || !SodaSearchField.isSearchable(text))
                 .listRowBackground(Color.clear)
             }
             .scrollContentBackground(.hidden)
@@ -635,14 +640,14 @@ struct ImportView: View {
 // gaps 24 / 36 / 4 (all scaled).
 
 private struct MiniControlButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.92 : 1.0)
             .opacity(configuration.isPressed ? 0.62 : 1.0)
-            .animation(configuration.isPressed
-                ? .spring(response: 0.23, dampingFraction: 0.7)
-                : .spring(response: 0.22, dampingFraction: 0.7),
-                value: configuration.isPressed)
+            .animation(SodaMotion.animation(reduceMotion: reduceMotion,
+                                            kind: .press),
+                       value: configuration.isPressed)
     }
 }
 
@@ -652,16 +657,9 @@ private struct MiniProgress: View {
         // Visible track + fill, inset from the capsule edges: a bare
         // 2pt line flush with the bottom edge was clipped by the
         // rounded accessory surface and read as no progress bar.
-        GeometryReader { geo in
-            let fraction = clock.duration > 0
-                ? min(max(clock.position / clock.duration, 0), 1) : 0
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.16))
-                Capsule().fill(sodaGradient)
-                    .frame(width: max(geo.size.width * fraction, fraction > 0 ? 3 : 0))
-            }
-        }
-        .frame(height: 3)
+        SodaProgressBar(fraction: clock.duration > 0
+                            ? clock.position / clock.duration : 0,
+                        height: 3, trackOpacity: 0.16)
     }
 }
 
@@ -693,12 +691,7 @@ struct MiniPlayer: View {
         HStack(spacing: 4) {
             Button(action: open) {
                 HStack(alignment: .top, spacing: 8) {
-                    CoverImage(cover: song.cover)
-                        .frame(width: 30, height: 30)
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
-                        .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                    SodaArtwork(cover: song.cover, size: 30)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.name)
                             .font(inline ? .caption2.weight(.semibold)

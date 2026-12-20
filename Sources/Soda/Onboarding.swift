@@ -6,6 +6,7 @@ import SwiftUI
 struct OnboardingView: View {
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var page = 0
 
     private struct Page {
@@ -57,21 +58,17 @@ struct OnboardingView: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .always))
-            Button {
+            SodaButton(title: page < pages.count - 1 ? "下一步" : "开始听歌",
+                       kind: .primary) {
                 if page < pages.count - 1 {
-                    withAnimation { page += 1 }
+                    withAnimation(SodaMotion.animation(
+                        reduceMotion: reduceMotion, kind: .standard)) {
+                        page += 1
+                    }
                 } else {
                     finish()
                 }
-            } label: {
-                Text(page < pages.count - 1 ? "下一步" : "开始听歌")
-                    .font(.body.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .foregroundStyle(.white)
-                    .background(sodaGradient, in: Capsule())
             }
-            .buttonStyle(.plain)
             .padding(.horizontal, 24)
             .padding(.bottom, 16)
         }

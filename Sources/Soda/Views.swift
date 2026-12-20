@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var selectedTab = 0
     @State private var showBackupReminder = false
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showOnboarding = false
     var body: some View {
         tabInterface
@@ -34,7 +35,7 @@ struct ContentView: View {
                let fraction = player.downloadProgress[song.id] {
                 HStack(spacing: 8) {
                     if fraction >= 0 {
-                        ProgressView(value: fraction).frame(width: 70)
+                        SodaProgressBar(fraction: fraction).frame(width: 70)
                         Text("下载中 \(Int(min(max(fraction, 0), 1) * 100))% · \(song.name)")
                     } else {
                         ProgressView().controlSize(.small)
@@ -50,9 +51,9 @@ struct ContentView: View {
         }
         .tint(sodaColor)
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
-        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: player.current != nil)
+        .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .emphasis), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
-        .sheet(isPresented: $showOnboarding) { OnboardingView() }
+        .sheet(isPresented: $showOnboarding) { OnboardingView().sodaBottomSheet(.large) }
         .alert("播放失败", isPresented: Binding(get: { player.error != nil && !showPlayer }, set: { if !$0 { player.error = nil } })) {
             Button("一键换线") { player.switchSource() }
             Button("好", role: .cancel) { player.error = nil }
@@ -121,15 +122,26 @@ struct ContentView: View {
 // Cover loader with browser headers + cache: platform CDNs reject bare AsyncImage requests.
 final class CoverCache {
     static let shared = CoverCache()
+    /// Memory ceiling for decoded covers. The cost charged per
+    /// image is its true pixel footprint, so the ceiling holds
+    /// on retina artwork instead of being under-counted by the
+    /// point size; disk copies are untouched.
+    static let memoryCountLimit = 100
+    static let memoryByteLimit = 40 * 1024 * 1024
+    static func cost(pixelWidth: CGFloat, pixelHeight: CGFloat) -> Int {
+        guard pixelWidth > 0, pixelHeight > 0 else { return 1 }
+        return max(Int(pixelWidth * pixelHeight * 4), 1)
+    }
     private let cache = NSCache<NSString, UIImage>()
     init() {
-        cache.countLimit = 120
-        cache.totalCostLimit = 48 * 1024 * 1024
+        cache.countLimit = Self.memoryCountLimit
+        cache.totalCostLimit = Self.memoryByteLimit
     }
     func clearMemory() { cache.removeAllObjects() }
     private func store(_ image: UIImage, for key: NSString) {
-        let cost = Int(image.size.width * image.size.height * 4)
-        cache.setObject(image, forKey: key, cost: max(cost, 1))
+        let cost = Self.cost(pixelWidth: image.size.width * image.scale,
+                             pixelHeight: image.size.height * image.scale)
+        cache.setObject(image, forKey: key, cost: cost)
     }
     private static func downsampled(_ image: UIImage) -> UIImage {
         // Cap at 1200px: the player cover is ~350pt (1050px on a
@@ -352,12 +364,7 @@ private struct InlineAwareMiniPlayer: View {
 struct CoverView: View {
     let song: Song; var size: CGFloat = 48
     var body: some View {
-        CoverImage(cover: song.cover)
-            .frame(width: size, height: size).clipped()
-            .clipShape(RoundedRectangle(cornerRadius: size > 60 ? 18 : 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: size > 60 ? 18 : 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.14), radius: size > 60 ? 14 : 5, y: size > 60 ? 8 : 2)
+        SodaArtwork(cover: song.cover, size: size)
     }
 }
 
@@ -393,7 +400,8 @@ struct SongRow: View {
                 }
                 .font(.body).frame(width: 28)
             } else {
-                CoverView(song: song, size: SodaLayout.trackArtwork)
+                SodaArtwork(cover: song.cover, size: SodaLayout.trackArtwork,
+                            isPlaying: player.current?.id == song.id && player.isPlaying)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.name).font(.body.weight(.medium)).tracking(-0.2).lineLimit(1)
@@ -403,7 +411,7 @@ struct SongRow: View {
                 if let fraction = player.downloadProgress[song.id] {
                     HStack(spacing: 6) {
                         if fraction >= 0 {
-                            ProgressView(value: fraction).frame(width: 90)
+                            SodaProgressBar(fraction: fraction, height: 3).frame(width: 90)
                             Text("下载中 \(Int(min(max(fraction, 0), 1) * 100))%")
                                 .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
                         } else {
@@ -422,11 +430,11 @@ struct SongRow: View {
                 Text(song.durationText).font(.caption2.weight(.medium).monospacedDigit())
                     .foregroundStyle(.tertiary)
             }
-            Button { library.toggleLike(song) } label: {
-                Image(systemName: library.isLiked(song) ? "heart.fill" : "heart")
-                    .foregroundStyle(library.isLiked(song) ? sodaColor : .secondary)
-                    .frame(width: 36, height: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            SodaIconButton(icon: library.isLiked(song) ? "heart.fill" : "heart",
+                           label: library.isLiked(song) ? "取消喜欢 \(song.name)" : "喜欢 \(song.name)",
+                           isActive: library.isLiked(song)) {
+                library.toggleLike(song)
+            }
         }
         .frame(minHeight: SodaLayout.rowHeight)
         .padding(.horizontal, 10)
@@ -486,9 +494,9 @@ struct SongRow: View {
         } message: { Text(message ?? "") }
         .sheet(item: $rowSheet) { sheet in
             switch sheet {
-            case .comments: CommentsView(song: song)
-            case .artist(let hit): NavigationStack { ArtistView(artist: hit) }
-            case .album(let hit): NavigationStack { AlbumView(album: hit) }
+            case .comments: CommentsView(song: song).sodaBottomSheet(.medium)
+            case .artist(let hit): NavigationStack { ArtistView(artist: hit) }.sodaBottomSheet(.large)
+            case .album(let hit): NavigationStack { AlbumView(album: hit) }.sodaBottomSheet(.large)
             }
         }
     }

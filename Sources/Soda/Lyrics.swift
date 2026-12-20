@@ -423,9 +423,28 @@ enum LyricsPresentationStyle: String, CaseIterable {
     var showsTimelineRail: Bool { self == .turntable }
     var showsTrackNumber: Bool { self == .vinyl }
     var showsGlassCard: Bool { self == .glass }
-    var showsAccentBar: Bool { self == .classic }
+    var showsLeadingMark: Bool { self == .classic }
     var showsTimeMark: Bool { self == .poster }
     var showsProgressBar: Bool { self == .karaoke }
+    /// Distance grading for inactive lines. Browsing and
+    /// increased contrast flatten the grade so every line the
+    /// reader is scanning stays legible.
+    static func inactiveOpacity(distance: Int, browsing: Bool,
+                                increasedContrast: Bool) -> Double {
+        if browsing || increasedContrast { return 0.72 }
+        if distance < 0 { return 0.30 }
+        return max(0.30, 0.58 - Double(abs(distance)) * 0.055)
+    }
+    /// Soft focus for near lines only; far lines, browsing,
+    /// increased contrast and Reduce Transparency never blur,
+    /// which also caps the number of blurred rows on screen.
+    static func inactiveBlur(distance: Int, browsing: Bool,
+                             increasedContrast: Bool,
+                             reduceTransparency: Bool) -> CGFloat {
+        if browsing || increasedContrast || reduceTransparency
+            || abs(distance) > 4 { return 0 }
+        return min(2.4, CGFloat(abs(distance)) * 0.6)
+    }
 }
 extension PlayerStyle {
     var lyricsPresentation: LyricsPresentationStyle {
@@ -436,6 +455,7 @@ struct LyricsView: View {
     @EnvironmentObject var player: Player
     @ObservedObject var clock = Player.shared.clock
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) var reduceTransparency
     @Environment(\.colorSchemeContrast) var contrast
     @AppStorage("showTranslation") private var showTranslation = true
     @AppStorage("showRomaji") private var showRomaji = true
@@ -566,7 +586,7 @@ struct LyricsView: View {
                 .buttonStyle(.borderedProminent)
             }
             .padding(.vertical, 32)
-            .presentationDetents([.height(240)])
+            .sodaBottomSheet(.compact)
         }
     }
 
@@ -665,12 +685,14 @@ struct LyricsView: View {
         let isSeekTarget = seekTarget == index
         let distance = index - (activeIndex ?? 0)
         let opacity: Double = (isActive || isSeekTarget) ? 1
-            : (browsing || contrast == .increased) ? 0.72
-            : distance < 0 ? 0.30
-            : max(0.30, 0.58 - Double(abs(distance)) * 0.055)
-        let blur: CGFloat = (isActive || isSeekTarget || browsing || contrast == .increased
-                             || abs(distance) > 4)
-            ? 0 : min(2.4, CGFloat(abs(distance)) * 0.6)
+            : LyricsPresentationStyle.inactiveOpacity(
+                distance: distance, browsing: browsing,
+                increasedContrast: contrast == .increased)
+        let blur: CGFloat = (isActive || isSeekTarget) ? 0
+            : LyricsPresentationStyle.inactiveBlur(
+                distance: distance, browsing: browsing,
+                increasedContrast: contrast == .increased,
+                reduceTransparency: reduceTransparency)
         let annotationSize = UIFont.preferredFont(forTextStyle: .title3).pointSize
             * min(1.6, max(0.8, lyricFontScale))
         return Button {
@@ -695,7 +717,7 @@ struct LyricsView: View {
                            progress: lineProgress(line)) {
               VStack(alignment: presentation.centered ? .center : .leading, spacing: 0) {
                 LyricMainText(line: line, isActive: isActive, fontSize: fontSize,
-                              tint: presentation == .classic && isActive ? sodaLight : tint,
+                              tint: tint,
                               serif: serif || presentation == .poster || presentation == .vinyl || presentation == .turntable,
                               karaoke: presentation == .karaoke,
                               now: player.currentLyricTime())
@@ -847,6 +869,7 @@ private struct LyricRowDecoration: ViewModifier {
 /// Turntable: continuous timeline rail with nodes. Glass: material
 /// card. Vinyl: track number, groove rings, sleeve divider.
 struct LyricRowLayout<Content: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let presentation: LyricsPresentationStyle
     let index: Int
     let line: SodaLyricLine
@@ -861,30 +884,28 @@ struct LyricRowLayout<Content: View>: View {
         switch presentation {
         case .classic:
             HStack(alignment: .top, spacing: 14) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(isActive ? sodaLight : tint.opacity(0.15))
-                    .frame(width: 3).frame(minHeight: 30)
+                Circle()
+                    .fill(isActive ? tint : tint.opacity(0.18))
+                    .frame(width: isActive ? 9 : 6,
+                           height: isActive ? 9 : 6)
+                    .padding(.top, 14)
+                    .frame(width: 12)
                 content()
             }
         case .karaoke:
             VStack(spacing: 10) {
                 if isActive {
                     Text("正在演唱").font(.caption2.weight(.bold)).tracking(2)
-                        .foregroundStyle(sodaLight.opacity(0.8))
+                        .foregroundStyle(tint.opacity(0.8))
                 } else if isNext {
                     Text("下一句").font(.caption2.weight(.semibold)).tracking(2)
                         .foregroundStyle(tint.opacity(0.45))
                 }
                 content()
                 if isActive {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(tint.opacity(0.18))
-                            Capsule().fill(sodaLight)
-                                .frame(width: geo.size.width * progress)
-                        }
-                    }
-                    .frame(width: 160, height: 4)
+                    SodaProgressBar(fraction: progress, height: 4,
+                                    tint: tint, trackOpacity: 0.18)
+                        .frame(width: 160)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -921,7 +942,9 @@ struct LyricRowLayout<Content: View>: View {
                 .padding(isActive ? 20 : 14)
                 .background {
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(.ultraThinMaterial)
+                        .fill(reduceTransparency
+                              ? AnyShapeStyle(Color.black.opacity(0.55))
+                              : AnyShapeStyle(.ultraThinMaterial))
                         .opacity(isActive ? 1 : 0.35)
                         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
                             .strokeBorder(.white.opacity(isActive ? 0.3 : 0.1), lineWidth: 0.5))

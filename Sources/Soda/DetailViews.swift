@@ -116,12 +116,12 @@ struct PlaylistHitView: View {
             else {
                 SongListView(title: hit.name, songs: songs, cover: hit.cover, subtitle: hit.detail)
                     .safeAreaInset(edge: .bottom) {
-                        Button(saved ? "已收藏到我的歌单" : "收藏到我的歌单") {
-                            library.addPlaylist(name: hit.name, songs: songs); saved = true
+                        SodaButton(title: saved ? "已收藏到我的歌单" : "收藏到我的歌单",
+                                   icon: saved ? "checkmark" : "plus",
+                                   kind: saved ? .ghost : .primary) {
+                            library.addPlaylist(name: hit.name, songs: songs)
+                            saved = true
                         }
-                        .font(.body.weight(.semibold)).foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .background(saved ? AnyShapeStyle(Color.secondary) : AnyShapeStyle(sodaGradient), in: Capsule())
                         .disabled(saved)
                         .padding(.horizontal, SodaLayout.inset).padding(.vertical, SodaSpacing.sm)
                         .background(.ultraThinMaterial)
@@ -164,8 +164,8 @@ struct CommentsView: View {
                         }.listRowBackground(Color.clear)
                         ForEach(comments) { comment in
                         HStack(alignment: .top, spacing: 10) {
-                            CoverImage(cover: comment.avatar)
-                                .frame(width: 36, height: 36).clipped().clipShape(Circle())
+                            SodaArtwork(cover: comment.avatar, size: 36,
+                                        circular: true)
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text(comment.nickname).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -316,9 +316,9 @@ struct ReportView: View {
     // Hero: blurred top cover under accent gradient, big total.
     private var heroCard: some View {
         ZStack(alignment: .bottomLeading) {
-            CoverImage(cover: topCover)
-                .frame(height: 210).clipped()
-                .blur(radius: 36).saturation(1.4)
+            SodaBackdrop(cover: topCover, blurRadius: 24,
+                         saturation: 1.4)
+                .frame(height: 210)
                 .overlay(sodaGradient.opacity(0.72))
                 .overlay(LinearGradient(colors: [.black.opacity(0.05), .black.opacity(0.45)],
                                         startPoint: .top, endPoint: .bottom))

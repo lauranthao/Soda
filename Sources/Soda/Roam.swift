@@ -286,17 +286,13 @@ struct RoamView: View {
                     }
                 }
                 Spacer(minLength: 0)
-                Button {
+                SodaIconButton(
+                    icon: player.current?.id == song.id && player.isPlaying ? "pause.fill" : "play.fill",
+                    label: player.current?.id == song.id && player.isPlaying ? "暂停" : "继续播放 \(song.name)",
+                    filled: true, diameter: 52) {
                     if player.current?.id == song.id { player.toggle() }
                     else { player.play(song, in: library.recent.isEmpty ? [song] : library.recent) }
-                } label: {
-                    Image(systemName: player.current?.id == song.id && player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title3.weight(.bold)).foregroundStyle(.white)
-                        .frame(width: 52, height: 52).background(sodaGradient, in: Circle())
-                        .shadow(color: sodaColor.opacity(0.28), radius: 12, y: 6)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(player.current?.id == song.id && player.isPlaying ? "暂停" : "继续播放 \(song.name)")
             }
             .padding(SodaSpacing.lg)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous))
@@ -313,7 +309,8 @@ struct RoamView: View {
                     ForEach(Array(library.recent.prefix(12))) { song in
                         Button { player.play(song, in: library.recent) } label: {
                             VStack(alignment: .leading, spacing: SodaSpacing.sm) {
-                                CoverView(song: song, size: 118)
+                                SodaArtwork(cover: song.cover, size: 118,
+                                            isPlaying: player.current?.id == song.id && player.isPlaying)
                                 Text(song.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                                 Text(song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
@@ -336,13 +333,16 @@ struct RoamView: View {
             } else if !hasHistory {
                 SodaEmptyState(title: "先播放几首歌", icon: "dot.radiowaves.left.and.right",
                                message: "有播放记录后，这里会出现更合口味的推荐。")
-                Button(action: onSearch) { SodaChip(title: "去搜索", icon: "magnifyingglass", selected: true) }
-                    .buttonStyle(.plain)
+                SodaButton(title: "去搜索", icon: "magnifyingglass",
+                           kind: .primary, expands: false, action: onSearch)
             } else if items.isEmpty {
                 SodaEmptyState(title: failed ? "没找着推荐" : "暂时没有新推荐",
                                icon: "dot.radiowaves.left.and.right", message: "换一批再试一次。")
-                Button { batch += 1; load() } label: { SodaChip(title: "换一批", icon: "arrow.triangle.2.circlepath", selected: true) }
-                    .buttonStyle(.plain)
+                SodaButton(title: "换一批", icon: "arrow.triangle.2.circlepath",
+                           kind: .primary, expands: false) {
+                    batch += 1
+                    load()
+                }
             } else {
                 PlayShuffleActions(songs: songs)
                 VStack(spacing: SodaSpacing.sm) {
@@ -355,6 +355,9 @@ struct RoamView: View {
                         .padding(.horizontal, SodaSpacing.xs)
                         .background(Color.primary.opacity(0.025),
                                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.05),
+                                          lineWidth: SodaElevation.hairline))
                     }
                 }
             }
@@ -364,8 +367,8 @@ struct RoamView: View {
     private var quickSection: some View {
         VStack(alignment: .leading, spacing: SodaSpacing.md) {
             SodaSectionHeader(title: "快捷入口", subtitle: "收藏、歌单和离线音乐")
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: SodaSpacing.md),
-                                GridItem(.flexible(), spacing: SodaSpacing.md)], spacing: SodaSpacing.md) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: SodaSpacing.md)],
+                      spacing: SodaSpacing.md) {
                 Button(action: onLibrary) {
                     SodaQuickAction(title: "我喜欢", detail: "收藏的歌曲", icon: "heart.fill", count: library.liked.count, emphasized: true)
                 }.buttonStyle(.plain)

@@ -38,9 +38,9 @@ struct CarModeView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let song = player.current {
-                    CoverImage(cover: song.cover, large: true)
+                    SodaBackdrop(cover: song.cover, blurRadius: 30,
+                                 opacity: 0.55)
                         .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped().blur(radius: 60).opacity(0.55)
                         .ignoresSafeArea()
                     LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.55), .black.opacity(0.85)],
                                    startPoint: .top, endPoint: .bottom)
@@ -94,7 +94,7 @@ struct CarModeView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $showQueue) { carQueue }
+        .sheet(isPresented: $showQueue) { carQueue.sodaBottomSheet(.medium) }
     }
     private func topBar(_ m: CarMetrics) -> some View {
         HStack {
@@ -222,7 +222,6 @@ struct CarModeView: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
     }
     private func carButton(_ icon: String, label: String, m: CarMetrics,
                            action: @escaping () -> Void) -> some View {
@@ -259,6 +258,7 @@ struct CarModeView: View {
 
 /// Current + next lyric line, large enough to read at a glance.
 private struct CarLyricLine: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var player: Player
     @ObservedObject var clock: PlaybackClock
     let m: CarMetrics
@@ -278,7 +278,7 @@ private struct CarLyricLine: View {
                 .minimumScaleFactor(0.7)
                 .frame(minHeight: m.s(24))
         }
-        .animation(.easeInOut(duration: 0.25), value: i)
+        .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: i)
     }
     private func current(_ lines: [SodaLyricLine], _ i: Int?) -> String {
         guard let i, lines.indices.contains(i) else {

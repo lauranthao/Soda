@@ -137,6 +137,7 @@ final class AmbientTheme: ObservableObject {
 struct AmbientBackground: View {
     @ObservedObject private var theme = AmbientTheme.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var intensity: Double { theme.intensity }
     var body: some View {
         ZStack {
@@ -159,7 +160,7 @@ struct AmbientBackground: View {
             }
         }
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.35), value: theme.revision)
+        .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .ambient), value: theme.revision)
         .accessibilityHidden(true)
     }
 }
@@ -185,6 +186,7 @@ extension View {
 struct AmbientCardBackground: View {
     @ObservedObject private var theme = AmbientTheme.shared
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         ZStack {
             scheme == .dark ? Color.white.opacity(0.07)
@@ -192,7 +194,7 @@ struct AmbientCardBackground: View {
             theme.primary.opacity(
                 (scheme == .dark ? 0.12 : 0.08) * min(max(theme.intensity, 0), 1))
         }
-        .animation(.easeInOut(duration: 0.35), value: theme.revision)
+        .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .ambient), value: theme.revision)
         .accessibilityHidden(true)
     }
 }
@@ -236,9 +238,11 @@ enum SodaLayout {
 }
 
 private struct AdaptiveContentModifier: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     func body(content: Content) -> some View {
         content
-            .frame(maxWidth: SodaLayout.contentMaxWidth)
+            .frame(maxWidth: SodaLayout.contentMaxWidth(
+                isRegularWidth: sizeClass == .regular))
             .frame(maxWidth: .infinity)
     }
 }
@@ -265,10 +269,18 @@ struct PageTitleHeader: View {
 struct SodaSectionHeader: View {
     let title: String
     var subtitle: String? = nil
+    var actionTitle: String? = nil
+    var action: (() -> Void)? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 Text(title).font(.title2.bold()).tracking(-0.4).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                if let actionTitle, let action {
+                    Button(actionTitle, action: action)
+                        .font(.caption.weight(.semibold))
+                        .frame(minHeight: SodaLayout.touchTarget)
+                }
             }
             if let subtitle {
                 Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
@@ -343,33 +355,17 @@ struct PlayShuffleActions: View {
     @EnvironmentObject var player: Player
     let songs: [Song]
     var body: some View {
-        HStack(spacing: 12) {
-            Button {
+        HStack(spacing: SodaSpacing.md) {
+            SodaButton(title: "播放", icon: "play.fill", style: .primary) {
                 player.shuffle = false
                 if let first = songs.first { player.play(first, in: songs) }
-            } label: {
-                Label("播放", systemImage: "play.fill")
-                    .font(.body.weight(.semibold)).tracking(-0.2)
-                    .frame(maxWidth: .infinity).frame(height: 54)
-                    .foregroundStyle(.white)
-                    .background(sodaGradient, in: Capsule())
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
-                    .shadow(color: sodaColor.opacity(0.22), radius: 10, y: 4)
             }
-            .buttonStyle(.plain).disabled(songs.isEmpty)
-            Button {
+            .disabled(songs.isEmpty)
+            SodaButton(title: "随机播放", icon: "shuffle", style: .secondary) {
                 player.shuffle = true
                 if let song = songs.randomElement() { player.play(song, in: songs) }
-            } label: {
-                Label("随机播放", systemImage: "shuffle")
-                    .font(.body.weight(.semibold)).tracking(-0.2)
-                    .frame(maxWidth: .infinity).frame(height: 54)
-                    .foregroundStyle(sodaColor)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.10), radius: 8, y: 3)
             }
-            .buttonStyle(.plain).disabled(songs.isEmpty)
+            .disabled(songs.isEmpty)
         }
     }
 }
@@ -408,7 +404,7 @@ enum SodaTypography {
 struct SodaCard<Content: View>: View {
     @Environment(\.colorScheme) private var scheme
     @ViewBuilder var content: () -> Content
-    var body: some View { content().background(SodaTheme.card(scheme), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)).overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(SodaTheme.separator(scheme), lineWidth: 0.5)) }
+    var body: some View { content().background(SodaTheme.card(scheme), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)).overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(SodaTheme.separator(scheme), lineWidth: SodaElevation.hairline)).shadow(color: .black.opacity(SodaElevation.cardShadowOpacity), radius: SodaElevation.cardShadowRadius, y: SodaElevation.cardShadowY) }
 }
 struct SodaEmptyState: View {
     let title: String; let icon: String; var message: String? = nil
@@ -417,7 +413,7 @@ struct SodaEmptyState: View {
 struct SodaLoadingState: View { var text = "正在加载"; var body: some View { VStack(spacing: SodaSpacing.md) { ProgressView(); Text(text).font(.subheadline).foregroundStyle(.secondary) }.frame(maxWidth: .infinity).padding(SodaSpacing.xxl) } }
 struct SodaErrorState: View {
     let message: String; var retry: (() -> Void)? = nil
-    var body: some View { VStack(spacing: SodaSpacing.md) { Image(systemName: "exclamationmark.triangle").foregroundStyle(sodaColor); Text(message).font(.subheadline).multilineTextAlignment(.center); if let retry { Button("重试", action: retry).buttonStyle(.bordered).frame(minHeight: SodaLayout.touchTarget) } }.padding(SodaSpacing.xxl).frame(maxWidth: .infinity) }
+    var body: some View { VStack(spacing: SodaSpacing.md) { Image(systemName: "exclamationmark.triangle").foregroundStyle(sodaColor); Text(message).font(.subheadline).multilineTextAlignment(.center); if let retry { SodaButton(title: "重试", icon: "arrow.clockwise", kind: .secondary, expands: false, action: retry) } }.padding(SodaSpacing.xxl).frame(maxWidth: .infinity) }
 }
 
 // MARK: - UI 2.0 page components
@@ -503,18 +499,14 @@ struct SodaResultCard: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         HStack(spacing: SodaSpacing.md) {
-            CoverImage(cover: cover)
-                .frame(width: 58, height: 58).clipped()
-                .clipShape(circular ? SodaAnyShape(Circle()) : SodaAnyShape(RoundedRectangle(cornerRadius: 14, style: .continuous)))
+            SodaArtwork(cover: cover, size: 58, circular: circular)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
                 Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 4)
             if let badge {
-                Text(badge).font(.caption2.weight(.bold)).foregroundStyle(sodaColor)
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(SodaTheme.accentSoft.opacity(scheme == .dark ? 0.25 : 0.8), in: Capsule())
+                SodaBadge(title: badge)
             }
             Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
         }
@@ -524,5 +516,540 @@ struct SodaResultCard: View {
         .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
             .strokeBorder(SodaTheme.separator(scheme), lineWidth: 0.5))
         .contentShape(Rectangle())
+    }
+}
+
+// MARK: - Soda UI 3.0 tokens and components
+//
+// UI 3.0 keeps the UI 2.1 identity (warm paper, one red accent,
+// ambient cover wash) and deepens it: layered surfaces with a
+// hairline edge and soft elevation, one motion language that
+// honours Reduce Motion everywhere, and shared controls so every
+// page presses, loads and progresses the same way. Nothing here
+// touches playback, persistence or line configuration.
+
+enum SodaMotion {
+    enum Kind {
+        case ambient, standard, emphasis, press
+        var duration: Double {
+            switch self {
+            case .ambient: return 0.35
+            case .standard: return 0.24
+            case .emphasis: return 0.38
+            case .press: return 0.16
+            }
+        }
+    }
+    /// The single gate every UI 3.0 animation passes through:
+    /// Reduce Motion always wins and yields no animation at all.
+    static func animation(reduceMotion: Bool, kind: Kind) -> Animation? {
+        guard !reduceMotion else { return nil }
+        switch kind {
+        case .ambient, .standard:
+            return .easeInOut(duration: kind.duration)
+        case .emphasis:
+            return .spring(response: kind.duration, dampingFraction: 0.86)
+        case .press:
+            return .easeOut(duration: kind.duration)
+        }
+    }
+    static func pressedScale(reduceMotion: Bool, isPressed: Bool) -> CGFloat {
+        isPressed && !reduceMotion ? 0.97 : 1
+    }
+}
+
+extension SodaLayout {
+    /// Regular width (iPad, wide split view) reads in a wider
+    /// column; compact keeps the UI 2.1 column exactly.
+    static func contentMaxWidth(isRegularWidth: Bool) -> CGFloat {
+        isRegularWidth ? 920 : contentMaxWidth
+    }
+    static func isWide(containerWidth: CGFloat) -> Bool {
+        containerWidth >= 700
+    }
+    /// Card grids: two across on phones, more as the container
+    /// widens, never so many that a card turns into a sliver.
+    static func gridColumnCount(containerWidth: CGFloat,
+                                minimumCardWidth: CGFloat = 160) -> Int {
+        guard containerWidth > 0, minimumCardWidth > 0 else { return 2 }
+        let fitted = Int((containerWidth + SodaSpacing.md)
+                         / (minimumCardWidth + SodaSpacing.md))
+        return min(6, max(2, fitted))
+    }
+    static func artworkRadius(forSize size: CGFloat) -> CGFloat {
+        if size > 160 { return SodaRadius.cover }
+        if size > 60 { return 18 }
+        return 10
+    }
+    static let sheetDetentHeights: [CGFloat] = [320, 520]
+}
+
+enum SodaElevation {
+    static let cardShadowOpacity: Double = 0.08
+    static let cardShadowRadius: CGFloat = 14
+    static let cardShadowY: CGFloat = 6
+    static let floatingShadowOpacity: Double = 0.16
+    static let floatingShadowRadius: CGFloat = 20
+    static let floatingShadowY: CGFloat = 10
+    static let hairline: CGFloat = 0.5
+}
+
+/// One pressed feel for every tappable surface: a small settle
+/// and dim, both removed under Reduce Motion.
+struct SodaPressButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(SodaMotion.pressedScale(
+                reduceMotion: reduceMotion,
+                isPressed: configuration.isPressed))
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(SodaMotion.animation(reduceMotion: reduceMotion,
+                                            kind: .press),
+                       value: configuration.isPressed)
+    }
+}
+
+enum SodaButtonKind {
+    case primary, secondary, ghost, destructive
+    var isFilled: Bool { self == .primary || self == .destructive }
+}
+
+struct SodaButton: View {
+    let title: String
+    var icon: String? = nil
+    var kind: SodaButtonKind = .primary
+    var isLoading = false
+    var expands = true
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(title: String, icon: String? = nil, kind: SodaButtonKind = .primary,
+         isLoading: Bool = false, expands: Bool = true,
+         action: @escaping () -> Void) {
+        self.title = title
+        self.icon = icon
+        self.kind = kind
+        self.isLoading = isLoading
+        self.expands = expands
+        self.action = action
+    }
+    // Call sites read better with the visual name spelled out.
+    init(title: String, icon: String? = nil, style: SodaButtonKind,
+         isLoading: Bool = false, expands: Bool = true,
+         action: @escaping () -> Void) {
+        self.init(title: title, icon: icon, kind: style,
+                  isLoading: isLoading, expands: expands, action: action)
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: SodaSpacing.sm) {
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                        .tint(kind.isFilled ? .white : sodaColor)
+                } else if let icon {
+                    Image(systemName: icon)
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text(title).font(.body.weight(.semibold)).tracking(-0.2)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(foreground)
+            .padding(.horizontal, SodaSpacing.xl)
+            .frame(maxWidth: expands ? .infinity : nil)
+            .frame(minHeight: 52)
+            .background(background, in: Capsule())
+            .overlay(Capsule().strokeBorder(border,
+                                            lineWidth: SodaElevation.hairline))
+            .shadow(color: kind == .primary && isEnabled
+                        ? sodaColor.opacity(0.22) : .clear,
+                    radius: 10, y: 4)
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(SodaPressButtonStyle())
+        .disabled(isLoading)
+        .accessibilityLabel(title)
+        .accessibilityValue(isLoading ? "处理中" : "")
+    }
+    private var foreground: Color {
+        switch kind {
+        case .primary, .destructive: return .white
+        case .secondary: return sodaColor
+        case .ghost: return .primary
+        }
+    }
+    private var background: AnyShapeStyle {
+        switch kind {
+        case .primary: return AnyShapeStyle(sodaGradient)
+        case .destructive: return AnyShapeStyle(Color.red.opacity(0.88))
+        case .secondary:
+            return AnyShapeStyle(SodaTheme.card(scheme).opacity(0.92))
+        case .ghost: return AnyShapeStyle(Color.primary.opacity(0.05))
+        }
+    }
+    private var border: Color {
+        switch kind {
+        case .primary, .destructive: return .white.opacity(0.28)
+        case .secondary, .ghost: return SodaTheme.separator(scheme)
+        }
+    }
+}
+
+struct SodaIconButton: View {
+    let icon: String
+    let label: String
+    var isActive = false
+    var filled = false
+    var diameter: CGFloat = SodaLayout.touchTarget
+    let action: () -> Void
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(isActive ? sodaColor
+                                 : filled ? .white : .secondary)
+                .frame(width: diameter, height: diameter)
+                .background {
+                    if filled {
+                        Circle().fill(sodaGradient)
+                            .shadow(color: sodaColor.opacity(0.26),
+                                    radius: 10, y: 4)
+                    } else if isActive {
+                        Circle().fill(SodaTheme.accentSoft
+                            .opacity(scheme == .dark ? 0.28 : 0.85))
+                    }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(SodaPressButtonStyle())
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isActive ? [.isSelected] : [])
+    }
+}
+
+/// The one artwork treatment: continuous corners scaled to the
+/// size, a hairline edge, elevation only once the art is large
+/// enough to carry it, and a playing mark when asked.
+struct SodaArtwork: View {
+    let cover: String?
+    var size: CGFloat = SodaLayout.trackArtwork
+    var circular = false
+    var large = false
+    var isPlaying = false
+    var body: some View {
+        CoverImage(cover: cover, large: large)
+            .frame(width: size, height: size)
+            .clipped()
+            .clipShape(circular
+                ? SodaAnyShape(Circle())
+                : SodaAnyShape(RoundedRectangle(
+                    cornerRadius: SodaLayout.artworkRadius(forSize: size),
+                    style: .continuous)))
+            .overlay {
+                if circular {
+                    Circle().strokeBorder(Color.primary.opacity(0.08),
+                                          lineWidth: SodaElevation.hairline)
+                } else {
+                    RoundedRectangle(
+                        cornerRadius: SodaLayout.artworkRadius(forSize: size),
+                        style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08),
+                                      lineWidth: SodaElevation.hairline)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if isPlaying {
+                    Image(systemName: "waveform")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(sodaColor, in: Circle())
+                        .overlay(Circle().strokeBorder(
+                            .white.opacity(0.35),
+                            lineWidth: SodaElevation.hairline))
+                        .padding(4)
+                        .accessibilityHidden(true)
+                }
+            }
+            .shadow(color: .black.opacity(size > 60 ? 0.16 : 0.08),
+                    radius: size > 60 ? 14 : 5,
+                    y: size > 60 ? 8 : 2)
+            .accessibilityHidden(true)
+    }
+}
+
+struct SodaBadge: View {
+    let title: String
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        Text(title)
+            .font(.caption2.weight(.bold)).tracking(0.2).lineLimit(1)
+            .foregroundStyle(sodaColor)
+            .padding(.horizontal, SodaSpacing.sm)
+            .padding(.vertical, SodaSpacing.xs)
+            .background(SodaTheme.accentSoft
+                            .opacity(scheme == .dark ? 0.28 : 0.85),
+                        in: Capsule())
+            .accessibilityHidden(true)
+    }
+}
+
+/// Determinate progress in the app accent. The fraction is
+/// clamped here once so no call site can draw past the track.
+struct SodaProgressBar: View {
+    var fraction: Double
+    var height: CGFloat = 4
+    var tint: Color = sodaColor
+    var trackOpacity: Double = 0.14
+    static func clamped(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(max(value, 0), 1)
+    }
+    var body: some View {
+        GeometryReader { geo in
+            let value = Self.clamped(fraction)
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(trackOpacity))
+                Capsule().fill(tint)
+                    .frame(width: max(geo.size.width * value,
+                                      value > 0 ? height : 0))
+            }
+        }
+        .frame(height: height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue("\(Int(Self.clamped(fraction) * 100))%")
+    }
+}
+
+/// In-page search field: magnifier, clear button, cancel while
+/// editing, and the query capped before it ever reaches search.
+struct SodaSearchField: View {
+    @Binding var text: String
+    var prompt = "搜索歌曲、歌手、专辑、歌单"
+    var onSubmit: () -> Void = {}
+    @FocusState private var focused: Bool
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let maxQueryLength = 100
+    static func capped(_ value: String) -> String {
+        String(value.prefix(maxQueryLength))
+    }
+    static func isSearchable(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        HStack(spacing: SodaSpacing.sm) {
+            HStack(spacing: SodaSpacing.sm) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(focused ? sodaColor : .secondary)
+                TextField(prompt, text: $text)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .submitLabel(.search)
+                    .focused($focused)
+                    .onSubmit {
+                        focused = false
+                        onSubmit()
+                    }
+                    .accessibilityLabel("搜索")
+                if !text.isEmpty {
+                    Button {
+                        text = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 32, height: SodaLayout.touchTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜索文字")
+                }
+            }
+            .padding(.leading, SodaSpacing.lg)
+            .frame(minHeight: 48)
+            .background(SodaTheme.card(scheme).opacity(0.92),
+                        in: RoundedRectangle(cornerRadius: SodaRadius.card,
+                                             style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SodaRadius.card,
+                                      style: .continuous)
+                .strokeBorder(focused ? sodaColor.opacity(0.45)
+                              : SodaTheme.separator(scheme),
+                              lineWidth: focused ? 1 : SodaElevation.hairline))
+            .shadow(color: .black.opacity(SodaElevation.cardShadowOpacity),
+                    radius: SodaElevation.cardShadowRadius,
+                    y: SodaElevation.cardShadowY)
+            if focused {
+                Button("取消") {
+                    text = ""
+                    focused = false
+                }
+                .font(.body.weight(.medium))
+                .frame(minHeight: SodaLayout.touchTarget)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(SodaMotion.animation(reduceMotion: reduceMotion,
+                                        kind: .standard),
+                   value: focused)
+        .onChange(of: text) { value in
+            let capped = Self.capped(value)
+            if capped != value { text = capped }
+        }
+    }
+}
+
+/// Sliding segmented control for the search categories. The
+/// indicator travels with matched geometry and stands still
+/// under Reduce Motion.
+struct SodaSegmentedControl: View {
+    let titles: [String]
+    @Binding var selection: Int
+    @Namespace private var indicator
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func clampedSelection(_ value: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return min(max(value, 0), count - 1)
+    }
+
+    var body: some View {
+        HStack(spacing: SodaSpacing.xs) {
+            ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+                let selected = Self.clampedSelection(selection,
+                                                     count: titles.count) == index
+                Button {
+                    withAnimation(SodaMotion.animation(
+                        reduceMotion: reduceMotion, kind: .standard)) {
+                        selection = index
+                    }
+                } label: {
+                    Text(title)
+                        .font(.subheadline.weight(selected ? .bold : .medium))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .foregroundStyle(selected ? .white : .primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: SodaLayout.touchTarget)
+                        .background {
+                            if selected {
+                                Capsule().fill(sodaGradient)
+                                    .matchedGeometryEffect(id: "segment",
+                                                           in: indicator)
+                                    .shadow(color: sodaColor.opacity(0.22),
+                                            radius: 8, y: 3)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+            }
+        }
+        .padding(SodaSpacing.xs)
+        .background(SodaTheme.card(scheme).opacity(0.85), in: Capsule())
+        .overlay(Capsule().strokeBorder(SodaTheme.separator(scheme),
+                                        lineWidth: SodaElevation.hairline))
+    }
+}
+
+/// Label / value row used across settings and detail metadata.
+struct SodaSettingsRow: View {
+    let title: String
+    var value: String? = nil
+    var icon: String? = nil
+    var valueColor: Color = .secondary
+    var body: some View {
+        HStack(spacing: SodaSpacing.md) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(sodaColor)
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+            }
+            Text(title).foregroundStyle(.primary).lineLimit(1)
+            Spacer(minLength: SodaSpacing.sm)
+            if let value {
+                Text(value).foregroundStyle(valueColor)
+                    .monospacedDigit().lineLimit(1)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+        .frame(minHeight: SodaLayout.touchTarget)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+enum SodaSheetSize {
+    case compact, medium, large
+    var detents: Set<PresentationDetent> {
+        switch self {
+        case .compact: return [.height(SodaLayout.sheetDetentHeights[0]), .large]
+        case .medium: return [.medium, .large]
+        case .large: return [.large]
+        }
+    }
+}
+
+private struct SodaBottomSheetModifier: ViewModifier {
+    var size: SodaSheetSize
+    func body(content: Content) -> some View {
+        content
+            .presentationDetents(size.detents)
+            .presentationDragIndicator(.visible)
+    }
+}
+
+extension View {
+    /// Every sheet in the app presents the same way: a grab
+    /// handle, a resting height that fits its content, and
+    /// room to pull up to full height.
+    func sodaBottomSheet(_ size: SodaSheetSize = .medium) -> some View {
+        modifier(SodaBottomSheetModifier(size: size))
+    }
+}
+
+/// Blurred cover backdrop with one blur pass at quarter size.
+/// Reduce Transparency swaps the blur for a solid wash, which
+/// is both the accessible and the cheaper rendering.
+struct SodaBackdrop: View {
+    let cover: String?
+    var blurRadius: CGFloat = 20
+    var saturation: Double = 1.0
+    var opacity: Double = 1
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    var body: some View {
+        Group {
+            if reduceTransparency || cover == nil {
+                LinearGradient(colors: [sodaDeep, Color.black.opacity(0.9)],
+                               startPoint: .topLeading,
+                               endPoint: .bottomTrailing)
+            } else {
+                GeometryReader { geo in
+                    CoverImage(cover: cover)
+                        .frame(width: max(geo.size.width / 4, 1),
+                               height: max(geo.size.height / 4, 1))
+                        .clipped()
+                        .blur(radius: blurRadius)
+                        .saturation(saturation)
+                        // Overscan hides the blur fringe at the edges.
+                        .scaleEffect(4 * 1.24)
+                        .frame(width: geo.size.width,
+                               height: geo.size.height)
+                }
+            }
+        }
+        .opacity(opacity)
+        .clipped()
+        .accessibilityHidden(true)
     }
 }
