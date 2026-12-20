@@ -11,7 +11,7 @@ No sign-in. Open it, search, play, and save your favorites.
 [中文](README.md) · [Website](https://lauranthao.github.io/Soda/en/) · [Download latest](https://github.com/lauranthao/Soda/releases) · [Features](#features) · [Install](#install)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.0%20build%20129-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.0%20build%20132-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -32,15 +32,33 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 | --- | --- | --- |
 | ![Turntable](docs/screenshots/turntable.jpg) | ![Vinyl](docs/screenshots/vinyl.jpg) | ![Frosted Glass](docs/screenshots/glass.jpg) |
 
-## Interface
+## Screens
 
 | Search | Roam | Library | Settings |
 | --- | --- | --- | --- |
 | ![Search](docs/screenshots/search.jpg) | ![Roam](docs/screenshots/roam.jpg) | ![Library](docs/screenshots/library.jpg) | ![Settings](docs/screenshots/settings.jpg) |
 
-| Artist | Search Results | Lock Screen | Playlist Import |
+| Liked | Recent | Downloads | Playlist Import |
 | --- | --- | --- | --- |
-| ![Artist](docs/screenshots/artist.jpg) | ![Search Results](docs/screenshots/search-results.jpg) | ![Lock Screen](docs/screenshots/lock-screen.jpg) | ![Playlist Import](docs/screenshots/import-playlist.jpg) |
+| ![Liked](docs/screenshots/liked.jpg) | ![Recent](docs/screenshots/recent.jpg) | ![Downloads](docs/screenshots/downloads.jpg) | ![Playlist Import](docs/screenshots/import-playlist.jpg) |
+
+| First Launch | Playlist | Offline | Ringtone |
+| --- | --- | --- | --- |
+| ![First Launch](docs/screenshots/onboarding.jpg) | ![Playlist](docs/screenshots/playlist.jpg) | ![Offline](docs/screenshots/offline.jpg) | ![Ringtone](docs/screenshots/ringtone.jpg) |
+
+| Lyric Poster | Dark Search | Lock Screen |
+| --- | --- | --- |
+| ![Lyric Poster](docs/screenshots/lyric-poster.jpg) | ![Dark Search](docs/screenshots/search-dark.jpg) | ![Lock Screen](docs/screenshots/lock-screen.jpg) |
+
+## Six Lyric Layouts
+
+| Classic | Karaoke | Poster |
+| --- | --- | --- |
+| ![Classic lyrics](docs/screenshots/lyrics-classic.jpg) | ![Karaoke lyrics](docs/screenshots/lyrics-karaoke.jpg) | ![Poster lyrics](docs/screenshots/lyrics-poster.jpg) |
+
+| Turntable | Glass | Vinyl |
+| --- | --- | --- |
+| ![Turntable lyrics](docs/screenshots/lyrics-turntable.jpg) | ![Glass lyrics](docs/screenshots/lyrics-glass.jpg) | ![Vinyl lyrics](docs/screenshots/lyrics-vinyl.jpg) |
 
 ## Features
 

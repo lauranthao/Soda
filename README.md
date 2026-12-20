@@ -11,7 +11,7 @@
 [English](README.en.md) · [官网](https://lauranthao.github.io/Soda/) · [下载最新版](https://github.com/lauranthao/Soda/releases) · [功能](#功能) · [安装](#安装)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.0%20build%20129-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.0%20build%20132-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -38,9 +38,29 @@ Soda 是一款为 iPhone 设计的音乐播放器。它不要求注册或登录�
 | --- | --- | --- | --- |
 | ![搜索](docs/screenshots/search.jpg) | ![漫游](docs/screenshots/roam.jpg) | ![资料库](docs/screenshots/library.jpg) | ![设置](docs/screenshots/settings.jpg) |
 
-| 歌手页 | 搜索结果 | 锁屏动态封面 | 导入歌单 |
+| 我喜欢的音乐 | 最近播放 | 已下载 / 本地 | 导入歌单 |
 | --- | --- | --- | --- |
-| ![歌手页](docs/screenshots/artist.jpg) | ![搜索结果](docs/screenshots/search-results.jpg) | ![锁屏动态封面](docs/screenshots/lock-screen.jpg) | ![导入歌单](docs/screenshots/import-playlist.jpg) |
+| ![我喜欢的音乐](docs/screenshots/liked.jpg) | ![最近播放](docs/screenshots/recent.jpg) | ![已下载](docs/screenshots/downloads.jpg) | ![导入歌单](docs/screenshots/import-playlist.jpg) |
+
+| 首次引导 | 歌单 | 离线 | 截取铃声 |
+| --- | --- | --- | --- |
+| ![首次引导](docs/screenshots/onboarding.jpg) | ![歌单](docs/screenshots/playlist.jpg) | ![离线](docs/screenshots/offline.jpg) | ![截取铃声](docs/screenshots/ringtone.jpg) |
+
+| 歌词海报 | 深色搜索 | 锁屏动态封面 |
+| --- | --- | --- |
+| ![歌词海报](docs/screenshots/lyric-poster.jpg) | ![深色搜索](docs/screenshots/search-dark.jpg) | ![锁屏动态封面](docs/screenshots/lock-screen.jpg) |
+
+## 六套歌词
+
+同一首歌，六种歌词排版。
+
+| 经典 | 全屏逐字 | 海报字幕 |
+| --- | --- | --- |
+| ![经典歌词](docs/screenshots/lyrics-classic.jpg) | ![全屏逐字歌词](docs/screenshots/lyrics-karaoke.jpg) | ![海报字幕歌词](docs/screenshots/lyrics-poster.jpg) |
+
+| 唱机时间线 | 毛玻璃 | 唱片内页 |
+| --- | --- | --- |
+| ![唱机时间线歌词](docs/screenshots/lyrics-turntable.jpg) | ![毛玻璃歌词](docs/screenshots/lyrics-glass.jpg) | ![唱片内页歌词](docs/screenshots/lyrics-vinyl.jpg) |
 
 ## 功能
 
