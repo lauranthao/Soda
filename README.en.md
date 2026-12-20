@@ -4,21 +4,21 @@
 
 # Soda
 
-**A clean iPhone music player**
+**A clean music player · iOS / Android / Windows**
 
 No sign-in. Open it, search, play, and save your favorites.
 
 [中文](README.md) · [Website](https://lauranthao.github.io/Soda/en/) · [Download latest](https://github.com/lauranthao/Soda/releases) · [Features](#features) · [Install](#install)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.0%20build%20132-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.0%20build%20140-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
 
 ## About
 
-Soda is a music player designed for iPhone. It never asks you to register or sign in to any account: search the whole catalog, play, favorite, and download, all in one clean interface. Favorites and playlists are stored locally, with no cloud account involved.
+Soda is a cross-platform music player with iOS, Android, and Windows versions. It never asks you to register or sign in to any account: search the whole catalog, play, favorite, and download, all in one clean interface. Favorites and playlists are stored locally, with no cloud account involved.
 
 ## Player Styles
 
@@ -116,21 +116,25 @@ Tap Update Line Configuration in settings to pull the latest line configuration 
 
 ## Android and Windows versions
 
-Soda also has an Android version and a Windows version. The code lives in [`flutter/`](flutter/), one Flutter codebase for both, with the same liquid-glass look as the iOS version.
+Soda also ships Android and Windows versions with the same features, interface, and themes as iOS. The code lives in [`flutter/`](flutter/).
 
-- **Android version**: build the APK with `flutter build apk --release`.
-- **Windows version**: build with `flutter build windows --release`, shipped as a zip.
+| Platform | Package | Install |
+| --- | --- | --- |
+| iOS | `Soda-0.1.0-build140.ipa` | TrollStore, or sign with a self-signing tool |
+| Android | `Soda-android.apk` | Install the APK directly |
+| Windows | `Soda-windows.zip` | Unzip and run the app inside |
 
-The Flutter Android Windows GitHub Actions workflow builds the Android APK and the Windows zip automatically.
+All three packages are in the latest [GitHub Release](https://github.com/lauranthao/Soda/releases), with download buttons on the website too.
 
 ## Install
 
-1. Download the latest `Soda.ipa` from [GitHub Releases](https://github.com/lauranthao/Soda/releases).
-2. Install directly with TrollStore, or sign it with your own tool first.
-3. When signing, keep the app extensions so lock screen and Dynamic Island features keep working.
-4. No sign-in on first launch — search for a song and play.
+Get the latest build for your platform from [GitHub Releases](https://github.com/lauranthao/Soda/releases) or the [website](https://lauranthao.github.io/Soda/en/):
 
-**Requirements**: iOS 16.0 or later. Install updates over the old version; favorites, playlists, and downloads are kept.
+- **iOS**: download the IPA and install directly with TrollStore, or sign it with your own tool first; when signing, keep the app extensions so lock screen and Dynamic Island features keep working. Requires iOS 16.0 or later.
+- **Android**: download `Soda-android.apk` and install it directly.
+- **Windows**: download `Soda-windows.zip`, unzip, and run the app inside.
+
+No sign-in on first launch — search for a song and play. Install updates over the old version; favorites, playlists, and downloads are kept.
 
 ## Contributors
 

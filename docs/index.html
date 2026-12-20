@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Soda · 不用登录的 iPhone 音乐播放器</title>
-<meta name="description" content="Soda 是一款简洁的 iPhone 音乐播放器：无需登录，统一搜索全网歌曲，六种播放器样式，母带音质，多线竞速，一键导入歌单链接。现已提供 IPA 下载。">
+<meta name="description" content="Soda 是一款简洁的跨平台音乐播放器，iOS、安卓、Windows 都有：无需登录，统一搜索全网歌曲，六种播放器样式，母带音质，多线竞速，一键导入歌单链接。现已提供 iOS、安卓、Windows 三端下载。">
 <meta property="og:title" content="Soda iOS · iPhone 音乐播放器">
 <meta property="og:description" content="无需登录，打开就能搜、能播、能收藏。">
 <meta property="og:image" content="screenshots/classic-clean.jpg">
@@ -108,16 +108,17 @@ h2{font-size:32px}
 <div class="wrap">
 <header class="hero">
 <div>
-<span class="pill"><i></i>iOS 16+ · 无需账号 · 持续更新中</span>
+<span class="pill"><i></i>iOS / 安卓 / Windows · 无需账号 · 持续更新中</span>
 <h1>开一罐 Soda<br><span class="grad">歌马上就响</span></h1>
 <p class="lead">不注册、不登录，搜到哪首听哪首。六种播放页换着看，音质最高到母带，歌单链接粘贴进来就是你的。装上就能听，没有多余步骤。</p>
 <div class="btns">
-<a class="btn" data-dl="primary" href="https://github.com/lauranthao/Soda/releases/latest">国内加速下载 IPA</a>
-<a class="btn ghost" href="#screenshots">先看界面长什么样 ↓</a>
+<a class="btn" data-dl="primary" href="https://github.com/lauranthao/Soda/releases/latest">iOS 版下载</a>
+<a class="btn ghost" data-dl="android" href="https://github.com/lauranthao/Soda/releases/latest">安卓版下载</a>
+<a class="btn ghost" data-dl="windows" href="https://github.com/lauranthao/Soda/releases/latest">Windows 版下载</a>
 </div>
 <div class="stats">
 <div class="stat"><b class="js-version">最新版</b>当前版本</div>
-<div class="stat"><b>iOS 16.0+</b>系统要求</div>
+<div class="stat"><b>三端都有</b>iOS / 安卓 / Windows</div>
 <div class="stat"><b>无需登录</b>打开就能听</div>
 <div class="stat"><b>AGPL-3.0</b>开源许可</div>
 </div>
@@ -191,11 +192,13 @@ h2{font-size:32px}
 <section id="download">
 <div class="dl">
 <p class="kicker" style="color:var(--cyan)">拿包</p>
-<h2>最新版 IPA<br>下下来装上</h2>
-<p class="lede">Soda 不上 App Store，安装包放在 GitHub Releases。iOS 16 以上能装，TrollStore 直接装，自签工具签名后也能装。</p>
+<h2>最新版三端<br>下下来装上</h2>
+<p class="lede">Soda 不上应用商店，安装包放在 GitHub Releases。iOS 版 TrollStore 直接装或自签后装，安卓版直接装 APK，Windows 版解压就能运行。</p>
 <div class="btns">
-<a class="btn" data-dl="primary" href="https://github.com/lauranthao/Soda/releases/latest">国内加速下载</a>
-<a class="btn ghost" data-dl="backup" href="https://github.com/lauranthao/Soda/releases/latest">备用加速下载</a>
+<a class="btn" data-dl="primary" href="https://github.com/lauranthao/Soda/releases/latest">iOS 版下载</a>
+<a class="btn ghost" data-dl="android" href="https://github.com/lauranthao/Soda/releases/latest">安卓版下载</a>
+<a class="btn ghost" data-dl="windows" href="https://github.com/lauranthao/Soda/releases/latest">Windows 版下载</a>
+<a class="btn ghost" data-dl="backup" href="https://github.com/lauranthao/Soda/releases/latest">iOS 备用加速</a>
 <a class="btn ghost" href="https://github.com/lauranthao/Soda/releases">GitHub 全部版本</a>
 </div>
 <p class="meta">Soda <span class="js-version">最新版</span> · 更新时直接覆盖安装，收藏、歌单与下载内容会保留</p>
@@ -225,13 +228,13 @@ h2{font-size:32px}
 <section id="install">
 <p class="kicker">怎么装</p>
 <h2>下载、安装、开听</h2>
-<p class="lede">包是 IPA 格式，TrollStore 或自签工具都能装。</p>
+<p class="lede">iOS 是 IPA，安卓是 APK，Windows 是压缩包，选你的平台下。</p>
 <div class="steps">
-<div class="step"><span class="num">01</span><h3>先下包</h3><p>点击本页「国内加速下载」或前往 GitHub Releases，下载最新版 Soda IPA 文件。</p></div>
-<div class="step"><span class="num">02</span><h3>装进手机</h3><p>使用 TrollStore 直接安装；或使用自签工具签名后安装。自签时请保留应用扩展，以免锁屏与灵动岛相关功能受影响。</p></div>
+<div class="step"><span class="num">01</span><h3>先下包</h3><p>点本页对应平台的下载按钮，或前往 GitHub Releases，下载最新版安装包。</p></div>
+<div class="step"><span class="num">02</span><h3>装上</h3><p>iOS 用 TrollStore 直接安装，或自签工具签名后安装（保留应用扩展）；安卓直接安装 APK；Windows 解压后运行里面的程序。</p></div>
 <div class="step"><span class="num">03</span><h3>打开搜歌</h3><p>首次打开无需登录，搜索歌曲即可播放；粘贴歌单链接一键导入你的收藏。</p></div>
 </div>
-<p class="note">系统要求：iOS 16.0 或更高版本。更新版本时直接覆盖安装，收藏、歌单与下载内容会保留。</p>
+<p class="note">iOS 要求 16.0 或更高版本；安卓与 Windows 直接安装使用。更新版本时直接覆盖安装，收藏、歌单与下载内容会保留。</p>
 </section>
 
 <section id="faq">
@@ -240,10 +243,10 @@ h2{font-size:32px}
 <p class="lede">安装、更新、线路配置，答案都在下面。</p>
 <div class="faq">
 <details><summary>Soda 需要登录账号吗？</summary><p>不需要。搜索、播放、收藏、下载都不要求注册或登录任何账号，收藏与歌单保存在本地。</p></details>
-<details><summary>怎么安装？</summary><p>下载 IPA 后，使用 TrollStore 直接安装，或使用自签工具签名后安装。自签时请保留应用扩展，以免锁屏与灵动岛相关功能受影响。</p></details>
+<details><summary>怎么安装？</summary><p>iOS 下载 IPA 后用 TrollStore 直接安装，或自签工具签名后安装（保留应用扩展）；安卓下载 APK 直接安装；Windows 下载压缩包解压后运行。</p></details>
 <details><summary>更新版本会丢歌单吗？</summary><p>不会。直接覆盖安装即可，收藏、歌单与下载内容会保留。歌单数据也可以在设置中导出备份，换机时合并导入。</p></details>
 <details><summary>线路配置怎么更新？</summary><p>在设置中点击「更新线路配置」，即可拉取最新线路配置并检测各条线路延迟，无需重新安装。</p></details>
-<details><summary>支持哪些系统？</summary><p>iOS 16.0 或更高版本。深色模式跟随系统，全应用自适应不同屏幕尺寸。</p></details>
+<details><summary>支持哪些系统？</summary><p>iOS 16.0 或更高版本、安卓、Windows 三端都有，功能、界面与主题一致，深浅色跟随系统。</p></details>
 </div>
 </section>
 </div>
@@ -257,11 +260,12 @@ h2{font-size:32px}
 fetch('https://api.github.com/repos/lauranthao/Soda/releases/latest',{headers:{'Accept':'application/vnd.github+json'}})
 .then(function(r){if(!r.ok)throw 0;return r.json();})
 .then(function(rel){
-  var asset=(rel.assets||[]).filter(function(a){return /\.ipa$/i.test(a.name);})[0];
-  if(!asset||!asset.browser_download_url)return;
-  var url=asset.browser_download_url;
-  document.querySelectorAll('[data-dl="primary"]').forEach(function(a){a.href='https://gh-proxy.com/'+url;});
-  document.querySelectorAll('[data-dl="backup"]').forEach(function(a){a.href='https://gh.llkk.cc/'+url;});
+  function pick(re){var a=(rel.assets||[]).filter(function(x){return re.test(x.name);})[0];return a&&a.browser_download_url;}
+  var url=pick(/\.ipa$/i),apk=pick(/\.apk$/i),win=pick(/windows.*\.zip$/i);
+  if(url){document.querySelectorAll('[data-dl="primary"]').forEach(function(a){a.href='https://gh-proxy.com/'+url;});
+  document.querySelectorAll('[data-dl="backup"]').forEach(function(a){a.href='https://gh.llkk.cc/'+url;});}
+  if(apk)document.querySelectorAll('[data-dl="android"]').forEach(function(a){a.href='https://gh-proxy.com/'+apk;});
+  if(win)document.querySelectorAll('[data-dl="windows"]').forEach(function(a){a.href='https://gh-proxy.com/'+win;});
   var tag=(rel.tag_name||'').replace(/-build(\d+)$/,' build $1');
   if(tag)document.querySelectorAll('.js-version').forEach(function(el){el.textContent=tag;});
 })

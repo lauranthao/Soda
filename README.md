@@ -4,21 +4,21 @@
 
 # Soda
 
-**简洁的 iPhone 音乐播放器**
+**简洁的音乐播放器 · iOS / 安卓 / Windows**
 
 无需登录，打开就能搜、能播、能收藏。
 
 [English](README.en.md) · [官网](https://lauranthao.github.io/Soda/) · [下载最新版](https://github.com/lauranthao/Soda/releases) · [功能](#功能) · [安装](#安装)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.0%20build%20132-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.0%20build%20140-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
 
 ## 简介
 
-Soda 是一款为 iPhone 设计的音乐播放器。它不要求注册或登录任何账号：搜索全网歌曲、播放、收藏、下载，都在一个简洁的界面里完成。收藏与歌单保存在本地，不依赖云端账号。
+Soda 是一款跨平台音乐播放器，提供 iOS 版、安卓版与 Windows 版。它不要求注册或登录任何账号：搜索全网歌曲、播放、收藏、下载，都在一个简洁的界面里完成。收藏与歌单保存在本地，不依赖云端账号。
 
 ## 播放器样式
 
@@ -126,21 +126,25 @@ Cruel Summer，六种歌词排版。
 
 ## 安卓版与 Windows 版
 
-Soda 另有安卓版与 Windows 版，代码在 [`flutter/`](flutter/) 目录，一套 Flutter 代码两端共用，界面照 iOS 版的液态玻璃做。
+Soda 同时提供安卓版与 Windows 版，与 iOS 版同功能、同界面、同主题，代码在 [`flutter/`](flutter/) 目录。
 
-- **安卓版**：`flutter build apk --release` 打包 APK。
-- **Windows 版**：`flutter build windows --release` 打包，产物压缩为 zip。
+| 平台 | 安装包 | 安装 |
+| --- | --- | --- |
+| iOS | `Soda-0.1.0-build140.ipa` | TrollStore 直接安装，或自签工具签名后安装 |
+| 安卓 | `Soda-android.apk` | 下载后直接安装 APK |
+| Windows | `Soda-windows.zip` | 解压后运行里面的程序 |
 
-GitHub Actions 的 Flutter Android Windows 工作流会自动打包安卓版 APK 与 Windows 版 zip。
+三个平台的安装包都在 [GitHub Releases](https://github.com/lauranthao/Soda/releases) 最新版里，官网也有下载按钮。
 
 ## 安装
 
-1. 前往 [GitHub Releases](https://github.com/lauranthao/Soda/releases) 下载最新版 `Soda.ipa`。
-2. 使用 TrollStore 直接安装；或使用自签工具签名后安装。
-3. 自签时请保留应用扩展，以免锁屏与灵动岛相关功能受影响。
-4. 首次打开无需登录，搜索歌曲即可播放。
+前往 [GitHub Releases](https://github.com/lauranthao/Soda/releases) 或[官网](https://lauranthao.github.io/Soda/)下载对应平台的最新版：
 
-**系统要求**：iOS 16.0 或更高版本。更新版本时直接覆盖安装，收藏、歌单与下载内容会保留。
+- **iOS**：下载 IPA，使用 TrollStore 直接安装，或自签工具签名后安装；自签时请保留应用扩展，以免锁屏与灵动岛相关功能受影响。系统要求 iOS 16.0 或更高版本。
+- **安卓**：下载 `Soda-android.apk` 直接安装。
+- **Windows**：下载 `Soda-windows.zip`，解压后运行里面的程序。
+
+首次打开无需登录，搜索歌曲即可播放。更新版本时直接覆盖安装，收藏、歌单与下载内容会保留。
 
 ## 贡献者
 
