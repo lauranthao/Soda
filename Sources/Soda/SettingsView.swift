@@ -239,9 +239,19 @@ struct SettingsView: View {
                 .ambientCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("外观")) {
-                    Picker("播放器样式", selection: $playerStyleRaw) {
-                        ForEach(PlayerStyle.allCases) { style in
-                            Text(style.name).tag(style.rawValue)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("播放器样式").font(.body)
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                            ForEach(PlayerStyle.allCases) { style in
+                                Button { playerStyleRaw = style.rawValue } label: {
+                                    VStack(spacing: 6) {
+                                        PlayerStylePreview(style: style)
+                                        Text(style.name).font(.caption.weight(playerStyleRaw == style.rawValue ? .bold : .regular)).lineLimit(1)
+                                    }.frame(maxWidth: .infinity).padding(.vertical, 8)
+                                    .background(playerStyleRaw == style.rawValue ? SodaTheme.accentSoft.opacity(0.7) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(playerStyleRaw == style.rawValue ? sodaColor : Color.primary.opacity(0.08), lineWidth: playerStyleRaw == style.rawValue ? 1.5 : 0.5))
+                                }.buttonStyle(.plain).accessibilityLabel("播放器样式 \(style.name)").accessibilityAddTraits(playerStyleRaw == style.rawValue ? [.isSelected] : [])
+                            }
                         }
                     }
                     VStack(alignment: .leading, spacing: 8) {
@@ -648,3 +658,32 @@ struct EmptyState: View {
     }
 }
 
+
+struct PlayerStylePreview: View {
+    let style: PlayerStyle
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(previewColors.0)
+            VStack(spacing: 4) {
+                switch style {
+                case .classic: RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.9)).frame(width: 34, height: 34)
+                case .fullscreen: Image(systemName: "music.note").font(.title3).foregroundStyle(.white)
+                case .poster: Text("SODA").font(.caption2.weight(.bold)).tracking(2).foregroundStyle(.white)
+                case .turntable, .vinyl: Circle().fill(.black).frame(width: 36, height: 36).overlay(Circle().fill(sodaColor).frame(width: 12, height: 12))
+                case .glass: RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.35)).frame(width: 40, height: 30).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.6), lineWidth: 0.5))
+                }
+                Capsule().fill(.white.opacity(0.85)).frame(width: 30, height: 3)
+                Capsule().fill(.white.opacity(0.45)).frame(width: 22, height: 3)
+            }
+        }.frame(height: 64).accessibilityHidden(true)
+    }
+    private var previewColors: (Color, Color) {
+        switch style {
+        case .classic: return (sodaDeep, sodaColor); case .fullscreen: return (.black, .gray)
+        case .poster: return (Color(red: 0.12, green: 0.12, blue: 0.18), .black)
+        case .turntable: return (Color(red: 0.55, green: 0.38, blue: 0.22), .brown)
+        case .glass: return (Color(red: 0.35, green: 0.55, blue: 0.75), .blue)
+        case .vinyl: return (Color(red: 0.92, green: 0.88, blue: 0.78), .white)
+        }
+    }
+}
