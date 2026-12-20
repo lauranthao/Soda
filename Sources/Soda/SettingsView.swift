@@ -249,7 +249,7 @@ struct SettingsView: View {
                                         PlayerStylePreview(style: style)
                                         Text(style.name).font(.caption.weight(playerStyleRaw == style.rawValue ? .bold : .regular)).lineLimit(1)
                                     }.frame(maxWidth: .infinity).padding(.vertical, 8)
-                                    .background(playerStyleRaw == style.rawValue ? SodaTheme.accentSoft.opacity(0.7) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+                                    .background(playerStyleRaw == style.rawValue ? SodaThemeTokens.accentSoft.opacity(0.7) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(playerStyleRaw == style.rawValue ? sodaColor : Color.primary.opacity(0.08), lineWidth: playerStyleRaw == style.rawValue ? 1.5 : 0.5))
                                 }.buttonStyle(.plain).accessibilityLabel("播放器样式 \(style.name)").accessibilityAddTraits(playerStyleRaw == style.rawValue ? [.isSelected] : [])
                             }

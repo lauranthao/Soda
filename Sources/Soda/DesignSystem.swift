@@ -202,7 +202,7 @@ struct PlayShuffleActions: View {
 
 
 // MARK: - Soda UI 2.0 tokens (Modern Hi-Fi Editorial)
-enum SodaTheme {
+enum SodaThemeTokens {
     static func page(_ scheme: ColorScheme) -> Color {
         ThemeStore.shared.palette.background
     }
@@ -236,7 +236,7 @@ struct SodaCard<Content: View>: View {
     @Environment(\.sodaPalette) private var sodaPalette
     @Environment(\.colorScheme) private var scheme
     @ViewBuilder var content: () -> Content
-    var body: some View { content().background(SodaTheme.card(scheme), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)).overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(SodaTheme.separator(scheme), lineWidth: SodaElevation.hairline)).shadow(color: .black.opacity(SodaElevation.cardShadowOpacity), radius: SodaElevation.cardShadowRadius, y: SodaElevation.cardShadowY) }
+    var body: some View { content().background(SodaThemeTokens.card(scheme), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)).overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(SodaThemeTokens.separator(scheme), lineWidth: SodaElevation.hairline)).shadow(color: .black.opacity(SodaElevation.cardShadowOpacity), radius: SodaElevation.cardShadowRadius, y: SodaElevation.cardShadowY) }
 }
 struct SodaEmptyState: View {
     @Environment(\.sodaPalette) private var sodaPalette
@@ -296,7 +296,7 @@ struct SodaQuickAction: View {
                 Image(systemName: icon).font(.headline.weight(.semibold))
                     .foregroundStyle(emphasized ? sodaOnAccent : sodaColor)
                     .frame(width: 38, height: 38)
-                    .background(emphasized ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaTheme.accentSoft.opacity(scheme == .dark ? 0.22 : 0.75)),
+                    .background(emphasized ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaThemeTokens.accentSoft.opacity(scheme == .dark ? 0.22 : 0.75)),
                                 in: RoundedRectangle(cornerRadius: SodaRadius.control, style: .continuous))
                 Spacer()
                 if let count {
@@ -311,10 +311,10 @@ struct SodaQuickAction: View {
         }
         .padding(SodaSpacing.lg)
         .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-        .background(SodaTheme.card(scheme).opacity(0.88),
+        .background(SodaThemeTokens.card(scheme).opacity(0.88),
                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-            .strokeBorder(SodaTheme.separator(scheme), lineWidth: 0.5))
+            .strokeBorder(SodaThemeTokens.separator(scheme), lineWidth: 0.5))
         .contentShape(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
     }
 }
@@ -332,8 +332,8 @@ struct SodaChip: View {
         }
         .foregroundStyle(selected ? sodaOnAccent : .primary)
         .padding(.horizontal, 14).frame(minHeight: SodaLayout.touchTarget)
-        .background(selected ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaTheme.card(scheme).opacity(0.9)), in: Capsule())
-        .overlay(Capsule().strokeBorder(selected ? Color.clear : SodaTheme.separator(scheme), lineWidth: 0.5))
+        .background(selected ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaThemeTokens.card(scheme).opacity(0.9)), in: Capsule())
+        .overlay(Capsule().strokeBorder(selected ? Color.clear : SodaThemeTokens.separator(scheme), lineWidth: 0.5))
     }
 }
 
@@ -359,10 +359,10 @@ struct SodaResultCard: View {
             Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
         }
         .padding(SodaSpacing.md)
-        .background(SodaTheme.card(scheme).opacity(0.88),
+        .background(SodaThemeTokens.card(scheme).opacity(0.88),
                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-            .strokeBorder(SodaTheme.separator(scheme), lineWidth: 0.5))
+            .strokeBorder(SodaThemeTokens.separator(scheme), lineWidth: 0.5))
         .contentShape(Rectangle())
     }
 }
@@ -537,14 +537,14 @@ struct SodaButton: View {
         case .primary: return AnyShapeStyle(sodaGradient)
         case .destructive: return AnyShapeStyle(Color.red.opacity(0.88))
         case .secondary:
-            return AnyShapeStyle(SodaTheme.card(scheme).opacity(0.92))
+            return AnyShapeStyle(SodaThemeTokens.card(scheme).opacity(0.92))
         case .ghost: return AnyShapeStyle(Color.primary.opacity(0.05))
         }
     }
     private var border: Color {
         switch kind {
         case .primary, .destructive: return .white.opacity(0.28)
-        case .secondary, .ghost: return SodaTheme.separator(scheme)
+        case .secondary, .ghost: return SodaThemeTokens.separator(scheme)
         }
     }
 }
@@ -572,7 +572,7 @@ struct SodaIconButton: View {
                             .shadow(color: sodaColor.opacity(0.26),
                                     radius: 10, y: 4)
                     } else if isActive {
-                        Circle().fill(SodaTheme.accentSoft
+                        Circle().fill(SodaThemeTokens.accentSoft
                             .opacity(scheme == .dark ? 0.28 : 0.85))
                     }
                 }
@@ -646,7 +646,7 @@ struct SodaBadge: View {
             .foregroundStyle(sodaAccentText)
             .padding(.horizontal, SodaSpacing.sm)
             .padding(.vertical, SodaSpacing.xs)
-            .background(SodaTheme.accentSoft
+            .background(SodaThemeTokens.accentSoft
                             .opacity(scheme == .dark ? 0.28 : 0.85),
                         in: Capsule())
             .accessibilityHidden(true)
@@ -732,13 +732,13 @@ struct SodaSearchField: View {
             }
             .padding(.leading, SodaSpacing.lg)
             .frame(minHeight: 48)
-            .background(SodaTheme.card(scheme).opacity(0.92),
+            .background(SodaThemeTokens.card(scheme).opacity(0.92),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card,
                                              style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: SodaRadius.card,
                                       style: .continuous)
                 .strokeBorder(focused ? sodaColor.opacity(0.45)
-                              : SodaTheme.separator(scheme),
+                              : SodaThemeTokens.separator(scheme),
                               lineWidth: focused ? 1 : SodaElevation.hairline))
             .shadow(color: .black.opacity(SodaElevation.cardShadowOpacity),
                     radius: SodaElevation.cardShadowRadius,
@@ -813,8 +813,8 @@ struct SodaSegmentedControl: View {
             }
         }
         .padding(SodaSpacing.xs)
-        .background(SodaTheme.card(scheme).opacity(0.85), in: Capsule())
-        .overlay(Capsule().strokeBorder(SodaTheme.separator(scheme),
+        .background(SodaThemeTokens.card(scheme).opacity(0.85), in: Capsule())
+        .overlay(Capsule().strokeBorder(SodaThemeTokens.separator(scheme),
                                         lineWidth: SodaElevation.hairline))
     }
 }
