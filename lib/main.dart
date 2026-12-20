@@ -34,11 +34,11 @@ enum Line { one, two, three, local }
 
 extension LineName on Line {
   String get label => switch (this) {
-        Line.one => '线路一',
-        Line.two => '线路二',
-        Line.three => '线路三',
-        Line.local => '本地',
-      };
+    Line.one => '线路一',
+    Line.two => '线路二',
+    Line.three => '线路三',
+    Line.local => '本地',
+  };
 }
 
 class Song {
@@ -71,50 +71,53 @@ class Song {
   }
 
   Map<String, dynamic> toJson() => {
-        'name': name,
-        'artist': artist,
-        'album': album,
-        'cover': cover,
-        'durationMS': durationMS,
-        'line': line.name,
-        'handle': handle,
-        'numericID': numericID,
-        'localPath': localPath,
-      };
+    'name': name,
+    'artist': artist,
+    'album': album,
+    'cover': cover,
+    'durationMS': durationMS,
+    'line': line.name,
+    'handle': handle,
+    'numericID': numericID,
+    'localPath': localPath,
+  };
 
   factory Song.fromJson(Map<String, dynamic> j) => Song(
-        name: j['name'] as String? ?? '',
-        artist: j['artist'] as String? ?? '',
-        album: j['album'] as String? ?? '',
-        cover: j['cover'] as String?,
-        durationMS: (j['durationMS'] as num?)?.toInt() ?? 0,
-        line: Line.values.firstWhere(
-          (e) => e.name == j['line'],
-          orElse: () => Line.local,
-        ),
-        handle: j['handle'] as String? ?? '',
-        numericID: j['numericID'] as String?,
-        localPath: j['localPath'] as String?,
-      );
+    name: j['name'] as String? ?? '',
+    artist: j['artist'] as String? ?? '',
+    album: j['album'] as String? ?? '',
+    cover: j['cover'] as String?,
+    durationMS: (j['durationMS'] as num?)?.toInt() ?? 0,
+    line: Line.values.firstWhere(
+      (e) => e.name == j['line'],
+      orElse: () => Line.local,
+    ),
+    handle: j['handle'] as String? ?? '',
+    numericID: j['numericID'] as String?,
+    localPath: j['localPath'] as String?,
+  );
 }
 
 class Playlist {
   Playlist({required this.id, required this.name, List<Song>? songs})
-      : songs = songs ?? [];
+    : songs = songs ?? [];
   String id;
   String name;
   List<Song> songs;
 
-  Map<String, dynamic> toJson() =>
-      {'id': id, 'name': name, 'songs': songs.map((s) => s.toJson()).toList()};
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'songs': songs.map((s) => s.toJson()).toList(),
+  };
 
   factory Playlist.fromJson(Map<String, dynamic> j) => Playlist(
-        id: j['id'] as String? ?? '',
-        name: j['name'] as String? ?? '',
-        songs: ((j['songs'] as List?) ?? [])
-            .map((e) => Song.fromJson(Map<String, dynamic>.from(e as Map)))
-            .toList(),
-      );
+    id: j['id'] as String? ?? '',
+    name: j['name'] as String? ?? '',
+    songs: ((j['songs'] as List?) ?? [])
+        .map((e) => Song.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList(),
+  );
 }
 
 class LyricLine {
@@ -128,21 +131,23 @@ enum Quality { master, hires, lossless, high, standard }
 
 extension QualityName on Quality {
   String get label => switch (this) {
-        Quality.master => '母带',
-        Quality.hires => 'Hi-Res',
-        Quality.lossless => '无损',
-        Quality.high => '高音质',
-        Quality.standard => '标准',
-      };
+    Quality.master => '母带',
+    Quality.hires => 'Hi-Res',
+    Quality.lossless => '无损',
+    Quality.high => '高音质',
+    Quality.standard => '标准',
+  };
   String get detail => switch (this) {
-        Quality.master => '超清母带',
-        Quality.hires => 'FLAC 24bit',
-        Quality.lossless => 'FLAC 无损',
-        Quality.high => '320k',
-        Quality.standard => '128k',
-      };
+    Quality.master => '超清母带',
+    Quality.hires => 'FLAC 24bit',
+    Quality.lossless => 'FLAC 无损',
+    Quality.high => '320k',
+    Quality.standard => '128k',
+  };
   bool get isLossless =>
-      this == Quality.master || this == Quality.hires || this == Quality.lossless;
+      this == Quality.master ||
+      this == Quality.hires ||
+      this == Quality.lossless;
 }
 
 // -------------------------------- API --------------------------------------
@@ -151,11 +156,13 @@ class Api {
   static const _wyHeaders = {'Referer': 'https://music.163.com/'};
   static const _txHeaders = {'Referer': 'https://y.qq.com/'};
 
-  static Future<dynamic> _json(Uri url,
-      {Map<String, String>? headers,
-      String method = 'GET',
-      Object? body,
-      Duration timeout = const Duration(seconds: 6)}) async {
+  static Future<dynamic> _json(
+    Uri url, {
+    Map<String, String>? headers,
+    String method = 'GET',
+    Object? body,
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
     final req = http.Request(method, url);
     if (headers != null) req.headers.addAll(headers);
     if (body != null) req.body = body is String ? body : jsonEncode(body);
@@ -190,31 +197,35 @@ class Api {
   }
 
   static Future<List<Song>> _netease(String keyword) async {
-    final url = Uri.parse('https://music.163.com/api/cloudsearch/pc')
-        .replace(queryParameters: {
-      's': keyword,
-      'type': '1',
-      'offset': '0',
-      'limit': '30',
-    });
+    final url = Uri.parse('https://music.163.com/api/cloudsearch/pc').replace(
+      queryParameters: {
+        's': keyword,
+        'type': '1',
+        'offset': '0',
+        'limit': '30',
+      },
+    );
     final json = _m(await _json(url, headers: _wyHeaders));
-    return _l(_m(json['result'])['songs']).map((raw) {
-      final item = _m(raw);
-      final album = _m(item['album'] ?? item['al']);
-      final artists = _l(item['artists'] ?? item['ar'])
-          .map((a) => _s(_m(a)['name']))
-          .join(' / ');
-      final pic = _s(album['picUrl']);
-      return Song(
-        name: _s(item['name']),
-        artist: artists,
-        album: _s(album['name']),
-        cover: pic.isEmpty ? null : pic,
-        durationMS: _i(item['duration'] ?? item['dt']),
-        line: Line.one,
-        handle: _s(item['id']),
-      );
-    }).where((s) => s.handle.isNotEmpty && s.name.isNotEmpty).toList();
+    return _l(_m(json['result'])['songs'])
+        .map((raw) {
+          final item = _m(raw);
+          final album = _m(item['album'] ?? item['al']);
+          final artists = _l(
+            item['artists'] ?? item['ar'],
+          ).map((a) => _s(_m(a)['name'])).join(' / ');
+          final pic = _s(album['picUrl']);
+          return Song(
+            name: _s(item['name']),
+            artist: artists,
+            album: _s(album['name']),
+            cover: pic.isEmpty ? null : pic,
+            durationMS: _i(item['duration'] ?? item['dt']),
+            line: Line.one,
+            handle: _s(item['id']),
+          );
+        })
+        .where((s) => s.handle.isNotEmpty && s.name.isNotEmpty)
+        .toList();
   }
 
   static Future<List<Song>> _qq(String keyword) async {
@@ -245,68 +256,80 @@ class Api {
         },
       },
     };
-    final json = _m(await _json(
-      Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
-      method: 'POST',
-      body: payload,
-      headers: const {
-        'Content-Type': 'application/json',
-        'User-Agent': 'okhttp/3.14.9',
-        'Referer': 'https://y.qq.com/',
-        'Cookie': 'tmeLoginType=-1',
-      },
-    ));
+    final json = _m(
+      await _json(
+        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        method: 'POST',
+        body: payload,
+        headers: const {
+          'Content-Type': 'application/json',
+          'User-Agent': 'okhttp/3.14.9',
+          'Referer': 'https://y.qq.com/',
+          'Cookie': 'tmeLoginType=-1',
+        },
+      ),
+    );
     final list = _l(_m(_m(_m(json['req_0'])['data'])['body'])['item_song']);
-    return list.map((raw) {
-      final item = _m(raw);
-      final album = _m(item['album']);
-      final albumMid = _s(album['mid']);
-      final name = _s(item['name']).isEmpty ? _s(item['title']) : _s(item['name']);
-      return Song(
-        name: name,
-        artist: _l(item['singer']).map((a) => _s(_m(a)['name'])).join(' / '),
-        album: _s(album['name']),
-        cover: albumMid.isEmpty
-            ? null
-            : 'https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumMid.jpg',
-        durationMS: _i(item['interval']) * 1000,
-        line: Line.two,
-        handle: _s(item['mid']),
-        numericID: _s(item['id']),
-      );
-    }).where((s) => s.handle.isNotEmpty && s.name.isNotEmpty).toList();
+    return list
+        .map((raw) {
+          final item = _m(raw);
+          final album = _m(item['album']);
+          final albumMid = _s(album['mid']);
+          final name = _s(item['name']).isEmpty
+              ? _s(item['title'])
+              : _s(item['name']);
+          return Song(
+            name: name,
+            artist: _l(
+              item['singer'],
+            ).map((a) => _s(_m(a)['name'])).join(' / '),
+            album: _s(album['name']),
+            cover: albumMid.isEmpty
+                ? null
+                : 'https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumMid.jpg',
+            durationMS: _i(item['interval']) * 1000,
+            line: Line.two,
+            handle: _s(item['mid']),
+            numericID: _s(item['id']),
+          );
+        })
+        .where((s) => s.handle.isNotEmpty && s.name.isNotEmpty)
+        .toList();
   }
 
   static Future<List<Song>> _kugou(String keyword) async {
     final url = Uri.parse('https://songsearch.kugou.com/song_search_v2')
-        .replace(queryParameters: {
-      'keyword': keyword,
-      'page': '1',
-      'pagesize': '30',
-    });
+        .replace(
+          queryParameters: {'keyword': keyword, 'page': '1', 'pagesize': '30'},
+        );
     final json = _m(await _json(url));
-    return _l(_m(json['data'])['lists']).map((raw) {
-      final item = _m(raw);
-      final cover = _s(item['Image']).replaceAll('{size}', '400');
-      return Song(
-        name: _s(item['SongName']),
-        artist: _s(item['SingerName']),
-        album: _s(item['AlbumName']),
-        cover: cover.isEmpty ? null : cover,
-        durationMS: _i(item['Duration']) * 1000,
-        line: Line.three,
-        handle: _s(item['FileHash']),
-      );
-    }).where((s) => s.handle.isNotEmpty && s.name.isNotEmpty).toList();
+    return _l(_m(json['data'])['lists'])
+        .map((raw) {
+          final item = _m(raw);
+          final cover = _s(item['Image']).replaceAll('{size}', '400');
+          return Song(
+            name: _s(item['SongName']),
+            artist: _s(item['SingerName']),
+            album: _s(item['AlbumName']),
+            cover: cover.isEmpty ? null : cover,
+            durationMS: _i(item['Duration']) * 1000,
+            line: Line.three,
+            handle: _s(item['FileHash']),
+          );
+        })
+        .where((s) => s.handle.isNotEmpty && s.name.isNotEmpty)
+        .toList();
   }
 
   static Future<List<String>> hotSearch() async {
     try {
-      final json = _m(await _json(
-        Uri.parse('https://music.163.com/api/search/hot'),
-        headers: _wyHeaders,
-        timeout: const Duration(seconds: 5),
-      ));
+      final json = _m(
+        await _json(
+          Uri.parse('https://music.163.com/api/search/hot'),
+          headers: _wyHeaders,
+          timeout: const Duration(seconds: 5),
+        ),
+      );
       return _l(_m(json['result'])['hots'])
           .map((e) => _s(_m(e)['first']))
           .where((e) => e.isNotEmpty)
@@ -331,8 +354,11 @@ class Api {
       case Line.two:
         return _resolveQq(song, quality);
       case Line.three:
-        return _parser('kg', song.handle,
-            quality == Quality.master ? 'jymaster' : 'lossless');
+        return _parser(
+          'kg',
+          song.handle,
+          quality == Quality.master ? 'jymaster' : 'lossless',
+        );
       case Line.local:
         throw Exception('本地文件不存在');
     }
@@ -341,8 +367,11 @@ class Api {
   static Future<String> _resolveWy(String id, Quality quality) async {
     final attempts = quality.isLossless
         ? [
-            () => _parser('wy', id,
-                quality == Quality.master ? 'jymaster' : 'lossless'),
+            () => _parser(
+              'wy',
+              id,
+              quality == Quality.master ? 'jymaster' : 'lossless',
+            ),
             () => _mirrorWy(id),
           ]
         : [() => _mirrorWy(id), () => _parser('wy', id, 'lossless')];
@@ -358,14 +387,17 @@ class Api {
   }
 
   static Future<String> _mirrorWy(String id) async {
-    final url = Uri.parse('https://music-api.gdstudio.xyz/api.php')
-        .replace(queryParameters: {
-      'types': 'url',
-      'source': 'netease',
-      'id': id,
-      'br': '320',
-    });
-    final json = _m(await _json(url, timeout: const Duration(milliseconds: 4500)));
+    final url = Uri.parse('https://music-api.gdstudio.xyz/api.php').replace(
+      queryParameters: {
+        'types': 'url',
+        'source': 'netease',
+        'id': id,
+        'br': '320',
+      },
+    );
+    final json = _m(
+      await _json(url, timeout: const Duration(milliseconds: 4500)),
+    );
     final address = _s(json['url']);
     if (address.isEmpty || _i(json['br']) <= 0) {
       throw Exception('解析线路没有给出播放地址');
@@ -373,14 +405,19 @@ class Api {
     return address.replaceFirst('http://', 'https://');
   }
 
-  static Future<String> _parser(String platform, String id, String level) async {
+  static Future<String> _parser(
+    String platform,
+    String id,
+    String level,
+  ) async {
     const hosts = ['music.haitangw.cc', 'musicapi.haitangw.net'];
     final path = platform == 'kg' ? 'kg_song_kw.php' : 'wy_song_kw.php';
     Object? last;
     for (final host in hosts) {
       try {
-        final url = Uri.parse('https://$host/music/$path')
-            .replace(queryParameters: {'type': 'json', 'id': id, 'level': level});
+        final url = Uri.parse(
+          'https://$host/music/$path',
+        ).replace(queryParameters: {'type': 'json', 'id': id, 'level': level});
         final json = _m(await _json(url, timeout: const Duration(seconds: 4)));
         final data = _m(json['data']);
         final address = _s(data['url']);
@@ -409,11 +446,16 @@ class Api {
     Object? last;
     for (final tier in ladder[quality]!) {
       try {
-        final url = Uri.parse('https://api.vkeys.cn/music/tencent/song/link')
-            .replace(queryParameters: {'id': id, 'quality': tier});
-        final json = _m(await _json(url,
+        final url = Uri.parse(
+          'https://api.vkeys.cn/music/tencent/song/link',
+        ).replace(queryParameters: {'id': id, 'quality': tier});
+        final json = _m(
+          await _json(
+            url,
             headers: const {'User-Agent': 'Mozilla/5.0'},
-            timeout: const Duration(seconds: 9)));
+            timeout: const Duration(seconds: 9),
+          ),
+        );
         final address = _s(_m(json['data'])['url']);
         if (address.isEmpty) throw Exception('解析线路没有给出播放地址');
         return address.replaceFirst('http://', 'https://');
@@ -443,13 +485,26 @@ class Api {
   }
 
   static Future<List<LyricLine>> _wyLyrics(String id) async {
-    final url = Uri.parse('https://music.163.com/api/song/lyric/v1')
-        .replace(queryParameters: {
-      'id': id, 'cp': 'false', 'lv': '0', 'kv': '0',
-      'tv': '0', 'rv': '0', 'yv': '0', 'ytv': '0', 'yrv': '0',
-    });
-    final json = _m(await _json(url, headers: _wyHeaders,
-        timeout: const Duration(seconds: 8)));
+    final url = Uri.parse('https://music.163.com/api/song/lyric/v1').replace(
+      queryParameters: {
+        'id': id,
+        'cp': 'false',
+        'lv': '0',
+        'kv': '0',
+        'tv': '0',
+        'rv': '0',
+        'yv': '0',
+        'ytv': '0',
+        'yrv': '0',
+      },
+    );
+    final json = _m(
+      await _json(
+        url,
+        headers: _wyHeaders,
+        timeout: const Duration(seconds: 8),
+      ),
+    );
     final lrc = _s(_m(json['lrc'])['lyric']);
     var trans = _s(_m(json['ytlrc'])['lyric']);
     if (trans.isEmpty) trans = _s(_m(json['tlyric'])['lyric']);
@@ -457,12 +512,24 @@ class Api {
   }
 
   static Future<List<LyricLine>> _qqLyrics(String mid) async {
-    final url = Uri.parse('https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg')
-        .replace(queryParameters: {
-      'songmid': mid, 'format': 'json', 'nobase64': '1', 'g_tk': '5381',
-    });
-    final json = _m(await _json(url, headers: _txHeaders,
-        timeout: const Duration(seconds: 8)));
+    final url =
+        Uri.parse(
+          'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg',
+        ).replace(
+          queryParameters: {
+            'songmid': mid,
+            'format': 'json',
+            'nobase64': '1',
+            'g_tk': '5381',
+          },
+        );
+    final json = _m(
+      await _json(
+        url,
+        headers: _txHeaders,
+        timeout: const Duration(seconds: 8),
+      ),
+    );
     return parseLrc(_s(json['lyric']), _s(json['trans']));
   }
 
@@ -506,28 +573,38 @@ class Api {
 
   static Future<Playlist> importPlaylist(String text) async {
     final trimmed = text.trim();
-    final idMatch = RegExp(r'(?<![A-Za-z])id=(\d+)').firstMatch(trimmed) ??
+    final idMatch =
+        RegExp(r'(?<![A-Za-z])id=(\d+)').firstMatch(trimmed) ??
         RegExp(r'playlist/(\d+)').firstMatch(trimmed);
     if (trimmed.contains('music.163.com') && idMatch != null) {
-      final url = Uri.parse('https://music.163.com/api/v6/playlist/detail')
-          .replace(queryParameters: {'id': idMatch.group(1)!});
-      final json = _m(await _json(url, headers: _wyHeaders,
-          timeout: const Duration(seconds: 8)));
+      final url = Uri.parse(
+        'https://music.163.com/api/v6/playlist/detail',
+      ).replace(queryParameters: {'id': idMatch.group(1)!});
+      final json = _m(
+        await _json(
+          url,
+          headers: _wyHeaders,
+          timeout: const Duration(seconds: 8),
+        ),
+      );
       final playlist = _m(json['playlist']);
-      final songs = _l(playlist['tracks']).map((raw) {
-        final item = _m(raw);
-        final album = _m(item['al']);
-        final pic = _s(album['picUrl']);
-        return Song(
-          name: _s(item['name']),
-          artist: _l(item['ar']).map((a) => _s(_m(a)['name'])).join(' / '),
-          album: _s(album['name']),
-          cover: pic.isEmpty ? null : pic,
-          durationMS: _i(item['dt']),
-          line: Line.one,
-          handle: _s(item['id']),
-        );
-      }).where((s) => s.handle.isNotEmpty).toList();
+      final songs = _l(playlist['tracks'])
+          .map((raw) {
+            final item = _m(raw);
+            final album = _m(item['al']);
+            final pic = _s(album['picUrl']);
+            return Song(
+              name: _s(item['name']),
+              artist: _l(item['ar']).map((a) => _s(_m(a)['name'])).join(' / '),
+              album: _s(album['name']),
+              cover: pic.isEmpty ? null : pic,
+              durationMS: _i(item['dt']),
+              line: Line.one,
+              handle: _s(item['id']),
+            );
+          })
+          .where((s) => s.handle.isNotEmpty)
+          .toList();
       return Playlist(
         id: '${DateTime.now().millisecondsSinceEpoch}',
         name: _s(playlist['name']).isEmpty ? '导入歌单' : _s(playlist['name']),
@@ -564,12 +641,17 @@ class Store extends ChangeNotifier {
         playlists = ((j['playlists'] as List?) ?? [])
             .map((e) => Playlist.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList();
-        searchHistory =
-            ((j['history'] as List?) ?? []).map((e) => '$e').toList();
-        quality = Quality.values.firstWhere((e) => e.name == j['quality'],
-            orElse: () => Quality.master);
-        themeMode = ThemeMode.values.firstWhere((e) => e.name == j['theme'],
-            orElse: () => ThemeMode.system);
+        searchHistory = ((j['history'] as List?) ?? [])
+            .map((e) => '$e')
+            .toList();
+        quality = Quality.values.firstWhere(
+          (e) => e.name == j['quality'],
+          orElse: () => Quality.master,
+        );
+        themeMode = ThemeMode.values.firstWhere(
+          (e) => e.name == j['theme'],
+          orElse: () => ThemeMode.system,
+        );
         ambient = (j['ambient'] as num?)?.toDouble() ?? 0.35;
         showTranslation = j['translation'] as bool? ?? true;
       } catch (_) {
@@ -587,17 +669,18 @@ class Store extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
-          _key,
-          jsonEncode({
-            'liked': liked.map((s) => s.toJson()).toList(),
-            'recent': recent.map((s) => s.toJson()).toList(),
-            'playlists': playlists.map((p) => p.toJson()).toList(),
-            'history': searchHistory,
-            'quality': quality.name,
-            'theme': themeMode.name,
-            'ambient': ambient,
-            'translation': showTranslation,
-          }));
+        _key,
+        jsonEncode({
+          'liked': liked.map((s) => s.toJson()).toList(),
+          'recent': recent.map((s) => s.toJson()).toList(),
+          'playlists': playlists.map((p) => p.toJson()).toList(),
+          'history': searchHistory,
+          'quality': quality.name,
+          'theme': themeMode.name,
+          'ambient': ambient,
+          'translation': showTranslation,
+        }),
+      );
       saveError = null;
     } catch (e) {
       saveError = '资料库保存失败：$e';
@@ -649,7 +732,8 @@ class PlayerCtl extends ChangeNotifier {
     });
     _player.playerStateStream.listen((state) {
       playing = state.playing;
-      buffering = state.processingState == ProcessingState.buffering ||
+      buffering =
+          state.processingState == ProcessingState.buffering ||
           state.processingState == ProcessingState.loading;
       if (state.processingState == ProcessingState.completed) {
         _onCompleted();
@@ -781,8 +865,10 @@ class PlayerCtl extends ChangeNotifier {
     final dir = await getApplicationDocumentsDirectory();
     final folder = Directory('${dir.path}/Downloads');
     await folder.create(recursive: true);
-    final safe = '${song.name} - ${song.artist}'
-        .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    final safe = '${song.name} - ${song.artist}'.replaceAll(
+      RegExp(r'[\\/:*?"<>|]'),
+      '_',
+    );
     final file = File('${folder.path}/$safe.audio');
     final res = await http.get(Uri.parse(address));
     if (res.statusCode != 200) throw Exception('下载失败');
@@ -918,15 +1004,19 @@ class Cover extends StatelessWidget {
           gradient: LinearGradient(colors: [sodaLight, sodaDeep]),
         ),
         child: url == null
-            ? Icon(CupertinoIcons.music_note,
-                color: Colors.white, size: size * 0.45)
+            ? Icon(
+                CupertinoIcons.music_note,
+                color: Colors.white,
+                size: size * 0.45,
+              )
             : Image.network(
                 url!,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => Icon(
-                    CupertinoIcons.music_note,
-                    color: Colors.white,
-                    size: size * 0.45),
+                  CupertinoIcons.music_note,
+                  color: Colors.white,
+                  size: size * 0.45,
+                ),
               ),
       ),
     );
@@ -968,9 +1058,12 @@ class SongRow extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant),
       ),
-      trailing: trailing ??
-          Text(song.durationText,
-              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+      trailing:
+          trailing ??
+          Text(
+            song.durationText,
+            style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+          ),
       onTap: onTap,
     );
   }
@@ -1028,8 +1121,9 @@ class _SodaAppState extends State<SodaApp> {
       useMaterial3: true,
       brightness: brightness,
       colorScheme: scheme,
-      scaffoldBackgroundColor:
-          dark ? const Color(0xFF101112) : const Color(0xFFF6F5F2),
+      scaffoldBackgroundColor: dark
+          ? const Color(0xFF101112)
+          : const Color(0xFFF6F5F2),
       fontFamilyFallback: const ['Microsoft YaHei UI', 'PingFang SC'],
     );
   }
@@ -1065,7 +1159,8 @@ class _ShellState extends State<Shell> {
                 Positioned.fill(
                   child: Padding(
                     padding: EdgeInsets.only(
-                        bottom: widget.player.current == null ? 96 : 168),
+                      bottom: widget.player.current == null ? 96 : 168,
+                    ),
                     child: IndexedStack(index: tab, children: pages),
                   ),
                 ),
@@ -1083,7 +1178,9 @@ class _ShellState extends State<Shell> {
                       Glass(
                         radius: 999,
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 8),
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceAround,
                           children: [
@@ -1125,12 +1222,14 @@ class _ShellState extends State<Shell> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(icon, size: 23, color: color),
-            Text(label,
-                style: TextStyle(
-                    fontSize: 11,
-                    color: color,
-                    fontWeight:
-                        selected ? FontWeight.w700 : FontWeight.w500)),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                color: color,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
           ],
         ),
       ),
@@ -1170,19 +1269,24 @@ class MiniPlayer extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(song.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 15, fontWeight: FontWeight.w700)),
-                  Text(song.artist,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .onSurfaceVariant)),
+                  Text(
+                    song.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    song.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                   const SizedBox(height: 5),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(999),
@@ -1206,8 +1310,8 @@ class MiniPlayer extends StatelessWidget {
                 player.buffering
                     ? CupertinoIcons.hourglass
                     : player.playing
-                        ? CupertinoIcons.pause_fill
-                        : CupertinoIcons.play_fill,
+                    ? CupertinoIcons.pause_fill
+                    : CupertinoIcons.play_fill,
                 size: 28,
               ),
             ),
@@ -1236,14 +1340,18 @@ class PageHeader extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title,
-              style:
-                  const TextStyle(fontSize: 32, fontWeight: FontWeight.w800)),
+          Text(
+            title,
+            style: const TextStyle(fontSize: 32, fontWeight: FontWeight.w800),
+          ),
           if (subtitle != null)
-            Text(subtitle!,
-                style: TextStyle(
-                    fontSize: 14,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant)),
+            Text(
+              subtitle!,
+              style: TextStyle(
+                fontSize: 14,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
         ],
       ),
     );
@@ -1261,8 +1369,13 @@ class RoamPage extends StatelessWidget {
       animation: Listenable.merge([store, player]),
       builder: (context, _) {
         final hour = DateTime.now().hour;
-        final greeting =
-            hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
+        final greeting = hour < 6
+            ? '夜深了'
+            : hour < 12
+            ? '早上好'
+            : hour < 18
+            ? '下午好'
+            : '晚上好';
         return ListView(
           children: [
             PageHeader(title: greeting, subtitle: '想听什么，搜一下就有'),
@@ -1279,28 +1392,39 @@ class RoamPage extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text('继续播放',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: sodaRed,
-                                    fontWeight: FontWeight.w700)),
-                            Text(player.current!.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    fontSize: 18, fontWeight: FontWeight.w700)),
-                            Text(player.current!.artist,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis),
+                            const Text(
+                              '继续播放',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: sodaRed,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              player.current!.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              player.current!.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ],
                         ),
                       ),
                       IconButton.filled(
                         style: IconButton.styleFrom(backgroundColor: sodaRed),
                         onPressed: player.toggle,
-                        icon: Icon(player.playing
-                            ? CupertinoIcons.pause_fill
-                            : CupertinoIcons.play_fill),
+                        icon: Icon(
+                          player.playing
+                              ? CupertinoIcons.pause_fill
+                              : CupertinoIcons.play_fill,
+                        ),
                       ),
                     ],
                   ),
@@ -1309,9 +1433,10 @@ class RoamPage extends StatelessWidget {
             if (store.recent.isNotEmpty) ...[
               const Padding(
                 padding: EdgeInsets.fromLTRB(20, 24, 20, 8),
-                child: Text('最近播放',
-                    style:
-                        TextStyle(fontSize: 21, fontWeight: FontWeight.w800)),
+                child: Text(
+                  '最近播放',
+                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                ),
               ),
               SizedBox(
                 height: 150,
@@ -1331,19 +1456,25 @@ class RoamPage extends StatelessWidget {
                           children: [
                             Cover(url: song.cover, size: 104, radius: 18),
                             const SizedBox(height: 6),
-                            Text(song.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w600)),
-                            Text(song.artist,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant)),
+                            Text(
+                              song.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              song.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -1355,9 +1486,10 @@ class RoamPage extends StatelessWidget {
             if (store.liked.isNotEmpty) ...[
               const Padding(
                 padding: EdgeInsets.fromLTRB(20, 16, 20, 4),
-                child: Text('我喜欢的音乐',
-                    style:
-                        TextStyle(fontSize: 21, fontWeight: FontWeight.w800)),
+                child: Text(
+                  '我喜欢的音乐',
+                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                ),
               ),
               for (var i = 0; i < min(store.liked.length, 10); i++)
                 SongRow(
@@ -1373,12 +1505,19 @@ class RoamPage extends StatelessWidget {
                   padding: EdgeInsets.all(24),
                   child: Column(
                     children: [
-                      Icon(CupertinoIcons.music_note_2,
-                          size: 44, color: sodaRed),
+                      Icon(
+                        CupertinoIcons.music_note_2,
+                        size: 44,
+                        color: sodaRed,
+                      ),
                       SizedBox(height: 12),
-                      Text('还没有播放记录',
-                          style: TextStyle(
-                              fontSize: 18, fontWeight: FontWeight.w700)),
+                      Text(
+                        '还没有播放记录',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                       SizedBox(height: 6),
                       Text('去搜索里找一首歌，播放后会出现在这里'),
                     ],
@@ -1478,8 +1617,10 @@ class _SearchPageState extends State<SearchPage> {
               ),
               onChanged: (value) {
                 debounce?.cancel();
-                debounce = Timer(const Duration(milliseconds: 450),
-                    () => runSearch(value));
+                debounce = Timer(
+                  const Duration(milliseconds: 450),
+                  () => runSearch(value),
+                );
               },
               onSubmitted: runSearch,
             ),
@@ -1490,106 +1631,117 @@ class _SearchPageState extends State<SearchPage> {
           child: loading
               ? const Center(child: CircularProgressIndicator(color: sodaRed))
               : results.isNotEmpty
-                  ? ListView.builder(
-                      itemCount: results.length,
-                      itemBuilder: (context, i) => SongRow(
-                        song: results[i],
-                        playing:
-                            widget.player.current?.id == results[i].id,
-                        onTap: () => widget.player.playQueue(results, i),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(results[i].line.label,
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .onSurfaceVariant)),
-                            IconButton(
-                              icon: Icon(
-                                widget.store.isLiked(results[i])
-                                    ? CupertinoIcons.heart_fill
-                                    : CupertinoIcons.heart,
-                                color: widget.store.isLiked(results[i])
-                                    ? sodaRed
-                                    : null,
-                                size: 20,
-                              ),
-                              onPressed: () =>
-                                  setState(() => widget.store.toggleLiked(results[i])),
-                            ),
-                          ],
-                        ),
-                      ),
-                    )
-                  : ListView(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
+              ? ListView.builder(
+                  itemCount: results.length,
+                  itemBuilder: (context, i) => SongRow(
+                    song: results[i],
+                    playing: widget.player.current?.id == results[i].id,
+                    onTap: () => widget.player.playQueue(results, i),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (error != null)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 24),
-                            child: Center(child: Text(error!)),
+                        Text(
+                          results[i].line.label,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                           ),
-                        if (widget.store.searchHistory.isNotEmpty) ...[
-                          Row(
-                            children: [
-                              const Text('搜索历史',
-                                  style: TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w800)),
-                              const Spacer(),
-                              TextButton(
-                                onPressed: () => setState(() {
-                                  widget.store.searchHistory = [];
-                                  widget.store.save();
-                                }),
-                                child: const Text('清空'),
-                              ),
-                            ],
+                        ),
+                        IconButton(
+                          icon: Icon(
+                            widget.store.isLiked(results[i])
+                                ? CupertinoIcons.heart_fill
+                                : CupertinoIcons.heart,
+                            color: widget.store.isLiked(results[i])
+                                ? sodaRed
+                                : null,
+                            size: 20,
                           ),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final word in widget.store.searchHistory)
-                                ActionChip(
-                                  label: Text(word),
-                                  onPressed: () {
-                                    controller.text = word;
-                                    runSearch(word);
-                                  },
-                                ),
-                            ],
+                          onPressed: () => setState(
+                            () => widget.store.toggleLiked(results[i]),
                           ),
-                          const SizedBox(height: 20),
-                        ],
-                        if (hot.isNotEmpty) ...[
-                          const Text('热门搜索',
-                              style: TextStyle(
-                                  fontSize: 18, fontWeight: FontWeight.w800)),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final word in hot)
-                                ActionChip(
-                                  avatar: const Icon(
-                                      CupertinoIcons.flame_fill,
-                                      size: 16,
-                                      color: sodaRed),
-                                  label: Text(word),
-                                  onPressed: () {
-                                    controller.text = word;
-                                    runSearch(word);
-                                  },
-                                ),
-                            ],
-                          ),
-                        ],
+                        ),
                       ],
                     ),
+                  ),
+                )
+              : ListView(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  children: [
+                    if (error != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Center(child: Text(error!)),
+                      ),
+                    if (widget.store.searchHistory.isNotEmpty) ...[
+                      Row(
+                        children: [
+                          const Text(
+                            '搜索历史',
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const Spacer(),
+                          TextButton(
+                            onPressed: () => setState(() {
+                              widget.store.searchHistory = [];
+                              widget.store.save();
+                            }),
+                            child: const Text('清空'),
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final word in widget.store.searchHistory)
+                            ActionChip(
+                              label: Text(word),
+                              onPressed: () {
+                                controller.text = word;
+                                runSearch(word);
+                              },
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 20),
+                    ],
+                    if (hot.isNotEmpty) ...[
+                      const Text(
+                        '热门搜索',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final word in hot)
+                            ActionChip(
+                              avatar: const Icon(
+                                CupertinoIcons.flame_fill,
+                                size: 16,
+                                color: sodaRed,
+                              ),
+                              label: Text(word),
+                              onPressed: () {
+                                controller.text = word;
+                                runSearch(word);
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
         ),
       ],
     );
@@ -1613,18 +1765,33 @@ class LibraryPage extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
                 children: [
-                  _quick(context, CupertinoIcons.heart_fill, '我喜欢',
-                      '${store.liked.length} 首', () {
-                    _openList(context, '我喜欢的音乐', store.liked);
-                  }),
+                  _quick(
+                    context,
+                    CupertinoIcons.heart_fill,
+                    '我喜欢',
+                    '${store.liked.length} 首',
+                    () {
+                      _openList(context, '我喜欢的音乐', store.liked);
+                    },
+                  ),
                   const SizedBox(width: 10),
-                  _quick(context, CupertinoIcons.clock_fill, '最近',
-                      '${store.recent.length} 首', () {
-                    _openList(context, '最近播放', store.recent);
-                  }),
+                  _quick(
+                    context,
+                    CupertinoIcons.clock_fill,
+                    '最近',
+                    '${store.recent.length} 首',
+                    () {
+                      _openList(context, '最近播放', store.recent);
+                    },
+                  ),
                   const SizedBox(width: 10),
-                  _quick(context, CupertinoIcons.arrow_down_circle_fill,
-                      '导入歌单', '粘贴链接', () => _import(context)),
+                  _quick(
+                    context,
+                    CupertinoIcons.arrow_down_circle_fill,
+                    '导入歌单',
+                    '粘贴链接',
+                    () => _import(context),
+                  ),
                 ],
               ),
             ),
@@ -1632,14 +1799,18 @@ class LibraryPage extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(20, 26, 12, 4),
               child: Row(
                 children: [
-                  const Text('我的歌单',
-                      style:
-                          TextStyle(fontSize: 21, fontWeight: FontWeight.w800)),
+                  const Text(
+                    '我的歌单',
+                    style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                  ),
                   const Spacer(),
                   IconButton(
                     onPressed: () => _create(context),
-                    icon: const Icon(CupertinoIcons.plus_circle_fill,
-                        color: sodaRed, size: 28),
+                    icon: const Icon(
+                      CupertinoIcons.plus_circle_fill,
+                      color: sodaRed,
+                      size: 28,
+                    ),
                   ),
                 ],
               ),
@@ -1654,15 +1825,24 @@ class LibraryPage extends StatelessWidget {
               ),
             for (final playlist in store.playlists)
               ListTile(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 6,
+                ),
                 leading: Cover(
-                    url: playlist.songs.firstOrNull?.cover,
-                    size: 56,
-                    radius: 14),
-                title: Text(playlist.name,
-                    style: const TextStyle(
-                        fontSize: 17, fontWeight: FontWeight.w700)),
+                  url: playlist.songs.isEmpty
+                      ? null
+                      : playlist.songs.first.cover,
+                  size: 56,
+                  radius: 14,
+                ),
+                title: Text(
+                  playlist.name,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
                 subtitle: Text('${playlist.songs.length} 首'),
                 trailing: IconButton(
                   icon: const Icon(CupertinoIcons.trash, size: 20),
@@ -1671,14 +1851,20 @@ class LibraryPage extends StatelessWidget {
                     store.save();
                   },
                 ),
-                onTap: () => _openList(context, playlist.name, playlist.songs,
-                    playlist: playlist),
+                onTap: () => _openList(
+                  context,
+                  playlist.name,
+                  playlist.songs,
+                  playlist: playlist,
+                ),
               ),
             if (store.saveError != null)
               Padding(
                 padding: const EdgeInsets.all(20),
-                child: Text(store.saveError!,
-                    style: const TextStyle(color: sodaRed)),
+                child: Text(
+                  store.saveError!,
+                  style: const TextStyle(color: sodaRed),
+                ),
               ),
           ],
         );
@@ -1686,8 +1872,13 @@ class LibraryPage extends StatelessWidget {
     );
   }
 
-  Widget _quick(BuildContext context, IconData icon, String title,
-      String subtitle, VoidCallback onTap) {
+  Widget _quick(
+    BuildContext context,
+    IconData icon,
+    String title,
+    String subtitle,
+    VoidCallback onTap,
+  ) {
     return Expanded(
       child: Glass(
         radius: 22,
@@ -1700,13 +1891,17 @@ class LibraryPage extends StatelessWidget {
               children: [
                 Icon(icon, color: sodaRed, size: 28),
                 const SizedBox(height: 8),
-                Text(title,
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                Text(subtitle,
-                    style: TextStyle(
-                        fontSize: 12,
-                        color:
-                            Theme.of(context).colorScheme.onSurfaceVariant)),
+                Text(
+                  title,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ],
             ),
           ),
@@ -1715,12 +1910,22 @@ class LibraryPage extends StatelessWidget {
     );
   }
 
-  void _openList(BuildContext context, String title, List<Song> songs,
-      {Playlist? playlist}) {
-    Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => SongListPage(
-          title: title, songs: songs, store: store, player: player),
-    ));
+  void _openList(
+    BuildContext context,
+    String title,
+    List<Song> songs, {
+    Playlist? playlist,
+  }) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SongListPage(
+          title: title,
+          songs: songs,
+          store: store,
+          player: player,
+        ),
+      ),
+    );
   }
 
   Future<void> _create(BuildContext context) async {
@@ -1730,22 +1935,26 @@ class LibraryPage extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('新建歌单'),
         content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: const InputDecoration(hintText: '歌单名')),
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '歌单名'),
+        ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(context, controller.text.trim()),
-              child: const Text('创建')),
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('创建'),
+          ),
         ],
       ),
     );
     if (name == null || name.isEmpty) return;
-    store.playlists.add(Playlist(
-        id: '${DateTime.now().millisecondsSinceEpoch}', name: name));
+    store.playlists.add(
+      Playlist(id: '${DateTime.now().millisecondsSinceEpoch}', name: name),
+    );
     store.save();
   }
 
@@ -1756,16 +1965,19 @@ class LibraryPage extends StatelessWidget {
       builder: (context) => AlertDialog(
         title: const Text('导入歌单'),
         content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: const InputDecoration(hintText: '粘贴歌单链接')),
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: '粘贴歌单链接'),
+        ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消')),
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
           FilledButton(
-              onPressed: () => Navigator.pop(context, controller.text.trim()),
-              child: const Text('导入')),
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('导入'),
+          ),
         ],
       ),
     );
@@ -1800,34 +2012,45 @@ class SongListPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       body: AmbientBackground(
-        cover: songs.firstOrNull?.cover,
+        cover: songs.isEmpty ? null : songs.first.cover,
         child: CustomScrollView(
           slivers: [
             SliverAppBar(
               backgroundColor: Colors.transparent,
               pinned: true,
-              title: Text(title,
-                  style: const TextStyle(fontWeight: FontWeight.w800)),
+              title: Text(
+                title,
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
             ),
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
                 child: Row(
                   children: [
-                    Cover(url: songs.firstOrNull?.cover, size: 96, radius: 20),
+                    Cover(
+                      url: songs.isEmpty ? null : songs.first.cover,
+                      size: 96,
+                      radius: 20,
+                    ),
                     const SizedBox(width: 16),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(title,
-                              style: const TextStyle(
-                                  fontSize: 24, fontWeight: FontWeight.w800)),
+                          Text(
+                            title,
+                            style: const TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                           Text('${songs.length} 首'),
                           const SizedBox(height: 10),
                           FilledButton.icon(
                             style: FilledButton.styleFrom(
-                                backgroundColor: sodaRed),
+                              backgroundColor: sodaRed,
+                            ),
                             onPressed: songs.isEmpty
                                 ? null
                                 : () => player.playQueue(songs, 0),
@@ -1898,11 +2121,13 @@ class SettingsPage extends StatelessWidget {
                 ),
               ),
               SwitchListTile(
-                secondary:
-                    const Icon(CupertinoIcons.text_quote, color: sodaRed),
+                secondary: const Icon(
+                  CupertinoIcons.text_quote,
+                  color: sodaRed,
+                ),
                 title: const Text('歌词翻译'),
                 value: store.showTranslation,
-                activeThumbColor: sodaRed,
+
                 onChanged: (v) {
                   store.showTranslation = v;
                   store.save();
@@ -1911,19 +2136,18 @@ class SettingsPage extends StatelessWidget {
             ]),
             _group(context, '外观', [
               ListTile(
-                leading:
-                    const Icon(CupertinoIcons.moon_fill, color: sodaRed),
+                leading: const Icon(CupertinoIcons.moon_fill, color: sodaRed),
                 title: const Text('深色模式'),
                 trailing: DropdownButton<ThemeMode>(
                   value: store.themeMode,
                   underline: const SizedBox.shrink(),
                   items: const [
                     DropdownMenuItem(
-                        value: ThemeMode.system, child: Text('跟随系统')),
-                    DropdownMenuItem(
-                        value: ThemeMode.light, child: Text('浅色')),
-                    DropdownMenuItem(
-                        value: ThemeMode.dark, child: Text('深色')),
+                      value: ThemeMode.system,
+                      child: Text('跟随系统'),
+                    ),
+                    DropdownMenuItem(value: ThemeMode.light, child: Text('浅色')),
+                    DropdownMenuItem(value: ThemeMode.dark, child: Text('深色')),
                   ],
                   onChanged: (mode) {
                     if (mode == null) return;
@@ -1947,14 +2171,15 @@ class SettingsPage extends StatelessWidget {
             ]),
             _group(context, '资料库', [
               ListTile(
-                leading:
-                    const Icon(CupertinoIcons.heart_fill, color: sodaRed),
+                leading: const Icon(CupertinoIcons.heart_fill, color: sodaRed),
                 title: const Text('我喜欢的音乐'),
                 trailing: Text('${store.liked.length} 首'),
               ),
               ListTile(
-                leading: const Icon(CupertinoIcons.music_albums_fill,
-                    color: sodaRed),
+                leading: const Icon(
+                  CupertinoIcons.music_albums_fill,
+                  color: sodaRed,
+                ),
                 title: const Text('我的歌单'),
                 trailing: Text('${store.playlists.length} 个'),
               ),
@@ -1986,16 +2211,16 @@ class SettingsPage extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.only(left: 6, bottom: 8),
-            child: Text(title,
-                style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant)),
+            child: Text(
+              title,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
           ),
-          Glass(
-            radius: 24,
-            child: Column(children: children),
-          ),
+          Glass(radius: 24, child: Column(children: children)),
         ],
       ),
     );
@@ -2046,11 +2271,15 @@ class _PlayerPageState extends State<PlayerPage> {
           lastLyricIndex = player.lyricIndex;
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!lyricScroll.hasClients || lastLyricIndex < 0) return;
-            final target = (lastLyricIndex * 64.0 - 180)
-                .clamp(0.0, lyricScroll.position.maxScrollExtent);
-            lyricScroll.animateTo(target,
-                duration: const Duration(milliseconds: 450),
-                curve: Curves.easeOut);
+            final target = (lastLyricIndex * 64.0 - 180).clamp(
+              0.0,
+              lyricScroll.position.maxScrollExtent,
+            );
+            lyricScroll.animateTo(
+              target,
+              duration: const Duration(milliseconds: 450),
+              curve: Curves.easeOut,
+            );
           });
         }
         return Scaffold(
@@ -2068,11 +2297,14 @@ class _PlayerPageState extends State<PlayerPage> {
                           icon: const Icon(CupertinoIcons.chevron_down),
                         ),
                         const Spacer(),
-                        Text(song.line.label,
-                            style: TextStyle(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onSurfaceVariant)),
+                        Text(
+                          song.line.label,
+                          style: TextStyle(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
+                          ),
+                        ),
                         const Spacer(),
                         IconButton(
                           onPressed: () => _menu(context),
@@ -2085,13 +2317,13 @@ class _PlayerPageState extends State<PlayerPage> {
                           ? _lyrics(context)
                           : Center(
                               child: GestureDetector(
-                                onTap: () =>
-                                    setState(() => showLyrics = true),
+                                onTap: () => setState(() => showLyrics = true),
                                 child: Cover(
                                   url: song.cover,
                                   size: min(
-                                      MediaQuery.sizeOf(context).width - 72,
-                                      420),
+                                    MediaQuery.sizeOf(context).width - 72,
+                                    420,
+                                  ),
                                   radius: 28,
                                 ),
                               ),
@@ -2104,20 +2336,26 @@ class _PlayerPageState extends State<PlayerPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(song.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontSize: 24,
-                                      fontWeight: FontWeight.w800)),
-                              Text(song.artist,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      fontSize: 16,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant)),
+                              Text(
+                                song.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              Text(
+                                song.artist,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.onSurfaceVariant,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -2138,10 +2376,10 @@ class _PlayerPageState extends State<PlayerPage> {
                       data: SliderTheme.of(context).copyWith(
                         trackHeight: 4,
                         thumbShape: const RoundSliderThumbShape(
-                            enabledThumbRadius: 7),
+                          enabledThumbRadius: 7,
+                        ),
                         activeTrackColor: sodaRed,
-                        inactiveTrackColor:
-                            sodaRed.withValues(alpha: 0.20),
+                        inactiveTrackColor: sodaRed.withValues(alpha: 0.20),
                         thumbColor: sodaRed,
                       ),
                       child: Slider(
@@ -2149,21 +2387,30 @@ class _PlayerPageState extends State<PlayerPage> {
                         onChanged: total <= 0
                             ? null
                             : (v) => player.seek(
-                                Duration(milliseconds: (v * total).round())),
+                                Duration(milliseconds: (v * total).round()),
+                              ),
                       ),
                     ),
                     Row(
                       children: [
-                        Text(_fmt(player.position),
-                            style: const TextStyle(fontSize: 12)),
+                        Text(
+                          _fmt(player.position),
+                          style: const TextStyle(fontSize: 12),
+                        ),
                         const Spacer(),
                         if (player.error != null)
-                          Text(player.error!,
-                              style: const TextStyle(
-                                  fontSize: 12, color: sodaRed)),
+                          Text(
+                            player.error!,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: sodaRed,
+                            ),
+                          ),
                         const Spacer(),
-                        Text('-${_fmt(player.duration - player.position)}',
-                            style: const TextStyle(fontSize: 12)),
+                        Text(
+                          '-${_fmt(player.duration - player.position)}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 10),
@@ -2171,15 +2418,19 @@ class _PlayerPageState extends State<PlayerPage> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         IconButton(
-                          onPressed: () => setState(
-                              () => player.shuffle = !player.shuffle),
-                          icon: Icon(CupertinoIcons.shuffle,
-                              color: player.shuffle ? sodaRed : null),
+                          onPressed: () =>
+                              setState(() => player.shuffle = !player.shuffle),
+                          icon: Icon(
+                            CupertinoIcons.shuffle,
+                            color: player.shuffle ? sodaRed : null,
+                          ),
                         ),
                         IconButton(
                           onPressed: player.previous,
-                          icon: const Icon(CupertinoIcons.backward_fill,
-                              size: 38),
+                          icon: const Icon(
+                            CupertinoIcons.backward_fill,
+                            size: 38,
+                          ),
                         ),
                         Glass(
                           radius: 999,
@@ -2187,17 +2438,21 @@ class _PlayerPageState extends State<PlayerPage> {
                             iconSize: 46,
                             padding: const EdgeInsets.all(14),
                             onPressed: player.toggle,
-                            icon: Icon(player.buffering
-                                ? CupertinoIcons.hourglass
-                                : player.playing
-                                    ? CupertinoIcons.pause_fill
-                                    : CupertinoIcons.play_fill),
+                            icon: Icon(
+                              player.buffering
+                                  ? CupertinoIcons.hourglass
+                                  : player.playing
+                                  ? CupertinoIcons.pause_fill
+                                  : CupertinoIcons.play_fill,
+                            ),
                           ),
                         ),
                         IconButton(
                           onPressed: () => player.next(),
-                          icon: const Icon(CupertinoIcons.forward_fill,
-                              size: 38),
+                          icon: const Icon(
+                            CupertinoIcons.forward_fill,
+                            size: 38,
+                          ),
                         ),
                         IconButton(
                           onPressed: () => setState(() {
@@ -2222,7 +2477,9 @@ class _PlayerPageState extends State<PlayerPage> {
                     Glass(
                       radius: 999,
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 4),
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceAround,
                         children: [
@@ -2230,16 +2487,17 @@ class _PlayerPageState extends State<PlayerPage> {
                             tooltip: '歌词',
                             onPressed: () =>
                                 setState(() => showLyrics = !showLyrics),
-                            icon: Icon(CupertinoIcons.text_quote,
-                                color: showLyrics ? sodaRed : null),
+                            icon: Icon(
+                              CupertinoIcons.text_quote,
+                              color: showLyrics ? sodaRed : null,
+                            ),
                           ),
                           _qualityButton(context),
                           IconButton(
                             tooltip: '下载',
                             onPressed: () async {
                               try {
-                                final path =
-                                    await player.downloadCurrent();
+                                final path = await player.downloadCurrent();
                                 if (context.mounted && path != null) {
                                   toast(context, '已下载到本地');
                                 }
@@ -2247,8 +2505,7 @@ class _PlayerPageState extends State<PlayerPage> {
                                 if (context.mounted) toast(context, '$e');
                               }
                             },
-                            icon: const Icon(
-                                CupertinoIcons.arrow_down_circle),
+                            icon: const Icon(CupertinoIcons.arrow_down_circle),
                           ),
                           IconButton(
                             tooltip: '播放列表',
@@ -2282,8 +2539,8 @@ class _PlayerPageState extends State<PlayerPage> {
         final line = player.lyricLines[i];
         final active = i == player.lyricIndex;
         return InkWell(
-          onTap: () => player
-              .seek(Duration(milliseconds: (line.time * 1000).round())),
+          onTap: () =>
+              player.seek(Duration(milliseconds: (line.time * 1000).round())),
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Column(
@@ -2296,20 +2553,19 @@ class _PlayerPageState extends State<PlayerPage> {
                     fontWeight: active ? FontWeight.w800 : FontWeight.w600,
                     color: active
                         ? sodaRed
-                        : Theme.of(context)
-                            .colorScheme
-                            .onSurface
-                            .withValues(alpha: 0.45),
+                        : Theme.of(
+                            context,
+                          ).colorScheme.onSurface.withValues(alpha: 0.45),
                   ),
                 ),
-                if (widget.store.showTranslation &&
-                    line.translation.isNotEmpty)
-                  Text(line.translation,
-                      style: TextStyle(
-                          fontSize: 14,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .onSurfaceVariant)),
+                if (widget.store.showTranslation && line.translation.isNotEmpty)
+                  Text(
+                    line.translation,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
               ],
             ),
           ),
@@ -2335,15 +2591,20 @@ class _PlayerPageState extends State<PlayerPage> {
               children: [
                 Text(q.label),
                 const SizedBox(width: 8),
-                Text(q.detail,
-                    style: TextStyle(
-                        fontSize: 12,
-                        color:
-                            Theme.of(context).colorScheme.onSurfaceVariant)),
+                Text(
+                  q.detail,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
                 if (q == widget.store.quality) ...[
                   const Spacer(),
-                  const Icon(CupertinoIcons.checkmark,
-                      size: 16, color: sodaRed),
+                  const Icon(
+                    CupertinoIcons.checkmark,
+                    size: 16,
+                    color: sodaRed,
+                  ),
                 ],
               ],
             ),
@@ -2356,8 +2617,10 @@ class _PlayerPageState extends State<PlayerPage> {
           children: [
             const Icon(CupertinoIcons.waveform, size: 20),
             const SizedBox(width: 4),
-            Text(widget.store.quality.label,
-                style: const TextStyle(fontWeight: FontWeight.w700)),
+            Text(
+              widget.store.quality.label,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
           ],
         ),
       ),
