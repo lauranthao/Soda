@@ -3,3 +3,4 @@ build/
 .pub-cache/
 *.iml
 .idea/
+.flutter-plugins-dependencies
