@@ -7,7 +7,7 @@ import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:just_audio/just_audio.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -720,24 +720,20 @@ enum RepeatMode { off, all, one }
 
 class PlayerCtl extends ChangeNotifier {
   PlayerCtl(this.store) {
-    _player.positionStream.listen((p) {
+    _player.onPositionChanged.listen((p) {
       position = p;
       notifyListeners();
     });
-    _player.durationStream.listen((d) {
-      duration = d ?? Duration.zero;
+    _player.onDurationChanged.listen((d) {
+      duration = d;
       notifyListeners();
     });
-    _player.playerStateStream.listen((state) {
-      playing = state.playing;
-      buffering =
-          state.processingState == ProcessingState.buffering ||
-          state.processingState == ProcessingState.loading;
-      if (state.processingState == ProcessingState.completed) {
-        _onCompleted();
-      }
+    _player.onPlayerStateChanged.listen((state) {
+      playing = state == PlayerState.playing;
+      buffering = false;
       notifyListeners();
     });
+    _player.onPlayerComplete.listen((_) => _onCompleted());
   }
 
   final Store store;
@@ -782,13 +778,13 @@ class PlayerCtl extends ChangeNotifier {
     try {
       final address = await Api.resolve(song, store.quality);
       if (ticket != _generation) return;
+      buffering = true;
+      notifyListeners();
       if (address.startsWith('http')) {
-        await _player.setAudioSource(AudioSource.uri(Uri.parse(address)));
+        await _player.play(UrlSource(address));
       } else {
-        await _player.setAudioSource(AudioSource.file(address));
+        await _player.play(DeviceFileSource(address));
       }
-      if (ticket != _generation) return;
-      await _player.play();
     } catch (e) {
       if (ticket != _generation) return;
       error = '这首歌暂时播不了，换条线路播';
@@ -799,7 +795,7 @@ class PlayerCtl extends ChangeNotifier {
   void _onCompleted() {
     if (repeat == RepeatMode.one) {
       _player.seek(Duration.zero);
-      _player.play();
+      _player.resume();
     } else {
       next(auto: true);
     }
@@ -807,10 +803,10 @@ class PlayerCtl extends ChangeNotifier {
 
   Future<void> toggle() async {
     if (current == null) return;
-    if (_player.playing) {
+    if (playing) {
       await _player.pause();
     } else {
-      await _player.play();
+      await _player.resume();
     }
   }
 
