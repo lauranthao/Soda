@@ -19,6 +19,11 @@ enum ScreenshotRealData {
     private struct LRCLib: Decodable {
         var syncedLyrics: String?
     }
+    private static func request(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        return request
+    }
     static func load() async -> Payload {
         async let cover = fetchCover()
         async let lyrics = fetchLyrics()
@@ -32,7 +37,7 @@ enum ScreenshotRealData {
             URLQueryItem(name: "limit", value: "5"),
         ]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let (data, _) = try? await URLSession.shared.data(for: request(url)),
               let decoded = try? JSONDecoder().decode(ITunes.self, from: data)
         else { return nil }
         let hit = decoded.results.first { $0.trackName == "Cruel Summer" }
@@ -49,7 +54,7 @@ enum ScreenshotRealData {
             URLQueryItem(name: "duration", value: "178"),
         ]
         guard let url = comps?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let (data, _) = try? await URLSession.shared.data(for: request(url)),
               let decoded = try? JSONDecoder().decode(LRCLib.self, from: data),
               let synced = decoded.syncedLyrics, !synced.isEmpty
         else { return nil }
@@ -111,12 +116,14 @@ struct ScreenshotModeView: View {
 
     @ViewBuilder private var background: some View {
         if let cover, style != .turntable, style != .vinyl {
-            ZStack {
-                CoverImage(cover: cover, large: true)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    .blur(radius: 36)
-                Color.black.opacity(0.45)
+            GeometryReader { geo in
+                ZStack {
+                    CoverImage(cover: cover, large: true)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .blur(radius: 36)
+                    Color.black.opacity(0.45)
+                }
             }
             .ignoresSafeArea()
         } else {
@@ -196,6 +203,7 @@ struct ScreenshotPageView: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
     @State private var cover: String?
+    @State private var ready = false
     let page: String
     private var songs: [Song] {
         Self.songs.map { song in
@@ -220,33 +228,10 @@ struct ScreenshotPageView: View {
     ]
     var body: some View {
         Group {
-            switch page {
-            case "onboarding": OnboardingView()
-            case "search": SearchView(fixtureKeyword: "Cruel Summer", fixtureResults: songs,
-                                      fixtureArtists: [ArtistHit(id: "shot", name: "Taylor Swift", cover: cover, detail: "歌手")],
-                                      fixtureAlbums: [AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: cover, detail: "专辑")],
-                                      fixturePlaylists: [PlaylistHit(id: "shot", name: "Cruel Summer", cover: cover, detail: "歌单")])
-            case "roam": NavigationStack { RoamView() }
-            case "library": NavigationStack { LibraryView() }
-            case "settings": NavigationStack { SettingsView() }
-            case "liked": NavigationStack { SongListView(title: "我喜欢的音乐", songs: songs, live: .liked) }
-            case "recent": NavigationStack { SongListView(title: "最近播放", songs: songs, live: .recent) }
-            case "downloads": NavigationStack { DownloadsView() }
-            case "import": ImportView()
-            case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Taylor Swift", cover: cover, detail: "歌手"), fixtureSongs: songs) }
-            case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: cover, detail: "专辑"), fixtureSongs: songs) }
-            case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "Cruel Summer", cover: cover, detail: "歌单"), fixtureSongs: songs) }
-            case "hotsearch": SearchView(fixtureKeyword: "", fixtureHotWords: Array(repeating: "Cruel Summer", count: 8))
-            case "comments": CommentsView(song: songs[0], fixtureComments: Self.comments)
-            case "report": NavigationStack { ReportView() }
-            case "diagnostics": NavigationStack { DiagnosticsView() }
-            case "storage": NavigationStack { StorageSpaceView() }
-            case "car": CarModeView()
-            case "offline": OfflineView()
-            case "ringtone": RingtoneView()
-            case "poster": LyricPosterView()
-            case "player": PlayerView()
-            default: ContentView()
+            if ready {
+                content
+            } else {
+                ProgressView()
             }
         }
         .onAppear { installFixture() }
@@ -281,6 +266,39 @@ struct ScreenshotPageView: View {
                 player.lyrics = realLyrics
                 player.position = 55
                 player.activeLyricIndex = realLyrics.activeIndex(at: 55)
+            }
+            ready = true
+        }
+    }
+    @ViewBuilder private var content: some View {
+        Group {
+            switch page {
+            case "onboarding": OnboardingView()
+            case "search": SearchView(fixtureKeyword: "Cruel Summer", fixtureResults: songs,
+                                      fixtureArtists: [ArtistHit(id: "shot", name: "Taylor Swift", cover: cover, detail: "歌手")],
+                                      fixtureAlbums: [AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: cover, detail: "专辑")],
+                                      fixturePlaylists: [PlaylistHit(id: "shot", name: "Cruel Summer", cover: cover, detail: "歌单")])
+            case "roam": NavigationStack { RoamView() }
+            case "library": NavigationStack { LibraryView() }
+            case "settings": NavigationStack { SettingsView() }
+            case "liked": NavigationStack { SongListView(title: "我喜欢的音乐", songs: songs, live: .liked) }
+            case "recent": NavigationStack { SongListView(title: "最近播放", songs: songs, live: .recent) }
+            case "downloads": NavigationStack { DownloadsView() }
+            case "import": ImportView()
+            case "artist": NavigationStack { ArtistView(artist: ArtistHit(id: "shot", name: "Taylor Swift", cover: cover, detail: "歌手"), fixtureSongs: songs) }
+            case "album": NavigationStack { AlbumView(album: AlbumHit(id: "shot", name: "Lover", artist: "Taylor Swift", cover: cover, detail: "专辑"), fixtureSongs: songs) }
+            case "playlist": NavigationStack { PlaylistHitView(hit: PlaylistHit(id: "shot", name: "Cruel Summer", cover: cover, detail: "歌单"), fixtureSongs: songs) }
+            case "hotsearch": SearchView(fixtureKeyword: "", fixtureHotWords: Array(repeating: "Cruel Summer", count: 8))
+            case "comments": CommentsView(song: songs[0], fixtureComments: Self.comments)
+            case "report": NavigationStack { ReportView() }
+            case "diagnostics": NavigationStack { DiagnosticsView() }
+            case "storage": NavigationStack { StorageSpaceView() }
+            case "car": CarModeView()
+            case "offline": OfflineView()
+            case "ringtone": RingtoneView()
+            case "poster": LyricPosterView()
+            case "player": PlayerView()
+            default: ContentView()
             }
         }
     }
