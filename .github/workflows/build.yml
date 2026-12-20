@@ -5,9 +5,6 @@ on:
     branches: [main, flutter]
   workflow_dispatch:
 
-permissions:
-  contents: write
-
 jobs:
   android:
     runs-on: ubuntu-latest
@@ -21,30 +18,8 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Generate platform folders
-        shell: bash
-        run: |
-          cp pubspec.yaml /tmp/pubspec.bak && cp -r lib /tmp/lib.bak && cp -r test /tmp/test.bak
-          flutter create --platforms=android,windows --project-name soda --org com.haostudio .
-          cp /tmp/pubspec.bak pubspec.yaml && rm -rf lib test && cp -r /tmp/lib.bak lib && cp -r /tmp/test.bak test
       - run: flutter pub get
-      - name: Analyze
-        shell: bash
-        run: |
-          flutter analyze > analyze.log 2>&1; code=$?
-          if [ $code -ne 0 ]; then
-            mkdir -p /tmp/cilog && cp analyze.log /tmp/cilog/
-            cd /tmp/cilog && git init -qb ci-log
-            git config user.name CI; git config user.email ci@haostudio.local
-            git add analyze.log && git commit -qm "CI analyze log"
-            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:ci-log
-          fi
-          exit $code
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: analyze-log
-          path: analyze.log
+      - run: flutter analyze
       - run: flutter test
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
@@ -60,30 +35,8 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Generate platform folders
-        shell: bash
-        run: |
-          cp pubspec.yaml /tmp/pubspec.bak && cp -r lib /tmp/lib.bak && cp -r test /tmp/test.bak
-          flutter create --platforms=android,windows --project-name soda --org com.haostudio .
-          cp /tmp/pubspec.bak pubspec.yaml && rm -rf lib test && cp -r /tmp/lib.bak lib && cp -r /tmp/test.bak test
       - run: flutter pub get
-      - name: Build Windows
-        shell: bash
-        run: |
-          flutter build windows --release > windows.log 2>&1; code=$?
-          if [ $code -ne 0 ]; then
-            mkdir -p /tmp/cilog && cp windows.log /tmp/cilog/
-            cd /tmp/cilog && git init -qb ci-log
-            git config user.name CI; git config user.email ci@haostudio.local
-            git add windows.log && git commit -qm "CI windows log"
-            git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:ci-log
-          fi
-          exit $code
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: windows-log
-          path: windows.log
+      - run: flutter build windows --release
       - name: Zip Windows build
         shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Soda-windows.zip
