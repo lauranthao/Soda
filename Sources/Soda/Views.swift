@@ -839,6 +839,9 @@ struct SearchView: View {
     @State private var loadingMore = false
     @State private var loadMoreStalled = false
     @State private var failedPlatforms: [String] = []
+    @State private var debounceTask: Task<Void, Never>?
+    @State private var searchTasks: [Task<Void, Never>] = []
+    @State private var loadMoreTask: Task<Void, Never>?
     @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "soda.searchHistory") ?? []
     @State private var hotWords: [String] = []
     @State private var hotLoaded = false
@@ -874,12 +877,26 @@ struct SearchView: View {
                         prompt: "搜索歌曲、歌手、专辑、歌单")
             .onSubmit(of: .search) { recordHistory(); runSearch() }
             .onChange(of: keyword) { _ in
+                // One cancellable debounce: fast typing cancels
+                // the pending search instead of stacking sleeps
+                // that only the generation check would discard.
+                debounceTask?.cancel()
+                if keyword.count > 100 {
+                    keyword = String(keyword.prefix(100))
+                    return
+                }
                 generation += 1
                 let gen = generation
-                Task {
+                debounceTask = Task {
                     try? await Task.sleep(nanoseconds: 350_000_000)
-                    if gen == generation { runSearch() }
+                    guard !Task.isCancelled, gen == generation else { return }
+                    runSearch()
                 }
+            }
+            .onDisappear {
+                debounceTask?.cancel()
+                searchTasks.forEach { $0.cancel() }
+                loadMoreTask?.cancel()
             }
         }
     }
@@ -897,6 +914,10 @@ struct SearchView: View {
                                 Label(word, systemImage: "clock.arrow.circlepath")
                                     .foregroundStyle(.primary)
                             }
+                        }
+                        .onDelete { offsets in
+                            history.remove(atOffsets: offsets)
+                            UserDefaults.standard.set(history, forKey: "soda.searchHistory")
                         }
                     } header: {
                         HStack {
@@ -957,7 +978,7 @@ struct SearchView: View {
               Section {
                 switch tab {
                 case 1:
-                    if artists.isEmpty { Text("没搜到歌手").foregroundStyle(.secondary) }
+                    if artists.isEmpty && !searching { Text("没搜到歌手").foregroundStyle(.secondary) }
                     ForEach(artists) { artist in
                         NavigationLink { ArtistView(artist: artist) } label: {
                             HStack(spacing: 12) {
@@ -971,7 +992,7 @@ struct SearchView: View {
                         }
                     }
                 case 2:
-                    if albums.isEmpty { Text("没搜到专辑").foregroundStyle(.secondary) }
+                    if albums.isEmpty && !searching { Text("没搜到专辑").foregroundStyle(.secondary) }
                     ForEach(albums) { album in
                         NavigationLink { AlbumView(album: album) } label: {
                             HStack(spacing: 12) {
@@ -987,7 +1008,7 @@ struct SearchView: View {
                         }
                     }
                 case 3:
-                    if playlists.isEmpty { Text("没搜到歌单").foregroundStyle(.secondary) }
+                    if playlists.isEmpty && !searching { Text("没搜到歌单").foregroundStyle(.secondary) }
                     ForEach(playlists) { hit in
                         NavigationLink { PlaylistHitView(hit: hit) } label: {
                             HStack(spacing: 12) {
@@ -1003,6 +1024,12 @@ struct SearchView: View {
                     }
                 default:
                     if results.isEmpty && !searching { Text("没搜到歌曲").foregroundStyle(.secondary) }
+                    if searching && !results.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在更新结果").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     if !results.isEmpty {
                         Text("已显示 \(results.count) 首\(hasMore ? "，下滑继续加载" : "")")
                             .font(.caption).foregroundStyle(.secondary)
@@ -1062,40 +1089,50 @@ struct SearchView: View {
         if keyword == word { runSearch() } else { keyword = word }
     }
     func runSearch() {
+        // A new search cancels the old one's requests outright;
+        // the generation check stays as the second line so a
+        // late answer can never overwrite newer results.
+        searchTasks.forEach { $0.cancel() }
+        searchTasks = []
+        loadMoreTask?.cancel()
         if !searched { tab = 0 }
         loadingMore = false
-        let key = keyword.trimmingCharacters(in: .whitespaces)
+        let key = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         searchedKeyword = key
         guard !key.isEmpty else {
             results = []; artists = []; albums = []; playlists = []
-            searched = false; failedPlatforms = []; hasMore = false; platformPages = [:]
+            searched = false; searching = false
+            failedPlatforms = []; hasMore = false; platformPages = [:]
             return
         }
         generation += 1
         let gen = generation
         searched = true
         platformPages = [:]; hasMore = false; failedPlatforms = []; loadMoreStalled = false
-        if let hit = SearchService.cached(key) { results = hit; searching = false; hasMore = true }
-        searching = results.isEmpty
-        Task {
+        // Cached results show at once, marked as updating until
+        // the fresh answer lands.
+        if let hit = SearchService.cached(key) { results = hit; hasMore = true }
+        searching = true
+        let metaTask = Task {
             async let foundArtists = SearchService.searchArtists(key)
             async let foundAlbums = SearchService.searchAlbums(key)
             async let foundPlaylists = SearchService.searchPlaylists(key)
             let (a, al, pl) = await (foundArtists, foundAlbums, foundPlaylists)
-            if gen == generation { artists = a; albums = al; playlists = pl }
+            guard !Task.isCancelled, gen == generation else { return }
+            artists = a; albums = al; playlists = pl
         }
-        Task {
+        let songsTask = Task {
             let found = await SearchService.searchPage(key, page: 0) { partial in
                 Task { @MainActor in
-                    if gen == generation { results = partial; searching = false }
+                    if gen == generation { results = partial }
                 }
             }
-            if gen == generation {
-                results = found.songs; searching = false
-                failedPlatforms = found.failedPlatforms; hasMore = found.hasMore
-                platformPages = found.nextPages
-            }
+            guard !Task.isCancelled, gen == generation else { return }
+            results = found.songs; searching = false
+            failedPlatforms = found.failedPlatforms; hasMore = found.hasMore
+            platformPages = found.nextPages
         }
+        searchTasks = [metaTask, songsTask]
     }
     func loadMore() {
         let key = searchedKeyword
@@ -1104,9 +1141,9 @@ struct SearchView: View {
         let gen = generation
         let pages = platformPages.isEmpty
             ? ["线路一": 1, "线路二": 1, "线路三": 1] : platformPages
-        Task {
+        loadMoreTask = Task {
             let found = await SearchService.searchPage(key, pages: pages)
-            if gen == generation {
+            if !Task.isCancelled, gen == generation {
                 var seen = Set(results.map(\.id))
                 let added = found.songs.filter { seen.insert($0.id).inserted }
                 results += added

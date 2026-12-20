@@ -176,6 +176,12 @@ enum SearchService {
             }
         }
         for (name, page) in pages where page < 0 { nextPages[name] = -1 }
+        // A cancelled search reports nothing and caches nothing;
+        // the caller has already moved to a newer keyword.
+        if Task.isCancelled {
+            return SearchPage(songs: [], failedPlatforms: [],
+                              hasMore: false, nextPages: [:])
+        }
         let out = merge(groups)
         if firstPage, failed.isEmpty, !out.isEmpty {
             cacheLock.lock(); cache[keyword.lowercased()] = (Date(), out); cacheLock.unlock()
