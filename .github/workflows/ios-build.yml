@@ -186,12 +186,18 @@ jobs:
           xcrun simctl io "$UDID" screenshot /tmp/soda-screenshots/lyrics-poster-maxfont.png
           xcrun simctl ui "$UDID" content_size large || true
           xcrun simctl ui "$UDID" appearance light
-          for page in onboarding search roam library settings liked recent downloads import artist album playlist comments report diagnostics storage car offline ringtone poster; do
+          for page in onboarding search roam library settings themes liked recent downloads import artist album playlist comments report diagnostics storage car offline ringtone poster; do
             xcrun simctl terminate "$UDID" com.haostudio.soda || true
             xcrun simctl launch "$UDID" com.haostudio.soda -soda.onboardingDone YES -sodaScreenshotPage "$page"
             sleep 10
             xcrun simctl io "$UDID" screenshot "/tmp/soda-screenshots/page-$page.png"
           done
+          xcrun simctl ui "$UDID" appearance dark
+          xcrun simctl terminate "$UDID" com.haostudio.soda || true
+          xcrun simctl launch "$UDID" com.haostudio.soda -soda.onboardingDone YES -sodaScreenshotPage themes
+          sleep 10
+          xcrun simctl io "$UDID" screenshot /tmp/soda-screenshots/themes-dark.png
+          xcrun simctl ui "$UDID" appearance light
           for style in classic fullscreen poster turntable glass vinyl; do
             xcrun simctl terminate "$UDID" com.haostudio.soda || true
             xcrun simctl launch "$UDID" com.haostudio.soda -soda.onboardingDone YES -soda.playerStyle "$style" -sodaScreenshotPage player
@@ -209,7 +215,7 @@ jobs:
           pages = [h(p) for p in sorted(d.glob('page-*.png'))]
           players = [h(p) for p in sorted(d.glob('player-*.png'))]
           print('pages', len(pages), 'distinct', len(set(pages)), 'players', len(players), 'distinct', len(set(players)))
-          if len(pages) != 20 or len(players) != 6:
+          if len(pages) != 21 or len(players) != 6:
               sys.exit('screenshot check failed: page or player shots missing')
           if len(set(lyrics)) != 6 or first & set(lyrics):
               sys.exit('screenshot check failed: lyric shots are duplicates or onboarding')
@@ -233,25 +239,28 @@ jobs:
           for style in 'classic fullscreen poster turntable glass vinyl'.split():
               mapping[f'player-{style}.png'] = style
           rename = {'search': 'search-results', 'import': 'import-playlist', 'poster': 'lyric-poster'}
-          for page in 'onboarding search roam library settings liked recent downloads import artist album playlist comments report diagnostics storage car offline ringtone poster'.split():
+          for page in 'onboarding search roam library settings themes liked recent downloads import artist album playlist comments report diagnostics storage car offline ringtone poster'.split():
               mapping[f'page-{page}.png'] = rename.get(page, page)
-          assert len(mapping) == 34, len(mapping)
-          for old in dst.glob('*-real.jpg'):
+          mapping["themes-dark.png"] = "themes-dark"
+          assert len(mapping) == 36, len(mapping)
+          for old in list(dst.glob('*-clean.jpg')) + list(dst.glob('*-132.jpg')):
               old.unlink()
           for png, name in mapping.items():
-              out = dst / f'{name}-clean.jpg'
+              out = dst / f'{name}-140.jpg'
               subprocess.run(['sips', '-z', '1298', '600', '-s', 'format', 'jpeg',
                               '-s', 'formatOptions', '80', str(src / png),
                               '--out', str(out)], check=True, capture_output=True)
-          for doc in [pathlib.Path('README.md'), pathlib.Path('docs/index.html'),
+          for doc in [pathlib.Path('README.md'), pathlib.Path('README.en.md'),
+                      pathlib.Path('docs/index.html'),
                       pathlib.Path('docs/en/index.html')]:
-              doc.write_text(doc.read_text().replace('-real.jpg', '-clean.jpg'))
-          print('published', len(list(dst.glob('*-clean.jpg'))), 'clean screenshots')
+              doc.write_text(doc.read_text().replace('-clean.jpg', '-140.jpg')
+                             .replace('-132.jpg', '-140.jpg'))
+          print('published', len(list(dst.glob('*-140.jpg'))), 'screenshots')
           PYEOF
           git config user.name "Soda CI"
           git config user.email "ci@haostudio.local"
           git add README.md docs
-          git commit -qm "[skip ci] Publish clean screenshots"
+          git commit -qm "[skip ci] Publish build 140 screenshots"
           git push -q "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" HEAD:main
       - name: Publish screenshots to inspection branch
         if: always()

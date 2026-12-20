@@ -298,6 +298,7 @@ struct ScreenshotPageView: View {
             case "roam": NavigationStack { RoamView() }
             case "library": NavigationStack { LibraryView() }
             case "settings": NavigationStack { SettingsView() }
+            case "themes": SettingsView(fixtureAppearanceOnly: true)
             case "liked": NavigationStack { SongListView(title: "我喜欢的音乐", songs: songs, live: .liked) }
             case "recent": NavigationStack { SongListView(title: "最近播放", songs: songs, live: .recent) }
             case "downloads": NavigationStack { DownloadsView() }

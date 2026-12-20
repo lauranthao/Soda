@@ -77,7 +77,7 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 - **Lyrics**: line-synced, tap a line to seek; translation and romanization show when available; adjustable size; long-press to copy a line or make a lyric poster to share.
 - **Effects**: equalizer with ten presets, optional volume leveling.
 - **Animated artwork**: artwork and progress on the lock screen and Dynamic Island, with animated artwork support.
-- **Ambient color**: the main interface tints itself from the playing cover, intensity adjustable, off restores the default.
+- **Twelve themes**: every theme has light and dark palettes, following the system or fixed, plus custom accent and background colors that apply instantly.
 - **Car mode**: big artwork, big buttons, current lyric line, adapts to portrait and landscape.
 - **Sleep timer**: 15 minutes, 30 minutes, 1 hour, or stop after the current song.
 - **Headphone and lock screen controls**: play/pause, previous/next, and favorite from the lock screen, Control Center, and headphones.
@@ -104,7 +104,15 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 - **Weekly report**: a summary of last week's listening every Monday, switchable in settings.
 - **Recently played**: updates in real time, and playback position is restored after relaunch.
 
-### Interface
+### Themes
+
+Twelve themes, each with light and dark palettes, following the system or fixed, plus custom colors.
+
+| Themes (light) | Themes (dark) |
+| --- | --- |
+| <img src="docs/screenshots/themes-140.jpg" alt="Themes light" width="220"> | <img src="docs/screenshots/themes-dark-140.jpg" alt="Themes dark" width="220"> |
+
+## Interface
 
 - The tab bar and mini player collapse as you scroll; the mini player shows progress and hides when nothing is playing.
 - Settings are grouped, collapsible, and icon-labeled; the whole app adapts to different screen sizes in portrait and landscape.

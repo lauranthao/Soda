@@ -152,6 +152,7 @@ enum SodaUpdateChecker {
 }
 
 struct SettingsView: View {
+    var fixtureAppearanceOnly = false
     @EnvironmentObject var player: Player
     @Environment(\.openURL) private var openURL
     @State private var message: String?
@@ -162,7 +163,12 @@ struct SettingsView: View {
     @State private var lineResults: [NativeLine: NativeLineProbeResult] = [:]
     @State private var lastSourceUpdate: Date? = NativeSourceProvider.lastConfigurationUpdate
     @State private var sourceConfig: NativeSourceConfig = .current
-    @State private var expandedSections: Set<String> = ["音质", "播放", "外观"]
+    @State private var expandedSections: Set<String>
+    init(fixtureAppearanceOnly: Bool = false) {
+        self.fixtureAppearanceOnly = fixtureAppearanceOnly
+        _expandedSections = State(initialValue: fixtureAppearanceOnly
+            ? ["外观"] : ["音质", "播放", "外观"])
+    }
     @State private var showCarMode = false
     @State private var exportURL: URL?
     @State private var showExportShare = false
@@ -240,6 +246,7 @@ struct SettingsView: View {
                 .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("外观")) {
+                    if !fixtureAppearanceOnly {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("播放器样式").font(.body)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
@@ -254,6 +261,7 @@ struct SettingsView: View {
                                 }.buttonStyle(.plain).accessibilityLabel("播放器样式 \(style.name)").accessibilityAddTraits(playerStyleRaw == style.rawValue ? [.isSelected] : [])
                             }
                         }
+                    }
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("主题").font(.body)
