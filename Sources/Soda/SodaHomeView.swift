@@ -28,8 +28,9 @@ struct SodaHomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                    SodaPageHeader(eyebrow: "Soda 5.0", title: "Soda",
-                                   subtitle: "发现、场景、画像、记忆和工坊，都在这里。")
+                    SodaPageHeader(eyebrow: "SODA · YOUR MUSIC SPACE",
+                                   title: "发现属于你的音乐",
+                                   subtitle: "从最近播放开始，也可以探索新的声音与灵感。")
                     SodaHomeDynamicStrip()
                     coverFlowFeature
                     discoverySection
