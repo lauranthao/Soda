@@ -1,4 +1,5 @@
 name: iOS IPA
+# Keep the native redesign branch covered by the iOS packaging check.
 on:
   push:
     branches: [main, soda-0.1.0, gpt/soda-deep-redesign]
