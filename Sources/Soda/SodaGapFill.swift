@@ -679,7 +679,9 @@ struct SodaHomeDynamicStrip: View {
     private func statChip(title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.headline).monospacedDigit().lineLimit(1)
+                .lineLimit(1).minimumScaleFactor(0.8)
+            Text(value).font(.headline).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.72)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
