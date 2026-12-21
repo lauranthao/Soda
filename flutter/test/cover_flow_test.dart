@@ -90,6 +90,29 @@ void main() {
     });
   });
 
+  group('Soda home Cover Flow entry', () {
+    testWidgets('shows a primary entry and opens the library flow',
+        (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = Store();
+      final player = PlayerCtl(store);
+      addTearDown(player.dispose);
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SodaHomePage(store: store, player: player),
+        ),
+      ));
+      expect(find.text('用封面发现音乐'), findsOneWidget);
+
+      await tester.tap(find.text('用封面发现音乐'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox());
+    });
+  });
+
   group('CoverFlowPage', () {
     late Store store;
     late PlayerCtl player;
