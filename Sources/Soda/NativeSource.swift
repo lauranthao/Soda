@@ -1888,7 +1888,7 @@ struct NativeSourceProvider {
                 let kbps = rate > 0 ? Int(rate / 1000) : nil
                 return ResolvedStream(
                     url: resolved, source: "qishui",
-                    actualToken: token(forKbps: Double(kbps ?? 320)),
+                    actualToken: Self.token(forKbps: Double(kbps ?? 320)),
                     kbps: kbps)
             } catch is CancellationError {
                 throw CancellationError()
