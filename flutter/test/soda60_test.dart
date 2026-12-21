@@ -282,8 +282,9 @@ void main() {
       await tester.pump();
       expect(find.text('2024 年'), findsOneWidget);
       expect(find.text('专辑'), findsWidgets);
-      // Tapping the hero artwork plays the collection.
-      await tester.tap(find.byType(Cover).first);
+      // Tapping the full-bleed hero artwork plays the collection.
+      await tester
+          .tap(find.byKey(const ValueKey('soda-detail-hero-artwork')));
       await tester.pump();
       expect(player.current!.handle, '1');
       expect(tester.takeException(), isNull);

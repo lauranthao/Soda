@@ -129,8 +129,14 @@ struct SodaSectionHeader: View {
     }
 }
 
-// detail hero: big centred artwork, title2 bold title,
-// secondary subtitle, metadata capsule, 60pt play/shuffle capsules.
+// Detail hero: immersive full-bleed artwork. The square cover
+// spans the whole width at the top, a mirrored blurred copy
+// extends it below, and both fade into the page background so
+// the title, subtitle, metadata and actions sit on the artwork
+// itself instead of under a centred card. Hero height is
+// max(width * 1.26, 480), capped at 560 so wide windows
+// (landscape, tablet) get a banner instead of a full screen
+// of cover.
 struct DetailHero<Actions: View>: View {
     @Environment(\.sodaPalette) private var sodaPalette
     let cover: String?
@@ -142,34 +148,48 @@ struct DetailHero<Actions: View>: View {
     /// artist name to open the artist page).
     var onSubtitleTap: (() -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
+    @State private var availableWidth: CGFloat =
+        min(UIScreen.main.bounds.width, 520)
+
+    private var heroHeight: CGFloat {
+        min(max(availableWidth * 1.26, 480), 560)
+    }
+    private var titleShadow: Color {
+        sodaPalette.isDark ? .black.opacity(0.65) : .white.opacity(0.8)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-                // Container-driven: fills the available column up
-                // to 340pt, shrinks in split view, never the screen.
-                CoverImage(cover: cover, large: true)
-                    .aspectRatio(1, contentMode: .fit)
-                    .frame(maxWidth: circular ? 232 : 272)
-                    .padding(.horizontal, SodaLayout.inset)
-                    .clipped()
-                    .clipShape(circular ? SodaAnyShape(Circle())
-                               : SodaAnyShape(RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous)))
-                    .overlay {
-                        if circular {
-                            Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                        } else {
-                            RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous)
-                                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                        }
-                    }
-                    .shadow(color: .black.opacity(0.20), radius: 20, y: 12)
+        ZStack(alignment: .bottom) {
+            DetailHeroArtwork(cover: cover, width: availableWidth,
+                              height: heroHeight,
+                              isDark: sodaPalette.isDark)
+                .equatable()
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            VStack(spacing: 0) {
+                if circular {
+                    // Artist pages keep a real round portrait
+                    // over the full-bleed backdrop.
+                    CoverImage(cover: cover, large: true)
+                        .frame(width: 104, height: 104)
+                        .clipped()
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(
+                            .white.opacity(0.85), lineWidth: 3))
+                        .shadow(color: .black.opacity(0.35),
+                                radius: 18, y: 8)
+                        .accessibilityHidden(true)
+                }
                 Text(title)
-                    .font(.title2.bold())
-                    .tracking(-0.55)
+                    .font(.system(size: 26, weight: .bold))
+                    .tracking(-0.5)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .minimumScaleFactor(0.86)
-                    .padding(.top, 16)
+                    .minimumScaleFactor(0.8)
+                    .shadow(color: titleShadow, radius: 8, y: 2)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.top, circular ? 14 : 24)
                     .padding(.horizontal, SodaLayout.inset)
                 if let subtitle, !subtitle.isEmpty {
                     if let onSubtitleTap {
@@ -180,7 +200,8 @@ struct DetailHero<Actions: View>: View {
                                 Image(systemName: "chevron.right")
                                     .font(.caption2.weight(.semibold))
                             }
-                            .foregroundStyle(sodaColor)
+                            .foregroundStyle(sodaAccentText)
+                            .shadow(color: titleShadow, radius: 6, y: 1)
                             .frame(minHeight: SodaLayout.touchTarget)
                             .contentShape(Rectangle())
                         }
@@ -188,53 +209,126 @@ struct DetailHero<Actions: View>: View {
                         .padding(.horizontal, SodaLayout.inset)
                         .accessibilityLabel("打开歌手 \(subtitle)")
                     } else {
-                        Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
-                            .lineLimit(1).padding(.top, 8)
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .shadow(color: titleShadow, radius: 6, y: 1)
+                            .padding(.top, 8)
                             .padding(.horizontal, SodaLayout.inset)
                     }
                 }
                 if let metadata, !metadata.isEmpty {
-                    Text(metadata).font(.footnote.weight(.semibold)).tracking(0.2)
-                        .foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(Color.primary.opacity(0.06), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-                        .padding(.top, 12)
+                    Text(metadata)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .monospacedDigit()
+                        .shadow(color: titleShadow, radius: 6, y: 1)
+                        .padding(.top, 8)
+                        .padding(.horizontal, SodaLayout.inset)
                 }
-                actions().padding(.top, 16)
+                actions()
+                    .padding(.top, 16)
                     .padding(.horizontal, SodaLayout.inset)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 12).padding(.bottom, 16)
+        .frame(height: heroHeight)
+        .clipped()
         .background {
-            DetailHeroBackdrop(cover: cover,
-                               background: sodaPalette.background)
-                .equatable()
+            GeometryReader { geometry in
+                Color.clear
+                    .onAppear {
+                        if geometry.size.width > 0 {
+                            availableWidth = geometry.size.width
+                        }
+                    }
+                    .onChange(of: geometry.size.width) { width in
+                        if width > 0 { availableWidth = width }
+                    }
+            }
         }
     }
 }
 
-/// Hero backdrop as an equatable leaf: the hero sits in a
-/// scrolling list whose rows re-render on playback ticks, and
-/// the blurred cover must not recomposite with them. It only
-/// changes when the cover or theme background does.
-struct DetailHeroBackdrop: View, Equatable {
+/// The hero artwork as an equatable leaf: square cover on top
+/// fading out over its lower fifth, a mirrored blurred copy
+/// underneath extending the picture to the hero's full height,
+/// the whole stack masked so it dissolves into the page, plus
+/// a bottom scrim in dark themes and a top scrim so the
+/// navigation bar stays legible over bright covers. Scrolling
+/// re-renders the hero every frame; the blur must not.
+struct DetailHeroArtwork: View, Equatable {
     let cover: String?
-    let background: Color
+    let width: CGFloat
+    let height: CGFloat
+    let isDark: Bool
     var body: some View {
-        ZStack {
+        let mirrorTop = width * 0.74
+        let mirrorHeight = max(width, height - mirrorTop)
+        let mirrorFadeEnd = min(1, (width * 0.16) / max(mirrorHeight, 1))
+        ZStack(alignment: .top) {
             CoverImage(cover: cover, large: true)
-                .blur(radius: 42)
-                .opacity(0.34)
-                .scaleEffect(1.3)
+                .frame(width: width, height: mirrorHeight)
+                .clipped()
+                .blur(radius: 18)
+                .scaleEffect(x: 1.08, y: -1.08)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0),
+                            .init(color: .black, location: mirrorFadeEnd),
+                            .init(color: .black, location: 1),
+                        ],
+                        startPoint: .top, endPoint: .bottom)
+                }
+                .offset(y: mirrorTop)
+            CoverImage(cover: cover, large: true)
+                .frame(width: width, height: width)
+                .clipped()
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: 0.80),
+                            .init(color: .clear, location: 1),
+                        ],
+                        startPoint: .top, endPoint: .bottom)
+                }
+            if isDark {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black.opacity(0.24), location: 0.48),
+                        .init(color: .black.opacity(0.45), location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+                    .frame(height: height * 0.42)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
             LinearGradient(
-                colors: [background.opacity(0.25),
-                         background.opacity(0.88),
-                         background],
+                colors: [isDark ? .black.opacity(0.38)
+                                : .white.opacity(0.30), .clear],
+                startPoint: .top, endPoint: .bottom)
+                .frame(height: 120)
+                .frame(maxHeight: .infinity, alignment: .top)
+        }
+        .frame(width: width, height: height, alignment: .top)
+        .clipped()
+        .mask {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: 0.68),
+                    .init(color: .black.opacity(0.62), location: 0.85),
+                    .init(color: .clear, location: 1),
+                ],
                 startPoint: .top, endPoint: .bottom)
         }
-        .clipped()
-        .accessibilityHidden(true)
     }
 }
 
@@ -244,8 +338,10 @@ struct SodaAnyShape: Shape {
     func path(in rect: CGRect) -> Path { pathFn(rect) }
 }
 
-// primary actions: 60pt capsules, accent gradient play,
-// glass shuffle, spacing 12.
+// Primary actions: one row, shuffle as a 56pt glass circle,
+// play as the wide inverted capsule (theme ink fill, page
+// colour label), 12pt apart. The favourite circle the caller
+// adds beside this row completes the set.
 struct PlayShuffleActions: View {
     @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
@@ -261,23 +357,48 @@ struct PlayShuffleActions: View {
         }
     }
     var body: some View {
-        HStack(spacing: SodaSpacing.md) {
-            SodaButton(title: "播放全部", icon: "play.fill", style: .primary) {
-                player.shuffle = false
-                if let first = songs.first {
-                    recordAccepted(first)
-                    player.play(first, in: songs)
-                }
-            }
-            .disabled(songs.isEmpty)
-            SodaButton(title: "随机播放", icon: "shuffle", style: .secondary) {
+        HStack(spacing: 12) {
+            Button {
                 player.shuffle = true
                 if let song = songs.randomElement() {
                     recordAccepted(song)
                     player.play(song, in: songs)
                 }
+            } label: {
+                Image(systemName: "shuffle")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 56, height: 56)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(
+                        Color.primary.opacity(0.10), lineWidth: 0.5))
+                    .contentShape(Circle())
             }
+            .buttonStyle(SodaPressButtonStyle())
             .disabled(songs.isEmpty)
+            .opacity(songs.isEmpty ? 0.45 : 1)
+            .accessibilityLabel("随机播放")
+            Button {
+                player.shuffle = false
+                if let first = songs.first {
+                    recordAccepted(first)
+                    player.play(first, in: songs)
+                }
+            } label: {
+                Label("播放", systemImage: "play.fill")
+                    .font(.headline)
+                    .frame(minWidth: 116, maxWidth: .infinity)
+                    .frame(height: 56)
+                    .foregroundStyle(sodaPalette.background)
+                    .background(sodaPalette.text, in: Capsule())
+                    .shadow(color: .black.opacity(0.22),
+                            radius: 14, y: 6)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(SodaPressButtonStyle())
+            .disabled(songs.isEmpty)
+            .opacity(songs.isEmpty ? 0.45 : 1)
+            .accessibilityLabel("播放全部")
         }
     }
 }

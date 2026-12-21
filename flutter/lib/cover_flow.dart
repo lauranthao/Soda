@@ -34,28 +34,52 @@ class CoverFlowTransform {
 }
 
 abstract final class CoverFlowMath {
-  /// Covers built on each side of the centre.
-  static const radius = 4;
+  /// Covers built on each side of the centre. The side covers
+  /// bunch tightly (see below), so a wide window still fits
+  /// the stage and the row reads as a long shelf of albums.
+  static const radius = 7;
 
-  /// Centre-to-centre spacing at distance one, in cover widths.
-  static const spacingFactor = 0.82;
+  /// Finger travel that moves the row by one cover, in cover
+  /// widths. Shorter than the painted first gap, so a swipe
+  /// feels like flipping rather than dragging the shelf.
+  static const spacingFactor = 0.42;
+
+  /// Painted centre of the first side cover, in cover widths.
+  static const firstGap = 0.62;
+
+  /// Extra painted spacing for each cover beyond the first:
+  /// turned edge-on, side covers overlap heavily.
+  static const step = 0.25;
+
+  /// Side covers turn this far toward the centre cover.
+  static const sideAngleDegrees = 66.0;
+
+  /// Reflection height under each cover, in cover widths.
+  static const reflectionRatio = 0.42;
 
   static CoverFlowTransform transform(double distance) {
     final a = distance.abs();
-    final sign = distance < 0 ? -1.0 : 1.0;
-    // Far covers compress toward the centre line: the classic
-    // spatial bunching at the edges of the flow.
-    final x = sign * spacingFactor * pow(a, 0.86);
-    final rotation = -distance.clamp(-1.15, 1.15) * 52 * pi / 180;
-    final scale = 1 / (1 + 0.17 * a);
-    final opacity = a <= 3 ? 1 - 0.08 * a : max(0.0, 0.76 - (a - 3) * 0.5);
+    final near = distance.clamp(-1.0, 1.0);
+    // Classic shelf geometry: the first neighbour sits 0.62
+    // cover widths out, every cover after it only 0.25 more,
+    // so the row compresses into overlapping spines at the
+    // edges instead of spreading out like a carousel.
+    final x = near * firstGap + (distance - near) * step;
+    final rotation = -near * sideAngleDegrees * pi / 180;
+    // Side covers keep 90% of the centre size (the turn does
+    // the shrinking); farther covers ease down a little more
+    // so depth still reads.
+    final scale = (1 - 0.10 * min(a, 1.0)) / (1 + 0.045 * max(0.0, a - 1));
+    final opacity = a <= 4 ? 1 - 0.055 * a : max(0.0, 0.78 - (a - 4) * 0.26);
     return CoverFlowTransform(
       rotationRadians: rotation,
       scale: scale,
       xFactor: x,
-      yFactor: 0.012 * min(a, 3.0),
+      // One shared baseline: every cover stands on the same
+      // floor line, reflections included.
+      yFactor: 0,
       opacity: opacity,
-      brightness: -0.13 * min(a, 3.0),
+      brightness: -min(0.6, 0.16 * min(a, 1.0) + 0.05 * max(0.0, a - 1)),
     );
   }
 
@@ -104,7 +128,7 @@ abstract final class CoverFlowMath {
         best = index;
       }
     }
-    return bestGap <= 0.62 ? best : null;
+    return bestGap <= 0.55 ? best : null;
   }
 
   /// Soft clamp while dragging past either end.
@@ -494,6 +518,25 @@ class _CoverFlowPageState extends State<CoverFlowPage>
                       RepaintBoundary(
                           child: SodaDynamicBackdrop(
                               cover: _centreCover, dark: true)),
+                      // Polished black floor: the tinted wash
+                      // dies into black under the covers so the
+                      // reflections sit on a stage, not a card.
+                      const Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.transparent,
+                                Color(0x59000000),
+                                Color(0xE6000000),
+                              ],
+                              stops: [0.30, 0.58, 0.92],
+                            ),
+                          ),
+                        ),
+                      ),
                       SafeArea(
                         child: empty ? _empty(context) : _content(context),
                       ),
@@ -705,9 +748,9 @@ class _CoverFlowPageState extends State<CoverFlowPage>
               final cover = max(
                 72.0,
                 min(
-                  min(constraints.maxWidth * 0.58,
-                      (constraints.maxHeight - 16) / 1.42),
-                  320.0,
+                  min(constraints.maxWidth * 0.68,
+                      (constraints.maxHeight - 8) / 1.48),
+                  440.0,
                 ),
               );
               return Center(
@@ -864,11 +907,43 @@ class _CoverFlowPageState extends State<CoverFlowPage>
             },
             child: SizedBox(
               width: width,
-              height: cover * 1.42,
+              height: cover * 1.48,
               child: Stack(
                 alignment: Alignment.topCenter,
                 clipBehavior: Clip.none,
                 children: [
+                  // Floor sheen under the centre cover and the
+                  // horizon line the reflections fall from.
+                  Positioned(
+                    top: cover + 2,
+                    left: width / 2 - cover * 0.85,
+                    width: cover * 1.7,
+                    height: cover * 0.40,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: RadialGradient(
+                            colors: [
+                              Colors.white.withValues(alpha: 0.20),
+                              Colors.transparent,
+                            ],
+                            stops: const [0, 0.72],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    top: cover + 1,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: Container(
+                        height: 1,
+                        color: Colors.white.withValues(alpha: 0.14),
+                      ),
+                    ),
+                  ),
                   for (final index in indices)
                     _coverItem(context, index, cover),
                 ],
@@ -898,7 +973,7 @@ class _CoverFlowPageState extends State<CoverFlowPage>
     final t = CoverFlowMath.transform(index - _offset);
     final isCentre = index == _centreIndex;
     final matrix = Matrix4.identity()
-      ..setEntry(3, 2, 0.0012)
+      ..setEntry(3, 2, 0.45 / cover)
       ..rotateY(t.rotationRadians)
       ..scaleByDouble(t.scale, t.scale, 1, 1);
     return Transform.translate(
@@ -945,20 +1020,28 @@ class _CoverFlowPageState extends State<CoverFlowPage>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Container(
+                        foregroundDecoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: Colors.white
+                                .withValues(alpha: isCentre ? 0.22 : 0.10),
+                            width: 0.5,
+                          ),
+                        ),
                         decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(6),
                           boxShadow: [
                             BoxShadow(
                               color: Colors.black
-                                  .withValues(alpha: isCentre ? 0.45 : 0.3),
-                              blurRadius: isCentre ? 24 : 12,
-                              offset: const Offset(0, 10),
+                                  .withValues(alpha: isCentre ? 0.55 : 0.35),
+                              blurRadius: isCentre ? 32 : 16,
+                              offset: const Offset(0, 14),
                             ),
                           ],
                         ),
-                        child: Cover(url: coverUrl, size: cover, radius: 10),
+                        child: Cover(url: coverUrl, size: cover, radius: 6),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 2),
                       _reflection(coverUrl, cover),
                     ],
                   ),
@@ -977,12 +1060,13 @@ class _CoverFlowPageState extends State<CoverFlowPage>
   Widget _reflection(String? coverUrl, double cover) {
     return IgnorePointer(
       child: Opacity(
-        opacity: 0.5,
+        opacity: 0.68,
         child: ShaderMask(
           shaderCallback: (rect) => const LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Color(0x8C000000), Colors.transparent],
+            colors: [Color(0xD9000000), Color(0x40000000), Colors.transparent],
+            stops: [0, 0.45, 1],
           ).createShader(rect),
           blendMode: BlendMode.dstIn,
           // The full artwork flipped, clipped to the strip
@@ -993,7 +1077,7 @@ class _CoverFlowPageState extends State<CoverFlowPage>
           // edge above it.
           child: SizedBox(
             width: cover,
-            height: cover * 0.34,
+            height: cover * CoverFlowMath.reflectionRatio,
             child: Stack(
               clipBehavior: Clip.hardEdge,
               children: [
@@ -1005,7 +1089,7 @@ class _CoverFlowPageState extends State<CoverFlowPage>
                   child: Transform(
                     alignment: Alignment.center,
                     transform: Matrix4.diagonal3Values(1, -1, 1),
-                    child: Cover(url: coverUrl, size: cover, radius: 10),
+                    child: Cover(url: coverUrl, size: cover, radius: 6),
                   ),
                 ),
               ],
@@ -1073,13 +1157,14 @@ class _CoverFlowPageState extends State<CoverFlowPage>
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                     color: Colors.white,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w600)),
+                    fontSize: 24,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.4)),
             const SizedBox(height: 3),
             Text(subtitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white70, fontSize: 15)),
+                style: const TextStyle(color: Colors.white70, fontSize: 16)),
             const SizedBox(height: 3),
             Text(detail,
                 maxLines: 1,

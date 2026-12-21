@@ -1324,7 +1324,7 @@ final class CoverFlowMathTests: XCTestCase {
         XCTAssertEqual(t.rotationDegrees, 0, accuracy: 0.001)
         XCTAssertEqual(t.scale, 1, accuracy: 0.001)
         XCTAssertEqual(t.xFactor, 0, accuracy: 0.001)
-        XCTAssertEqual(t.opacity, 1, accuracy: 0.001)
+        XCTAssertEqual(t.dimming, 0, accuracy: 0.001)
     }
     func testSidesMirrorEachOther() {
         let left = CoverFlowMath.transform(distance: -2)
@@ -1332,18 +1332,36 @@ final class CoverFlowMathTests: XCTestCase {
         XCTAssertEqual(left.rotationDegrees, -right.rotationDegrees, accuracy: 0.001)
         XCTAssertEqual(left.xFactor, -right.xFactor, accuracy: 0.001)
         XCTAssertEqual(left.scale, right.scale, accuracy: 0.001)
-        XCTAssertEqual(left.opacity, right.opacity, accuracy: 0.001)
+        XCTAssertEqual(left.dimming, right.dimming, accuracy: 0.001)
     }
-    func testFartherIsSmallerDarkerAndBehind() {
+    func testSideCoversTurnSixtySixAndStackTightly() {
+        // First neighbour: turned fully, shrunk to 0.9, centre
+        // 0.62 cover-widths out. Each cover after that steps
+        // only 0.25, so the row overlaps like sleeves.
+        let first = CoverFlowMath.transform(distance: 1)
+        XCTAssertEqual(first.rotationDegrees, -66, accuracy: 0.001)
+        XCTAssertEqual(first.scale, 0.9, accuracy: 0.001)
+        XCTAssertEqual(first.xFactor, 0.62, accuracy: 0.001)
+        XCTAssertEqual(first.dimming, 0.16, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.transform(distance: 2).xFactor,
+                       0.87, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.transform(distance: 5).xFactor,
+                       1.62, accuracy: 0.001)
+        // Halfway out is halfway turned.
+        XCTAssertEqual(CoverFlowMath.transform(distance: 0.5)
+                        .rotationDegrees, -33, accuracy: 0.001)
+    }
+    func testFartherIsDarkerAndBehind() {
         var previous = CoverFlowMath.transform(distance: 0)
         for d in [0.5, 1.0, 2.0, 3.0, 4.0] {
             let t = CoverFlowMath.transform(distance: d)
-            XCTAssertLessThan(t.scale, previous.scale)
-            XCTAssertLessThan(t.opacity, previous.opacity)
+            XCTAssertLessThanOrEqual(t.scale, previous.scale)
+            XCTAssertGreaterThan(t.dimming, previous.dimming)
             XCTAssertLessThan(t.zIndex, previous.zIndex)
-            XCTAssertLessThanOrEqual(t.brightness, previous.brightness)
             previous = t
         }
+        XCTAssertEqual(CoverFlowMath.transform(distance: 20).dimming,
+                       0.6, accuracy: 0.001)
     }
     func testTransformIsContinuous() {
         // No stepped positions: a small drag moves every value a
@@ -1356,29 +1374,30 @@ final class CoverFlowMathTests: XCTestCase {
             XCTAssertLessThan(abs(b.scale - a.scale), 0.01)
         }
     }
-    func testSnapUsesInertiaAndClamps() {
-        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 5, projectedOffset: 5.2, count: 100), 5)
-        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 5, projectedOffset: 9, count: 100), 7)
-        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 1, projectedOffset: -10, count: 100), 0)
-        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 98, projectedOffset: 200, count: 100), 99)
-        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 0, projectedOffset: 0, count: 1), 0)
-        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 0, projectedOffset: 0, count: 0), 0)
+    func testSnapCoastsWithReleaseVelocityAndClamps() {
+        // Velocity is covers per second; the coast is 0.22s of
+        // it, then the row snaps to the cover that reaches.
+        XCTAssertEqual(CoverFlowMath.snapTarget(
+            offset: 5, velocity: 0, count: 100), 5)
+        XCTAssertEqual(CoverFlowMath.snapTarget(
+            offset: 5, velocity: 10, count: 100), 7)
+        XCTAssertEqual(CoverFlowMath.snapTarget(
+            offset: 5, velocity: -10, count: 100), 3)
+        XCTAssertEqual(CoverFlowMath.snapTarget(
+            offset: 1, velocity: -100, count: 100), 0)
+        XCTAssertEqual(CoverFlowMath.snapTarget(
+            offset: 98, velocity: 100, count: 100), 99)
+        XCTAssertEqual(CoverFlowMath.snapTarget(
+            offset: 0, velocity: 0, count: 1), 0)
+        XCTAssertEqual(CoverFlowMath.snapTarget(
+            offset: 0, velocity: 0, count: 0), 0)
     }
     func testVisibleWindowIsBoundedAtAnyQueueSize() {
         XCTAssertEqual(CoverFlowMath.visibleRange(offset: 0, count: 1), [0])
         XCTAssertEqual(CoverFlowMath.visibleRange(offset: 0.4, count: 2), [0, 1])
-        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 500, count: 1000).count, 9)
+        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 500, count: 1000).count, 13)
         XCTAssertEqual(CoverFlowMath.visibleRange(offset: 999, count: 1000).last, 999)
         XCTAssertTrue(CoverFlowMath.visibleRange(offset: 0, count: 0).isEmpty)
-    }
-    func testCentreTracksFingerOneToOne() {
-        // Slope at the centre equals the finger spacing, so the
-        // centre cover neither outruns nor lags the finger.
-        let slope = CoverFlowMath.transform(distance: 0.01).xFactor / 0.01
-        XCTAssertEqual(slope, CoverFlowMath.spacingFactor, accuracy: 0.01)
-        // Neighbours bunch closer than the finger spacing.
-        XCTAssertLessThan(CoverFlowMath.transform(distance: 2).xFactor,
-                          2 * CoverFlowMath.spacingFactor)
     }
     func testTapPicksNearestRenderedCover() {
         // Tap exactly on the third cover's rendered centre.
@@ -1394,10 +1413,38 @@ final class CoverFlowMathTests: XCTestCase {
     }
     func testRubberBandPastEnds() {
         XCTAssertEqual(CoverFlowMath.rubberBanded(5, count: 10), 5)
-        XCTAssertLessThan(CoverFlowMath.rubberBanded(-2, count: 10), 0)
-        XCTAssertGreaterThan(CoverFlowMath.rubberBanded(-2, count: 10), -2)
-        XCTAssertGreaterThan(CoverFlowMath.rubberBanded(11, count: 10), 9)
-        XCTAssertLessThan(CoverFlowMath.rubberBanded(11, count: 10), 11)
+        XCTAssertEqual(CoverFlowMath.rubberBanded(-2, count: 10),
+                       -0.5, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.rubberBanded(11, count: 10),
+                       9.5, accuracy: 0.001)
+    }
+    func testFlipSpreadsNeighboursAndLiftsCentre() {
+        XCTAssertEqual(CoverFlowMath.flipSpread(distance: 1, flip: 2),
+                       1.4, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.flipSpread(distance: -3, flip: 1),
+                       -0.7, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.flipSpread(distance: 0, flip: 2),
+                       0, accuracy: 0.001)
+        // Edge-on (flip 1) the centred cover is 12% closer;
+        // at rest on either face it is not.
+        XCTAssertEqual(CoverFlowMath.flipLift(distance: 0, flip: 1),
+                       1.12, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.flipLift(distance: 0, flip: 0),
+                       1, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.flipLift(distance: 0, flip: 2),
+                       1, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.flipLift(distance: 1, flip: 1),
+                       1, accuracy: 0.001)
+    }
+    func testLandscapeSideProportions() {
+        // Height-bound on a phone turned sideways, width-bound
+        // on a narrow window, capped on a large canvas.
+        XCTAssertEqual(CoverFlowMath.landscapeSide(width: 844, height: 390),
+                       390 * 0.66, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.landscapeSide(width: 500, height: 390),
+                       500 * 0.46, accuracy: 0.001)
+        XCTAssertEqual(CoverFlowMath.landscapeSide(width: 1600, height: 1000),
+                       400, accuracy: 0.001)
     }
 }
 

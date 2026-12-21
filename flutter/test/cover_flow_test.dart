@@ -78,7 +78,7 @@ void main() {
     test('visible window is bounded at any queue size', () {
       expect(CoverFlowMath.visibleRange(0, 1), [0]);
       expect(CoverFlowMath.visibleRange(0.4, 2), [0, 1]);
-      expect(CoverFlowMath.visibleRange(500, 1000).length, 9);
+      expect(CoverFlowMath.visibleRange(500, 1000).length, 15);
       expect(CoverFlowMath.visibleRange(999, 1000).last, 999);
       expect(CoverFlowMath.visibleRange(0, 0), isEmpty);
     });
@@ -103,6 +103,18 @@ void main() {
           isNull);
       expect(CoverFlowMath.nearestIndex(offset: 0, dxFactor: 0, count: 0),
           isNull);
+    });
+
+    test('shelf geometry: 66 degree sides, bunched spines', () {
+      final first = CoverFlowMath.transform(1);
+      expect(first.rotationRadians.abs(),
+          closeTo(66 * 3.141592653589793 / 180, 0.001));
+      expect(first.xFactor, closeTo(0.62, 0.001));
+      expect(first.scale, closeTo(0.9, 0.001));
+      // Beyond the first neighbour each cover adds only a
+      // quarter width: overlapping spines, not a carousel.
+      expect(CoverFlowMath.transform(4).xFactor, closeTo(1.37, 0.001));
+      expect(CoverFlowMath.reflectionRatio, 0.42);
     });
 
     test('rubber band past both ends', () {
@@ -189,8 +201,8 @@ void main() {
       await player.playQueue(songs, 500);
       await tester.pumpWidget(app());
       await tester.pump();
-      // Nine covers plus their reflections, never a thousand.
-      expect(find.byType(Cover), findsNWidgets(18));
+      // Fifteen covers plus their reflections, never a thousand.
+      expect(find.byType(Cover), findsNWidgets(30));
       expect(find.text('歌500'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await finish(tester);

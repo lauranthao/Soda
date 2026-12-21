@@ -116,7 +116,7 @@ struct DetailCardShelf<Cards: View>: View {
             SodaSectionHeader(title: title, subtitle: subtitle)
                 .padding(.horizontal, SodaLayout.inset)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: SodaSpacing.md) {
+                HStack(alignment: .top, spacing: 16) {
                     cards()
                 }
                 .padding(.horizontal, SodaLayout.inset)
@@ -131,36 +131,59 @@ struct DetailCoverCard: View {
     let subtitle: String
     var circular = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            CoverImage(cover: cover)
-                .frame(width: 128, height: 128)
-                .clipped()
-                .clipShape(circular ? SodaAnyShape(Circle())
-                           : SodaAnyShape(RoundedRectangle(
-                               cornerRadius: SodaRadius.cover, style: .continuous)))
-                .overlay {
-                    if circular {
-                        Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                    } else {
-                        RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        if circular {
+            // Similar-artist card: round portrait, centred name
+            // under it, nothing else.
+            VStack(spacing: 8) {
+                CoverImage(cover: cover)
+                    .frame(width: 100, height: 100)
+                    .clipped()
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(
+                        Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.16),
+                            radius: 10, y: 6)
+                Text(title)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .frame(width: 100)
+            }
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(title)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                CoverImage(cover: cover)
+                    .frame(width: 152, height: 152)
+                    .clipped()
+                    .clipShape(RoundedRectangle(
+                        cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 12,
+                                         style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08),
+                                          lineWidth: 0.5)
                     }
-                }
-                .shadow(color: .black.opacity(0.16), radius: 10, y: 6)
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                // Reserve two lines so subtitles align across
-                // the shelf whether a title wraps or not.
-                .frame(width: 128, height: 40, alignment: .topLeading)
-            Text(subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(width: 128, alignment: .leading)
+                    .shadow(color: .black.opacity(0.16),
+                            radius: 10, y: 6)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    // Reserve two lines so subtitles align
+                    // across the shelf whether a title wraps
+                    // or not.
+                    .frame(width: 152, height: 40,
+                           alignment: .topLeading)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(width: 152, alignment: .leading)
+            }
+            .contentShape(Rectangle())
         }
-        .contentShape(Rectangle())
     }
 }
 
@@ -207,7 +230,7 @@ struct ArtistView: View {
                             // Reserve the actions row height so
                             // songs arriving do not shove the
                             // page down.
-                            Color.clear.frame(height: 52)
+                            Color.clear.frame(height: 56)
                         }
                         ProgressView("加载歌曲")
                     }
@@ -242,7 +265,7 @@ struct ArtistView: View {
                              // place when a real list remains
                              // under it; with few songs it just
                              // repeated the whole page.
-                             featuredTitle: songs.count > 8 ? "热门歌曲" : nil,
+                             featuredTitle: songs.count > 8 ? "热门单曲" : nil,
                              featuredSongs: songs.count > 8
                                 ? Array(songs.prefix(5)) : [],
                              skipFeaturedInList: true,
@@ -252,6 +275,7 @@ struct ArtistView: View {
             }
         }
         .themeBackground()
+        .ignoresSafeArea(edges: .top)
         .navigationTitle(artist.name)
         .navigationDestination(isPresented: Binding(
             get: { similarTarget != nil },
@@ -398,7 +422,7 @@ struct AlbumView: View {
             if loading {
                 ScrollView { VStack(spacing: SodaSpacing.lg) {
                     DetailHero(cover: album.cover, title: album.name, subtitle: album.artist, metadata: album.detail) {
-                        Color.clear.frame(height: 52)
+                        Color.clear.frame(height: 56)
                     }
                     SodaLoadingState(text: "加载专辑歌曲")
                 }.padding(.bottom, 110) }
@@ -422,6 +446,7 @@ struct AlbumView: View {
             }
         }
         .themeBackground()
+        .ignoresSafeArea(edges: .top)
         .navigationTitle(album.name)
         .navigationDestination(isPresented: Binding(
             get: { artistTarget != nil },
@@ -575,7 +600,7 @@ struct PlaylistHitView: View {
             if loading {
                 ScrollView { VStack(spacing: SodaSpacing.lg) {
                     DetailHero(cover: hit.cover, title: hit.name, subtitle: subtitleText) {
-                        Color.clear.frame(height: 52)
+                        Color.clear.frame(height: 56)
                     }
                     SodaLoadingState(text: "加载歌单歌曲")
                 }.padding(.bottom, 110) }
@@ -600,6 +625,7 @@ struct PlaylistHitView: View {
             }
         }
         .themeBackground()
+        .ignoresSafeArea(edges: .top)
         .navigationTitle(hit.name)
         .task {
             guard fixtureSongs == nil else { return }
