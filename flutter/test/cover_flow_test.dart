@@ -83,6 +83,28 @@ void main() {
       expect(CoverFlowMath.visibleRange(0, 0), isEmpty);
     });
 
+    test('tap picks the nearest painted centre, outer covers too', () {
+      // Painted centres bunch up: the 4th cover sits at about
+      // 2.68 cover widths, which spacing division read as 3.
+      final x4 = CoverFlowMath.transform(4).xFactor;
+      expect(
+          CoverFlowMath.nearestIndex(offset: 10, dxFactor: x4, count: 30),
+          14);
+      final xMinus2 = CoverFlowMath.transform(-2).xFactor;
+      expect(
+          CoverFlowMath.nearestIndex(
+              offset: 10, dxFactor: xMinus2, count: 30),
+          8);
+      expect(CoverFlowMath.nearestIndex(offset: 10, dxFactor: 0, count: 30),
+          10);
+      // Empty space well beyond the outermost cover: no jump.
+      expect(
+          CoverFlowMath.nearestIndex(offset: 10, dxFactor: 6, count: 30),
+          isNull);
+      expect(CoverFlowMath.nearestIndex(offset: 0, dxFactor: 0, count: 0),
+          isNull);
+    });
+
     test('rubber band past both ends', () {
       expect(CoverFlowMath.rubberBanded(5, 10), 5);
       expect(CoverFlowMath.rubberBanded(-2, 10), inInclusiveRange(-2, 0));
@@ -184,6 +206,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(player.current!.handle, isNot('a'));
       expect(find.text('歌${player.current!.handle}'), findsOneWidget);
+      await finish(tester);
+    });
+
+    testWidgets('swipe down dismisses the flow', (tester) async {
+      await player.playQueue([song('a'), song('b')], 0);
+      await tester.pumpWidget(MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: FilledButton(
+                onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                        builder: (_) =>
+                            CoverFlowPage(store: store, player: player))),
+                child: const Text('打开'),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CoverFlowPage), findsOneWidget);
+      await tester.drag(find.byType(CoverFlowPage), const Offset(0, 320));
+      await tester.pumpAndSettle();
+      expect(find.byType(CoverFlowPage), findsNothing);
+      expect(find.text('打开'), findsOneWidget);
       await finish(tester);
     });
 

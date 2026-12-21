@@ -1371,6 +1371,27 @@ final class CoverFlowMathTests: XCTestCase {
         XCTAssertEqual(CoverFlowMath.visibleRange(offset: 999, count: 1000).last, 999)
         XCTAssertTrue(CoverFlowMath.visibleRange(offset: 0, count: 0).isEmpty)
     }
+    func testCentreTracksFingerOneToOne() {
+        // Slope at the centre equals the finger spacing, so the
+        // centre cover neither outruns nor lags the finger.
+        let slope = CoverFlowMath.transform(distance: 0.01).xFactor / 0.01
+        XCTAssertEqual(slope, CoverFlowMath.spacingFactor, accuracy: 0.01)
+        // Neighbours bunch closer than the finger spacing.
+        XCTAssertLessThan(CoverFlowMath.transform(distance: 2).xFactor,
+                          2 * CoverFlowMath.spacingFactor)
+    }
+    func testTapPicksNearestRenderedCover() {
+        // Tap exactly on the third cover's rendered centre.
+        let third = CoverFlowMath.transform(distance: 3).xFactor
+        XCTAssertEqual(CoverFlowMath.tappedIndex(
+            offset: 10, tapXFactor: third, count: 100), 13)
+        XCTAssertEqual(CoverFlowMath.tappedIndex(
+            offset: 10, tapXFactor: 0, count: 100), 10)
+        XCTAssertEqual(CoverFlowMath.tappedIndex(
+            offset: 0, tapXFactor: -2, count: 5), 0)
+        XCTAssertEqual(CoverFlowMath.tappedIndex(
+            offset: 0, tapXFactor: 0, count: 0), 0)
+    }
     func testRubberBandPastEnds() {
         XCTAssertEqual(CoverFlowMath.rubberBanded(5, count: 10), 5)
         XCTAssertLessThan(CoverFlowMath.rubberBanded(-2, count: 10), 0)
@@ -1881,6 +1902,16 @@ final class Soda60DetailAndCoverFlowTests: XCTestCase {
         XCTAssertEqual(albums.count, 1)
         XCTAssertEqual(albums.first?.detail, "2 首")
         XCTAssertTrue(albums.first.map(DetailCatalog.isLocalAlbum) ?? false)
+    }
+
+    func testDetailCatalogDedupedAlbumsKeepsFirst() {
+        let albums = [
+            AlbumHit(id: "1", name: "专辑", artist: "歌手", cover: nil, detail: "10 首"),
+            AlbumHit(id: "2", name: "专辑", artist: "歌手", cover: nil, detail: "10 首"),
+            AlbumHit(id: "3", name: "另一张", artist: "歌手", cover: nil, detail: "9 首"),
+        ]
+        XCTAssertEqual(DetailCatalog.dedupedAlbums(albums).map(\.id),
+                       ["1", "3"])
     }
 
     func testFavouriteHitsRoundTripCodable() throws {

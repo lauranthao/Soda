@@ -527,6 +527,8 @@ struct SongListView: View {
     @State private var showRename = false
     @State private var renameText = ""
     @State private var showDeleteConfirm = false
+    @State private var introExpanded = false
+    @State private var showSearch = false
     let title: String; let songs: [Song]
     // Library-backed lists must read current library data, not
     // the snapshot captured when the row was tapped: unliking or
@@ -638,21 +640,27 @@ struct SongListView: View {
                                        ?? "\(liveSongs.count) 首歌曲\(totalDurationText)",
                                    circular: circular,
                                    onSubtitleTap: onSubtitleTap) {
-                            VStack(spacing: SodaSpacing.sm) {
+                            // Play / shuffle / favourite share one
+                            // row: a third stacked capsule pushed
+                            // the first song below the fold.
+                            HStack(spacing: SodaSpacing.md) {
                                 PlayShuffleActions(songs: liveSongs)
                                 if let favourite {
                                     Button(action: favourite.toggle) {
-                                        Label(favourite.label,
-                                              systemImage: favourite.isOn ? "heart.fill" : "heart")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(favourite.isOn ? sodaAccentText : .primary)
-                                            .frame(maxWidth: .infinity)
-                                            .frame(minHeight: SodaLayout.touchTarget)
-                                            .background(Color.primary.opacity(0.05), in: Capsule())
-                                            .overlay(Capsule().strokeBorder(
-                                                Color.primary.opacity(0.08), lineWidth: 0.5))
+                                        Image(systemName: favourite.isOn
+                                              ? "heart.fill" : "heart")
+                                            .font(.body.weight(.semibold))
+                                            .foregroundStyle(favourite.isOn
+                                                ? sodaAccentText : .primary)
+                                            .frame(width: 52, height: 52)
+                                            .background(Color.primary.opacity(0.05),
+                                                        in: Circle())
+                                            .overlay(Circle().strokeBorder(
+                                                Color.primary.opacity(0.08),
+                                                lineWidth: 0.5))
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel(favourite.label)
                                     .accessibilityAddTraits(favourite.isOn ? [.isSelected] : [])
                                 }
                             }
@@ -668,7 +676,19 @@ struct SongListView: View {
                                 Text(intro)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(introExpanded ? nil : 4)
                                     .fixedSize(horizontal: false, vertical: true)
+                                if intro.count > 140 {
+                                    Button(introExpanded ? "收起" : "展开全部") {
+                                        withAnimation(.easeInOut(duration: 0.2)) {
+                                            introExpanded.toggle()
+                                        }
+                                    }
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(minHeight: SodaLayout.touchTarget)
+                                    .accessibilityLabel(introExpanded
+                                        ? "收起简介" : "展开全部简介")
+                                }
                             }
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: SodaSpacing.sm,
@@ -678,7 +698,11 @@ struct SongListView: View {
                         }
                         .listRowBackground(Color.clear)
                     }
-                    if liveSongs.count >= 2 {
+                    // Search/sort earns its row only on long
+                    // lists; on an album tracklist it is clutter
+                    // between the hero and the first track.
+                    if liveSongs.count >= 12 || showSearch
+                        || !query.isEmpty {
                         Section {
                             searchSortBar
                                 .listRowSeparator(.hidden)
@@ -725,7 +749,11 @@ struct SongListView: View {
                         SodaSectionHeader(title: albumStyle ? "曲目" : "歌曲",
                                           subtitle: isFiltering
                                             ? "找到 \(currentRows.count) 首"
-                                            : "共 \(liveSongs.count) 首，点一首直接播放")
+                                            : (skipFeaturedInList
+                                                && !featuredSongs.isEmpty
+                                                && liveSongs.count > featuredSongs.count
+                                                ? "其余 \(currentRows.count) 首，点一首直接播放"
+                                                : "共 \(liveSongs.count) 首，点一首直接播放"))
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: SodaSpacing.md, leading: SodaLayout.inset,
                                                       bottom: SodaSpacing.sm, trailing: SodaLayout.inset))
@@ -796,6 +824,19 @@ struct SongListView: View {
         .navigationTitle(displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if liveSongs.count < 12 {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showSearch.toggle()
+                            if !showSearch { query = "" }
+                        }
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel(showSearch ? "关闭列表搜索" : "在列表里搜索")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     if let shareText, !shareText.isEmpty {

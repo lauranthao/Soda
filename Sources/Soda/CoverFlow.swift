@@ -25,32 +25,61 @@ struct CoverFlowTransform: Equatable {
 enum CoverFlowMath {
     /// Covers rendered on each side of the centre.
     static let radius = 4
-    /// Centre-to-centre spacing at distance one, in cover widths.
+    /// Finger travel per cover, in cover widths. The centre
+    /// cover moves at exactly this rate (see xFactor), so the
+    /// artwork under the finger tracks it one-to-one instead of
+    /// outrunning it near the centre and lagging at the sides.
     static let spacingFactor = 0.82
+    /// Cover plus reflection, in cover widths. One constant so
+    /// every layout that reserves flow height agrees.
+    static let heightFactor = 1.30
 
     static func transform(distance d: Double) -> CoverFlowTransform {
         let a = abs(d)
         let sign: Double = d < 0 ? -1 : 1
-        // Far covers compress toward the centre line instead of
-        // marching off at a constant step: the classic spatial
-        // bunching at the edges of the flow.
-        let x = sign * spacingFactor * pow(a, 0.86)
-        let rotation = -min(max(d, -1.15), 1.15) * 52
-        let scale = 1 / (1 + 0.17 * a)
-        let opacity: Double
-        if a <= 3 {
-            opacity = 1 - 0.08 * a
-        } else {
-            opacity = max(0, 0.76 - (a - 3) * 0.5)
-        }
+        // Derivative at the centre equals spacingFactor (exact
+        // finger tracking), then covers bunch toward the edges
+        // instead of marching off at a constant step. A power
+        // curve here has an unbounded slope at zero, which made
+        // the centre cover jump ahead of the finger.
+        let x = sign * spacingFactor * a
+            / (1 + 0.16 * a * a / (1 + a))
+        // Rotation saturates: the neighbour is already turned
+        // most of the way, farther covers barely turn more, and
+        // the centre stays flat until it truly leaves.
+        let rotation = -sign * 56 * tanh(1.55 * a)
+        let scale = 1 / (1 + 0.12 * a + 0.015 * a * a)
+        let opacity = max(0, 1 - 0.09 * a
+                          - 0.035 * pow(max(0, a - 2), 2))
         return CoverFlowTransform(
             rotationDegrees: rotation,
             scale: scale,
             xFactor: x,
-            yFactor: 0.012 * min(a, 3),
+            // No vertical drift: covers share one baseline, the
+            // line where artwork meets its reflection.
+            yFactor: 0,
             opacity: opacity,
-            brightness: -0.13 * min(a, 3),
+            brightness: -0.16 * (1 - exp(-1.4 * a)),
             zIndex: -a)
+    }
+
+    /// Which cover a tap lands on, by nearest rendered centre.
+    /// Dividing the tap by the finger spacing mis-picks from
+    /// the third cover out, because rendered centres bunch
+    /// closer than the spacing while the finger mapping does
+    /// not. tapXFactor is the tap's offset from the flow
+    /// centre, in cover widths.
+    static func tappedIndex(offset: Double, tapXFactor: Double,
+                            count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        var best = min(max(Int(offset.rounded()), 0), count - 1)
+        var bestGap = Double.greatestFiniteMagnitude
+        for index in visibleRange(offset: offset, count: count) {
+            let gap = abs(transform(distance: Double(index) - offset)
+                            .xFactor - tapXFactor)
+            if gap < bestGap { bestGap = gap; best = index }
+        }
+        return best
     }
 
     /// Where a released drag lands: the gesture's predicted end
@@ -194,14 +223,198 @@ struct CoverFlowReflection: View {
     var body: some View {
         CoverFlowArtwork(cover: cover, size: size)
             .scaleEffect(x: 1, y: -1)
-            .frame(width: size, height: size * 0.34, alignment: .top)
+            .frame(width: size,
+                   height: size * (CoverFlowMath.heightFactor - 1),
+                   alignment: .top)
             .clipped()
             .mask(
-                LinearGradient(colors: [.black.opacity(0.55), .clear],
+                LinearGradient(colors: [.black.opacity(0.85), .clear],
                                startPoint: .top, endPoint: .bottom))
-            .opacity(0.5)
+            .opacity(0.45)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+}
+
+/// One rendered cover with its reflection, shared by both
+/// modes. Scale and rotation anchor on the seam where artwork
+/// meets reflection, so every cover's baseline stays on the
+/// same line however far it sits from the centre; anchoring on
+/// the combined centre lifted side covers off that line.
+struct CoverFlowCover: View {
+    let cover: String?
+    let size: CGFloat
+    let distance: Double
+    let isCentre: Bool
+    let label: String
+    let hint: String
+    var onActivate: () -> Void
+    var body: some View {
+        let t = CoverFlowMath.transform(distance: distance)
+        let seam = UnitPoint(x: 0.5, y: 1 / CoverFlowMath.heightFactor)
+        return VStack(spacing: 0) {
+            CoverFlowArtwork(cover: cover, size: size)
+                .shadow(color: .black.opacity(isCentre ? 0.4 : 0.22),
+                        radius: isCentre ? 22 : 10, y: 6)
+            CoverFlowReflection(cover: cover, size: size)
+        }
+        .frame(width: size, height: size * CoverFlowMath.heightFactor,
+               alignment: .top)
+        .scaleEffect(t.scale, anchor: seam)
+        .rotation3DEffect(.degrees(t.rotationDegrees),
+                          axis: (x: 0, y: 1, z: 0),
+                          anchor: seam, perspective: 0.45)
+        .offset(x: t.xFactor * size, y: t.yFactor * size)
+        .brightness(t.brightness)
+        .opacity(t.opacity)
+        .zIndex(t.zIndex)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityHint(hint)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isCentre ? .isSelected : [])
+        .accessibilityAction { onActivate() }
+    }
+}
+
+/// The drag both modes share: one-to-one tracking, direction
+/// lock (a mostly-vertical swipe never scrubs sideways; a
+/// downward swipe closes), inertia with a one-cover minimum
+/// for a short fast flick, a travel cap so a hard flick cannot
+/// fly to the end of a long queue, and a throttled selection
+/// tick per cover crossed instead of a buzz chain at speed.
+struct CoverFlowDragModifier: ViewModifier {
+    @Binding var offset: Double
+    @Binding var dragging: Bool
+    let count: Int
+    let cover: CGFloat
+    let width: CGFloat
+    var onTapCentre: () -> Void
+    var onSettle: (Int) -> Void
+    var onSwipeDown: () -> Void
+    @State private var startOffset: Double?
+    @State private var lock: Lock = .undecided
+    @State private var lastTick = Date.distantPast
+    private enum Lock { case undecided, horizontal, vertical }
+
+    private var centre: Int {
+        guard count > 0 else { return 0 }
+        return min(max(Int(offset.rounded()), 0), count - 1)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .gesture(drag)
+            .onChange(of: centre) { _ in
+                guard dragging, lock == .horizontal else { return }
+                let now = Date()
+                guard now.timeIntervalSince(lastTick) > 0.09 else { return }
+                lastTick = now
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if startOffset == nil {
+                    startOffset = offset
+                    lock = .undecided
+                }
+                if lock == .undecided {
+                    let w = abs(value.translation.width)
+                    let h = abs(value.translation.height)
+                    if h > 12, h > w * 1.3 { lock = .vertical }
+                    else if w > 8 { lock = .horizontal }
+                }
+                guard lock == .horizontal, let start = startOffset
+                else { return }
+                dragging = true
+                let spacing = cover * CoverFlowMath.spacingFactor
+                let raw = start
+                    - Double(value.translation.width / spacing)
+                offset = CoverFlowMath.rubberBanded(raw, count: count)
+            }
+            .onEnded { value in
+                let start = startOffset ?? offset
+                let wasLock = lock
+                startOffset = nil
+                lock = .undecided
+                dragging = false
+                guard count > 0 else { return }
+                if abs(value.translation.width) < 8,
+                   abs(value.translation.height) < 8 {
+                    let tapped = CoverFlowMath.tappedIndex(
+                        offset: offset,
+                        tapXFactor: Double((value.location.x
+                                            - width / 2) / cover),
+                        count: count)
+                    if tapped == centre, abs(offset - Double(tapped)) < 0.01 {
+                        onTapCentre()
+                    } else {
+                        onSettle(tapped)
+                    }
+                    return
+                }
+                if wasLock == .vertical {
+                    if value.translation.height > 90 { onSwipeDown() }
+                    return
+                }
+                let spacing = cover * CoverFlowMath.spacingFactor
+                let projected = start
+                    - Double(value.predictedEndTranslation.width / spacing)
+                var target = CoverFlowMath.snapTarget(
+                    offset: offset, projectedOffset: projected,
+                    count: count)
+                // A short fast flick whose damped projection
+                // rounds back to the start still advances one:
+                // the finger clearly meant to move.
+                let startIndex = Int(start.rounded())
+                if target == startIndex,
+                   abs(offset - start) < 0.35,
+                   abs(projected - offset) > 0.45 {
+                    target = startIndex
+                        + (projected > offset ? 1 : -1)
+                }
+                target = min(max(target, startIndex - 10),
+                             startIndex + 10)
+                onSettle(min(max(target, 0), count - 1))
+            }
+    }
+}
+
+/// Cover-colour backdrop as an equatable leaf: dragging
+/// re-renders the flow every frame, and without this the
+/// full-screen blur recomposited on every one of those frames
+/// even though it only changes when the centre cover does.
+struct CoverFlowBackdrop: View, Equatable {
+    let cover: String?
+    let base: Color
+    let size: CGSize
+    let reduceMotion: Bool
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [base.opacity(0.85),
+                                    base.opacity(0.45),
+                                    Color.black.opacity(0.92)],
+                           startPoint: .top, endPoint: .bottom)
+            if let cover {
+                CoverImage(cover: cover, large: true)
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .blur(radius: 70)
+                    .opacity(0.5)
+                    .scaleEffect(1.25)
+                    .animation(reduceMotion ? nil
+                               : .easeInOut(duration: 0.45),
+                               value: cover)
+            }
+            RadialGradient(colors: [.clear, .black.opacity(0.45)],
+                           center: .center,
+                           startRadius: size.width * 0.35,
+                           endRadius: size.width * 0.95)
+        }
+        .ignoresSafeArea()
     }
 }
 
@@ -213,7 +426,6 @@ struct CoverFlowView: View {
 
     @State private var orientationToken = UUID()
     @State private var offset: Double = 0
-    @State private var dragStartOffset: Double?
     @State private var dragging = false
     @State private var showQueue = false
     @State private var showLibraryFlow = false
@@ -306,26 +518,16 @@ struct CoverFlowView: View {
             // lock-screen controls) move the centre to match.
             // If the queue was replaced while a drag was in flight,
             // discard that gesture's stale origin before syncing.
-            guard !dragging else {
-                dragStartOffset = nil
-                dragging = false
-                let target = Double(currentIndex)
-                offset = target
-                return
-            }
+            // A drag in flight wins: yanking the offset to the
+            // new track mid-gesture fights the finger, and the
+            // release settle re-syncs centre and player anyway.
+            guard !dragging else { return }
             let target = Double(currentIndex)
             if abs(target - offset) > 8 {
                 offset = target
             } else if target != offset {
-                withAnimation(settleAnimation) { offset = target }
+                withAnimation(settleAnimation(distance: abs(target - offset))) { offset = target }
             }
-        }
-        .onChange(of: centreIndex) { _ in
-            if dragging {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
-            // The centre-song .task below owns artwork preloading;
-            // avoid launching a second unstructured cache walk here.
         }
         .onChange(of: songs.count) { _ in
             offset = min(max(offset, 0), Double(max(songs.count - 1, 0)))
@@ -345,44 +547,37 @@ struct CoverFlowView: View {
     /// Warm the neighbours so a flick never lands on a
     /// placeholder; the cache dedupes and caps itself.
     private func preloadNeighbours() async {
-        for index in CoverFlowMath.visibleRange(offset: offset,
+        // Concurrent, not serial: a flick crosses several
+        // covers faster than one-at-a-time loads can warm them.
+        let covers = CoverFlowMath.visibleRange(offset: offset,
                                                 count: songs.count)
-        where index != centreIndex {
-            guard !Task.isCancelled else { return }
-            _ = await CoverCache.shared.image(for: songs[index].cover)
+            .filter { $0 != centreIndex }
+            .map { songs[$0].cover }
+        await withTaskGroup(of: Void.self) { group in
+            for cover in covers {
+                group.addTask {
+                    _ = await CoverCache.shared.image(for: cover)
+                }
+            }
         }
     }
 
-    private var settleAnimation: Animation? {
+    /// Longer travel gets a longer spring, and damping stays
+    /// high enough that the centre cover lands instead of
+    /// bouncing past its slot and back.
+    private func settleAnimation(distance: Double) -> Animation? {
         reduceMotion ? .easeOut(duration: 0.18)
-            : .spring(response: 0.45, dampingFraction: 0.82)
+            : .spring(response: min(0.62, 0.38 + 0.045 * distance),
+                      dampingFraction: 0.88)
     }
 
     // MARK: Backdrop
 
     private func backdrop(size: CGSize) -> some View {
-        let base = backdropColour ?? themeStore.palette.accent
-        return ZStack {
-            LinearGradient(colors: [base.opacity(0.85),
-                                    base.opacity(0.45),
-                                    Color.black.opacity(0.92)],
-                           startPoint: .top, endPoint: .bottom)
-            if let song = centreSong {
-                CoverImage(cover: song.cover, large: true)
-                    .frame(width: size.width, height: size.height)
-                    .clipped()
-                    .blur(radius: 70)
-                    .opacity(0.5)
-                    .scaleEffect(1.25)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.45),
-                               value: song.id)
-            }
-            RadialGradient(colors: [.clear, .black.opacity(0.45)],
-                           center: .center,
-                           startRadius: size.width * 0.35,
-                           endRadius: size.width * 0.95)
-        }
-        .ignoresSafeArea()
+        CoverFlowBackdrop(cover: centreSong?.cover,
+                          base: backdropColour ?? themeStore.palette.accent,
+                          size: size, reduceMotion: reduceMotion)
+            .equatable()
     }
 
     // MARK: Flow + info + controls
@@ -396,7 +591,7 @@ struct CoverFlowView: View {
             return AnyView(
                 HStack(spacing: 12) {
                     flow(cover: cover, width: size.width * 0.56)
-                        .frame(height: cover * 1.42)
+                        .frame(height: cover * CoverFlowMath.heightFactor)
                     VStack(spacing: 10) {
                         info
                         Spacer(minLength: 0)
@@ -415,12 +610,12 @@ struct CoverFlowView: View {
         }
 
         let cover = max(120, min(size.width * 0.58,
-                                 (size.height - 300) / 1.42, 320))
+                                 (size.height - 300) / CoverFlowMath.heightFactor, 320))
         return AnyView(
             VStack(spacing: 0) {
                 Spacer(minLength: 56)
                 flow(cover: cover, width: size.width)
-                    .frame(height: cover * 1.42)
+                    .frame(height: cover * CoverFlowMath.heightFactor)
                 info
                     .padding(.top, 10)
                 Spacer(minLength: 8)
@@ -443,7 +638,15 @@ struct CoverFlowView: View {
         }
         .frame(width: width)
         .contentShape(Rectangle())
-        .gesture(dragGesture(cover: cover, width: width))
+        .modifier(CoverFlowDragModifier(
+            offset: $offset, dragging: $dragging,
+            count: songs.count, cover: cover, width: width,
+            onTapCentre: {
+                if centreIndex == currentIndex { player.toggle() }
+                else { settle(to: centreIndex) }
+            },
+            onSettle: { settle(to: $0) },
+            onSwipeDown: { dismiss() }))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Cover Flow，当前 \(centreSong?.name ?? "")")
         .accessibilityAdjustableAction { direction in
@@ -457,39 +660,18 @@ struct CoverFlowView: View {
 
     private func coverItem(_ song: Song, index: Int,
                            cover: CGFloat) -> some View {
-        let t = CoverFlowMath.transform(distance: Double(index) - offset)
-        let isCentre = index == centreIndex
-        return VStack(spacing: 6) {
-            artwork(song, size: cover)
-                .shadow(color: .black.opacity(isCentre ? 0.45 : 0.3),
-                        radius: isCentre ? 24 : 12, y: 10)
-            reflection(song, size: cover)
+        CoverFlowCover(cover: song.cover, size: cover,
+                       distance: Double(index) - offset,
+                       isCentre: index == centreIndex,
+                       label: "\(song.name)，\(song.artist)",
+                       hint: index == centreIndex
+                           ? "播放或暂停当前歌曲" : "选择并播放这首歌") {
+            if index == centreIndex, abs(offset - Double(index)) < 0.01 {
+                player.toggle()
+            } else {
+                settle(to: index)
+            }
         }
-        .frame(width: cover, height: cover * 1.42, alignment: .top)
-        .scaleEffect(t.scale)
-        .rotation3DEffect(.degrees(t.rotationDegrees),
-                          axis: (x: 0, y: 1, z: 0),
-                          anchor: .center, perspective: 0.45)
-        .offset(x: t.xFactor * cover, y: t.yFactor * cover)
-        .brightness(t.brightness)
-        .opacity(t.opacity)
-        .zIndex(t.zIndex)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(song.name)，\(song.artist)")
-        .accessibilityHint(isCentre ? "播放当前歌曲" : "选择并播放这首歌")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAddTraits(isCentre ? .isSelected : [])
-        .accessibilityAction {
-            settle(to: index)
-        }
-    }
-
-    private func artwork(_ song: Song, size: CGFloat) -> some View {
-        CoverFlowArtwork(cover: song.cover, size: size)
-    }
-
-    private func reflection(_ song: Song, size: CGFloat) -> some View {
-        CoverFlowReflection(cover: song.cover, size: size)
     }
 
     private var info: some View {
@@ -653,45 +835,6 @@ struct CoverFlowView: View {
 
     // MARK: Interaction
 
-    private func dragGesture(cover: CGFloat, width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if dragStartOffset == nil {
-                    dragStartOffset = offset
-                    dragging = true
-                }
-                guard let start = dragStartOffset else { return }
-                let spacing = cover * CoverFlowMath.spacingFactor
-                let raw = start - Double(value.translation.width / spacing)
-                offset = CoverFlowMath.rubberBanded(raw, count: songs.count)
-            }
-            .onEnded { value in
-                let start = dragStartOffset ?? offset
-                dragStartOffset = nil
-                dragging = false
-                let spacing = cover * CoverFlowMath.spacingFactor
-                if abs(value.translation.width) < 8,
-                   abs(value.translation.height) < 8 {
-                    // A tap: which cover sits under the finger?
-                    let dx = Double((value.location.x - width / 2) / spacing)
-                    let tapped = min(max(Int((offset + dx).rounded()), 0),
-                                     songs.count - 1)
-                    if tapped == centreIndex && offset == Double(tapped) {
-                        player.toggle()
-                    } else {
-                        settle(to: tapped)
-                    }
-                    return
-                }
-                let projected = start
-                    - Double(value.predictedEndTranslation.width / spacing)
-                let target = CoverFlowMath.snapTarget(
-                    offset: offset, projectedOffset: projected,
-                    count: songs.count)
-                settle(to: target)
-            }
-    }
-
     private func step(_ delta: Int) {
         guard !songs.isEmpty else { return }
         settle(to: min(max(centreIndex + delta, 0), songs.count - 1))
@@ -701,7 +844,7 @@ struct CoverFlowView: View {
     /// and the player can never disagree.
     private func settle(to target: Int) {
         guard songs.indices.contains(target) else { return }
-        withAnimation(settleAnimation) { offset = Double(target) }
+        withAnimation(settleAnimation(distance: abs(Double(target) - offset))) { offset = Double(target) }
         if target != currentIndex {
             player.play(songs[target], in: songs)
         }
@@ -1035,7 +1178,6 @@ struct LibraryCoverFlowView: View {
         UserDefaults.standard.set(category.rawValue,
                                   forKey: "soda.coverflow.category")
     }
-    @State private var dragStartOffset: Double?
     @State private var dragging = false
     @State private var backdropColour: Color?
     @State private var detailItem: LibraryCoverFlowItem?
@@ -1058,9 +1200,13 @@ struct LibraryCoverFlowView: View {
         items.indices.contains(centreIndex) ? items[centreIndex] : nil
     }
 
-    private var settleAnimation: Animation? {
+    /// Longer travel gets a longer spring, and damping stays
+    /// high enough that the centre cover lands instead of
+    /// bouncing past its slot and back.
+    private func settleAnimation(distance: Double) -> Animation? {
         reduceMotion ? .easeOut(duration: 0.18)
-            : .spring(response: 0.45, dampingFraction: 0.82)
+            : .spring(response: min(0.62, 0.38 + 0.045 * distance),
+                      dampingFraction: 0.88)
     }
 
     var body: some View {
@@ -1125,11 +1271,6 @@ struct LibraryCoverFlowView: View {
         .onChange(of: items.count) { _ in
             offset = min(max(offset, 0), Double(max(items.count - 1, 0)))
         }
-        .onChange(of: centreIndex) { _ in
-            if dragging {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            }
-        }
         .task(id: centreItem?.id) {
             guard let item = centreItem else { return }
             if let colour = await CoverFlowColourCache.shared
@@ -1139,11 +1280,16 @@ struct LibraryCoverFlowView: View {
                     backdropColour = colour
                 }
             }
-            for index in CoverFlowMath.visibleRange(offset: offset,
+            let covers = CoverFlowMath.visibleRange(offset: offset,
                                                     count: items.count)
-            where index != centreIndex {
-                guard !Task.isCancelled else { return }
-                _ = await CoverCache.shared.image(for: items[index].cover)
+                .filter { $0 != centreIndex }
+                .map { items[$0].cover }
+            await withTaskGroup(of: Void.self) { group in
+                for cover in covers {
+                    group.addTask {
+                        _ = await CoverCache.shared.image(for: cover)
+                    }
+                }
             }
         }
     }
@@ -1247,11 +1393,11 @@ struct LibraryCoverFlowView: View {
 
     private func portraitContent(size: CGSize) -> some View {
         let cover = max(96, min(size.width * 0.58,
-                                (size.height - 330) / 1.42, 320))
+                                (size.height - 330) / CoverFlowMath.heightFactor, 320))
         return VStack(spacing: 0) {
             Spacer(minLength: 12)
             flow(cover: cover, width: size.width)
-                .frame(height: cover * 1.42)
+                .frame(height: cover * CoverFlowMath.heightFactor)
             info().padding(.top, 10)
             Spacer(minLength: 8)
             actions
@@ -1263,11 +1409,11 @@ struct LibraryCoverFlowView: View {
     /// of the screen and the title / actions sit beside them
     /// instead of squeezing under.
     private func landscapeContent(size: CGSize) -> some View {
-        let cover = max(96, min((size.height - 150) / 1.42,
+        let cover = max(96, min((size.height - 150) / CoverFlowMath.heightFactor,
                                 size.width * 0.34, 340))
         return HStack(spacing: 8) {
             flow(cover: cover, width: size.width * 0.68)
-                .frame(width: size.width * 0.68, height: cover * 1.42)
+                .frame(width: size.width * 0.68, height: cover * CoverFlowMath.heightFactor)
             VStack(alignment: .leading, spacing: 14) {
                 info(alignment: .leading)
                 actions
@@ -1288,7 +1434,12 @@ struct LibraryCoverFlowView: View {
         }
         .frame(width: width)
         .contentShape(Rectangle())
-        .gesture(dragGesture(cover: cover, width: width))
+        .modifier(CoverFlowDragModifier(
+            offset: $offset, dragging: $dragging,
+            count: items.count, cover: cover, width: width,
+            onTapCentre: { detailItem = centreItem },
+            onSettle: { settle(to: $0) },
+            onSwipeDown: { dismiss() }))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(category.title)，当前 \(centreItem?.title ?? "")")
         .accessibilityAdjustableAction { direction in
@@ -1302,30 +1453,14 @@ struct LibraryCoverFlowView: View {
 
     private func coverItem(_ item: LibraryCoverFlowItem, index: Int,
                            cover: CGFloat) -> some View {
-        let t = CoverFlowMath.transform(distance: Double(index) - offset)
-        let isCentre = index == centreIndex
-        return VStack(spacing: 6) {
-            CoverFlowArtwork(cover: item.cover, size: cover)
-                .shadow(color: .black.opacity(isCentre ? 0.45 : 0.3),
-                        radius: isCentre ? 24 : 12, y: 10)
-            CoverFlowReflection(cover: item.cover, size: cover)
-        }
-        .frame(width: cover, height: cover * 1.42, alignment: .top)
-        .scaleEffect(t.scale)
-        .rotation3DEffect(.degrees(t.rotationDegrees),
-                          axis: (x: 0, y: 1, z: 0),
-                          anchor: .center, perspective: 0.45)
-        .offset(x: t.xFactor * cover, y: t.yFactor * cover)
-        .brightness(t.brightness)
-        .opacity(t.opacity)
-        .zIndex(t.zIndex)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.title)，\(item.subtitle)")
-        .accessibilityHint(isCentre ? "打开此项目" : "选择此封面")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAddTraits(isCentre ? .isSelected : [])
-        .accessibilityAction {
-            if isCentre {
+        CoverFlowCover(cover: item.cover, size: cover,
+                       distance: Double(index) - offset,
+                       isCentre: index == centreIndex,
+                       label: "\(item.title)，\(item.subtitle)",
+                       hint: index == centreIndex
+                           ? "打开此项目" : "选择此封面") {
+            if index == centreIndex,
+               abs(offset - Double(index)) < 0.01 {
                 detailItem = item
             } else {
                 settle(to: index)
@@ -1383,65 +1518,10 @@ struct LibraryCoverFlowView: View {
     }
 
     private func backdrop(size: CGSize) -> some View {
-        let base = backdropColour ?? themeStore.palette.accent
-        return ZStack {
-            LinearGradient(colors: [base.opacity(0.85),
-                                    base.opacity(0.45),
-                                    Color.black.opacity(0.92)],
-                           startPoint: .top, endPoint: .bottom)
-            if let item = centreItem {
-                CoverImage(cover: item.cover, large: true)
-                    .frame(width: size.width, height: size.height)
-                    .clipped()
-                    .blur(radius: 70)
-                    .opacity(0.5)
-                    .scaleEffect(1.25)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.45),
-                               value: item.id)
-            }
-            RadialGradient(colors: [.clear, .black.opacity(0.45)],
-                           center: .center,
-                           startRadius: size.width * 0.35,
-                           endRadius: size.width * 0.95)
-        }
-        .ignoresSafeArea()
-    }
-
-    private func dragGesture(cover: CGFloat, width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if dragStartOffset == nil {
-                    dragStartOffset = offset
-                    dragging = true
-                }
-                guard let start = dragStartOffset else { return }
-                let spacing = cover * CoverFlowMath.spacingFactor
-                let raw = start - Double(value.translation.width / spacing)
-                offset = CoverFlowMath.rubberBanded(raw, count: items.count)
-            }
-            .onEnded { value in
-                let start = dragStartOffset ?? offset
-                dragStartOffset = nil
-                dragging = false
-                let spacing = cover * CoverFlowMath.spacingFactor
-                if abs(value.translation.width) < 8,
-                   abs(value.translation.height) < 8 {
-                    let dx = Double((value.location.x - width / 2) / spacing)
-                    let tapped = min(max(Int((offset + dx).rounded()), 0),
-                                     items.count - 1)
-                    if tapped == centreIndex && offset == Double(tapped) {
-                        detailItem = centreItem
-                    } else {
-                        settle(to: tapped)
-                    }
-                    return
-                }
-                let projected = start
-                    - Double(value.predictedEndTranslation.width / spacing)
-                settle(to: CoverFlowMath.snapTarget(
-                    offset: offset, projectedOffset: projected,
-                    count: items.count))
-            }
+        CoverFlowBackdrop(cover: centreItem?.cover,
+                          base: backdropColour ?? themeStore.palette.accent,
+                          size: size, reduceMotion: reduceMotion)
+            .equatable()
     }
 
     private func step(_ delta: Int) {
@@ -1451,7 +1531,7 @@ struct LibraryCoverFlowView: View {
 
     private func settle(to target: Int) {
         guard items.indices.contains(target) else { return }
-        withAnimation(settleAnimation) { offset = Double(target) }
+        withAnimation(settleAnimation(distance: abs(Double(target) - offset))) { offset = Double(target) }
     }
 
     private func playCentre() {

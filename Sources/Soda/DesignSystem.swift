@@ -148,7 +148,7 @@ struct DetailHero<Actions: View>: View {
                 // to 340pt, shrinks in split view, never the screen.
                 CoverImage(cover: cover, large: true)
                     .aspectRatio(1, contentMode: .fit)
-                    .frame(maxWidth: 340)
+                    .frame(maxWidth: circular ? 232 : 272)
                     .padding(.horizontal, SodaLayout.inset)
                     .clipped()
                     .clipShape(circular ? SodaAnyShape(Circle())
@@ -169,7 +169,7 @@ struct DetailHero<Actions: View>: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .minimumScaleFactor(0.86)
-                    .padding(.top, 22)
+                    .padding(.top, 16)
                     .padding(.horizontal, SodaLayout.inset)
                 if let subtitle, !subtitle.isEmpty {
                     if let onSubtitleTap {
@@ -205,22 +205,36 @@ struct DetailHero<Actions: View>: View {
                     .padding(.horizontal, SodaLayout.inset)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 20).padding(.bottom, 20)
+        .padding(.top, 12).padding(.bottom, 16)
         .background {
-            ZStack {
-                CoverImage(cover: cover, large: true)
-                    .blur(radius: 60)
-                    .opacity(0.38)
-                    .scaleEffect(1.3)
-                LinearGradient(
-                    colors: [sodaPalette.background.opacity(0.25),
-                             sodaPalette.background.opacity(0.88),
-                             sodaPalette.background],
-                    startPoint: .top, endPoint: .bottom)
-            }
-            .clipped()
-            .accessibilityHidden(true)
+            DetailHeroBackdrop(cover: cover,
+                               background: sodaPalette.background)
+                .equatable()
         }
+    }
+}
+
+/// Hero backdrop as an equatable leaf: the hero sits in a
+/// scrolling list whose rows re-render on playback ticks, and
+/// the blurred cover must not recomposite with them. It only
+/// changes when the cover or theme background does.
+struct DetailHeroBackdrop: View, Equatable {
+    let cover: String?
+    let background: Color
+    var body: some View {
+        ZStack {
+            CoverImage(cover: cover, large: true)
+                .blur(radius: 42)
+                .opacity(0.34)
+                .scaleEffect(1.3)
+            LinearGradient(
+                colors: [background.opacity(0.25),
+                         background.opacity(0.88),
+                         background],
+                startPoint: .top, endPoint: .bottom)
+        }
+        .clipped()
+        .accessibilityHidden(true)
     }
 }
 

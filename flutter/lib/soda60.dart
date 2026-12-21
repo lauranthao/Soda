@@ -1,8 +1,8 @@
 part of 'main.dart';
 
 // ---------------------------------------------------------------------------
-// Soda 6.0 (Android + Windows): Coda-style detail pages and the
-// music-library Cover Flow. Design language only — large hero
+// Soda 6.0 (Android + Windows): detail pages and the
+// music-library Cover Flow. Design language — large hero
 // artwork over a cover-tinted wash, pill play/shuffle actions,
 // horizontal shelves, quiet metadata capsules — written against
 // Soda's own tokens and widgets. Nothing here touches the
@@ -405,10 +405,9 @@ List<CoverFlowLibraryItem> soda60LibraryItems(
             return CoverFlowLibraryItem(
               title: rule.name,
               subtitle: '${rule.summary} · ${songs.length} 首',
-              cover: songs
-                  .map((song) => song.cover)
-                  .firstWhere((c) => c != null && c.isNotEmpty,
-                      orElse: () => null),
+              cover: songs.map((song) => song.cover).firstWhere(
+                  (c) => c != null && c.isNotEmpty,
+                  orElse: () => null),
               badge: '智能歌单',
               songs: songs,
             );
@@ -448,8 +447,8 @@ void soda60OpenLibraryItem(
       initialSongs: item.songs ?? const [],
     );
   }
-  // Coda-inspired cover-to-detail transition: the selected cover
-  // should feel like it turns into the album / artist / playlist page,
+  // Cover-to-detail transition: the selected cover should
+  // feel like it turns into the album / artist / playlist page,
   // rather than navigating with an unrelated default slide.
   HapticFeedback.selectionClick();
   Navigator.of(context).push(PageRouteBuilder<void>(
@@ -649,7 +648,17 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   List<Song> _songs = const [];
   bool _loading = false;
   bool _loadFailed = false;
+  int _loadGeneration = 0;
   SodaRelated _related = const SodaRelated();
+  bool _relatedLoading = false;
+  final _scrollController = ScrollController();
+  bool _showBarTitle = false;
+  // Filter/sort result cache: the page rebuilds on every
+  // player notification (position ticks included), and
+  // re-filtering + re-sorting the whole list each tick is
+  // pure waste when neither the list nor the query moved.
+  List<Song>? _visibleCache;
+  int _visibleCacheKey = 0;
   final _searchController = TextEditingController();
   final _searchFocus = FocusNode();
   String _query = '';
@@ -678,23 +687,52 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     if (widget.initialSongs != null) _songs = widget.initialSongs!;
     if (widget.loadSongs != null) _load();
     if (widget.relatedLoader != null) _loadRelated();
+    // The bar title stays out of the way while the hero
+    // title is on screen, then takes over (with a surface
+    // behind it, so rows never scroll unreadably under it).
+    _scrollController.addListener(() {
+      final show =
+          _scrollController.hasClients && _scrollController.offset > 300;
+      if (show != _showBarTitle && mounted) {
+        setState(() => _showBarTitle = show);
+      }
+    });
   }
 
   @override
   void dispose() {
+    // Stop a batch download between songs rather than
+    // letting it run on with no page to report to.
+    _batchCancel = true;
+    _scrollController.dispose();
     _searchController.dispose();
     _searchFocus.dispose();
     super.dispose();
   }
 
+  List<Song> _visibleSongs(List<Song> all) {
+    var key = Object.hash(_query, _sort, all.length);
+    for (final song in all) {
+      key = Object.hash(key, song.id);
+    }
+    if (_visibleCache != null && key == _visibleCacheKey) {
+      return _visibleCache!;
+    }
+    final visible = soda60FilterSortSongs(all, query: _query, sort: _sort);
+    _visibleCache = visible;
+    _visibleCacheKey = key;
+    return visible;
+  }
+
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     setState(() {
       _loading = true;
       _loadFailed = false;
     });
     try {
       final songs = await widget.loadSongs!();
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _songs = songs;
         _loading = false;
@@ -704,7 +742,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
         _loadRelatedPlaylists(songs);
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _loading = false;
         _loadFailed = true;
@@ -713,11 +751,18 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   }
 
   Future<void> _loadRelated() async {
+    _relatedLoading = true;
     try {
       final related = await widget.relatedLoader!();
-      if (mounted) setState(() => _related = related);
+      if (mounted) {
+        setState(() {
+          _related = related;
+          _relatedLoading = false;
+        });
+      }
     } catch (_) {
       // Shelves are decoration; the song list stands without them.
+      if (mounted) setState(() => _relatedLoading = false);
     }
   }
 
@@ -737,13 +782,18 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
       widget.playlistItem != null;
 
   void _toggleFavorite() {
-    final now = switch (widget.kind) {
-      SodaDetailKind.artist => store.toggleFavoriteArtist(widget.artist!),
-      SodaDetailKind.album => store.toggleFavoriteAlbum(widget.album!),
-      SodaDetailKind.playlist =>
-        store.toggleFavoritePlaylist(widget.playlistItem!),
-      _ => false,
-    };
+    // By payload, not kind: a page built with a kind but no
+    // matching item must not crash on the favourite chip.
+    final bool now;
+    if (widget.artist != null) {
+      now = store.toggleFavoriteArtist(widget.artist!);
+    } else if (widget.album != null) {
+      now = store.toggleFavoriteAlbum(widget.album!);
+    } else if (widget.playlistItem != null) {
+      now = store.toggleFavoritePlaylist(widget.playlistItem!);
+    } else {
+      return;
+    }
     if (widget.kind == SodaDetailKind.artist) {
       toast(context, now ? '已关注「$_title」' : '已取消关注「$_title」');
     } else {
@@ -789,10 +839,11 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   /// share sheet, falling back to the clipboard where sharing
   /// is unavailable.
   Future<void> _share(List<Song> songs) async {
+    final albumArtist = widget.album?.artist ?? '';
     final text = switch (widget.kind) {
       SodaDetailKind.artist => '歌手「$_title」· Soda',
       SodaDetailKind.album =>
-        '专辑「$_title」${widget.album!.artist.isEmpty ? '' : ' - ${widget.album!.artist}'} · Soda',
+        '专辑「$_title」${albumArtist.isEmpty ? '' : ' - $albumArtist'} · Soda',
       _ => '歌单「$_title」· ${songs.length} 首 · Soda',
     };
     try {
@@ -968,7 +1019,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
       animation: Listenable.merge([store, player]),
       builder: (context, _) {
         final all = _allSongs;
-        final visible = soda60FilterSortSongs(all, query: _query, sort: _sort);
+        final visible = _visibleSongs(all);
         final filtering = _query.trim().isNotEmpty;
         // Artist pages lead with the hot tracks; the rest unfold
         // on request instead of burying the shelves below.
@@ -1007,17 +1058,29 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                   child: AdaptiveContent(
                     maxWidth: 920,
                     child: CustomScrollView(
+                      controller: _scrollController,
                       slivers: [
                         SliverAppBar(
-                          backgroundColor: Colors.transparent,
+                          backgroundColor: _showBarTitle
+                              ? Theme.of(context)
+                                  .colorScheme
+                                  .surface
+                                  .withValues(alpha: 0.92)
+                              : Colors.transparent,
+                          surfaceTintColor: Colors.transparent,
                           pinned: true,
-                          title: Text(
-                            _title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w600,
+                          title: AnimatedOpacity(
+                            opacity: _showBarTitle ? 1 : 0,
+                            duration:
+                                SodaMotion.of(context, SodaMotion.standard),
+                            child: Text(
+                              _title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                           actions: [
@@ -1030,7 +1093,9 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                               ),
                           ],
                         ),
-                        SliverToBoxAdapter(child: _hero(context, all, visible)),
+                        SliverToBoxAdapter(
+                            child: _hero(context, all, visible,
+                                filtering: filtering)),
                         if (all.isNotEmpty) ...[
                           SliverToBoxAdapter(child: _searchBar(context)),
                           SliverToBoxAdapter(
@@ -1203,7 +1268,8 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     );
   }
 
-  Widget _hero(BuildContext context, List<Song> all, List<Song> visible) {
+  Widget _hero(BuildContext context, List<Song> all, List<Song> visible,
+      {bool filtering = false}) {
     final scheme = Theme.of(context).colorScheme;
     final cover = widget.cover ??
         all
@@ -1235,8 +1301,13 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           crossAxisAlignment:
               centered ? CrossAxisAlignment.center : CrossAxisAlignment.start,
           children: [
+            // Playing acts on the shown (filtered / sorted)
+            // list; the label says so while a search is on
+            // instead of promising the whole collection.
             PlayShuffleActions(
-                songs: visible, player: player, playLabel: '播放全部'),
+                songs: visible,
+                player: player,
+                playLabel: filtering ? '播放筛选结果' : '播放全部'),
             const SizedBox(height: SodaLayout.md),
             Wrap(
               spacing: SodaLayout.sm,
@@ -1321,22 +1392,39 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                           SodaLayout.heroSide(constraints.maxWidth),
                           constraints.maxWidth * 0.62,
                         );
-                  final artwork = Container(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(
-                          circular ? 999 : SodaLayout.heroCoverRadius),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.24),
-                          blurRadius: 24,
-                          offset: const Offset(0, 14),
-                        ),
-                      ],
-                    ),
-                    child: Cover(
-                      url: cover,
-                      size: side,
-                      radius: circular ? 999 : SodaLayout.heroCoverRadius,
+                  final playingHere = player.playing &&
+                      player.current != null &&
+                      all.any((song) => song.id == player.current!.id);
+                  final artwork = SodaPressable(
+                    radius: circular ? 999 : SodaLayout.heroCoverRadius,
+                    semanticLabel: playingHere ? '暂停' : '播放全部',
+                    onTap: visible.isEmpty
+                        ? null
+                        : () {
+                            if (playingHere) {
+                              player.toggle();
+                            } else {
+                              player.shuffle = false;
+                              player.playQueue(visible, 0, source: 'detail');
+                            }
+                          },
+                    child: Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(
+                            circular ? 999 : SodaLayout.heroCoverRadius),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.24),
+                            blurRadius: 24,
+                            offset: const Offset(0, 14),
+                          ),
+                        ],
+                      ),
+                      child: Cover(
+                        url: cover,
+                        size: side,
+                        radius: circular ? 999 : SodaLayout.heroCoverRadius,
+                      ),
                     ),
                   );
                   final text = Column(
@@ -1372,9 +1460,22 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                         ),
                       ),
                       const SizedBox(height: SodaLayout.md),
-                      metaCapsule(_loading && all.isEmpty
-                          ? '正在整理…'
-                          : soda60SongsMeta(all)),
+                      Wrap(
+                        spacing: SodaLayout.sm,
+                        runSpacing: SodaLayout.sm,
+                        alignment:
+                            wide ? WrapAlignment.start : WrapAlignment.center,
+                        children: [
+                          metaCapsule(_loading && all.isEmpty
+                              ? '正在整理…'
+                              : soda60SongsMeta(all)),
+                          if (widget.album?.year != null)
+                            metaCapsule('${widget.album!.year} 年'),
+                          if (widget.album != null)
+                            metaCapsule(
+                                widget.album!.isEpOrSingle ? 'EP·单曲' : '专辑'),
+                        ],
+                      ),
                       const SizedBox(height: SodaLayout.lg),
                       actions(centered: !wide),
                     ],
@@ -1430,6 +1531,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                         onPressed: () {
                           _searchController.clear();
                           setState(() => _query = '');
+                          _searchFocus.requestFocus();
                         },
                       ),
                 filled: true,
@@ -1540,7 +1642,11 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
             itemBuilder: (context, i) => _albumCard(context, items[i]),
           ));
         }
-      } else {
+      } else if (!_relatedLoading) {
+        // Only once the catalog shelf has settled empty:
+        // showing the grouped fallback first and swapping
+        // it out when related albums land made the shelf
+        // flicker and the scroll position jump.
         final albumItems = soda60AlbumGroups(all);
         if (albumItems.isNotEmpty) {
           shelves.add(_shelf(
@@ -1619,7 +1725,12 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
             ),
             const SizedBox(height: SodaLayout.md),
             SizedBox(
-              height: height,
+              // Card text grows with the system text scale;
+              // a fixed shelf height clipped it.
+              height: height +
+                  (MediaQuery.textScalerOf(context).scale(14) - 14)
+                          .clamp(0, 28) *
+                      2,
               child: ListView.builder(
                 scrollDirection: Axis.horizontal,
                 padding:
@@ -1694,7 +1805,10 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                 style:
                     const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
               ),
-              const Text('歌手', style: TextStyle(fontSize: 12)),
+              Text('歌手',
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant)),
             ],
           ),
         ),

@@ -260,6 +260,36 @@ void main() {
       await finish(tester);
     });
 
+    testWidgets('album hero shows year and kind, share needs no payload',
+        (tester) async {
+      final album = AlbumItem(
+          id: 'al1',
+          name: '专辑一',
+          artist: '歌手一',
+          line: Line.one,
+          year: 2024);
+      await tester.pumpWidget(MaterialApp(
+        home: SodaDetailPage(
+          store: store,
+          player: player,
+          title: album.name,
+          subtitle: album.artist,
+          kind: SodaDetailKind.album,
+          album: album,
+          initialSongs: [song('1', album: '专辑一')],
+        ),
+      ));
+      await tester.pump();
+      expect(find.text('2024 年'), findsOneWidget);
+      expect(find.text('专辑'), findsWidgets);
+      // Tapping the hero artwork plays the collection.
+      await tester.tap(find.byType(Cover).first);
+      await tester.pump();
+      expect(player.current!.handle, '1');
+      expect(tester.takeException(), isNull);
+      await finish(tester);
+    });
+
     testWidgets('artist detail: hot ten, album shelf, similar artists',
         (tester) async {
       tester.view.devicePixelRatio = 1;

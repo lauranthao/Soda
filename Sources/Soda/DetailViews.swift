@@ -88,6 +88,17 @@ enum DetailCatalog {
         }
     }
 
+    /// Album search can return the same album more than once
+    /// (same title and artist, different ids); a shelf showing
+    /// it twice reads as a bug. First occurrence wins.
+    static func dedupedAlbums(_ albums: [AlbumHit]) -> [AlbumHit] {
+        var seen = Set<String>()
+        return albums.filter {
+            seen.insert($0.name.lowercased() + "|"
+                        + $0.artist.lowercased()).inserted
+        }
+    }
+
     static func isLocalAlbum(_ album: AlbumHit) -> Bool {
         album.id.hasPrefix("local:")
     }
@@ -140,7 +151,9 @@ struct DetailCoverCard: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(2)
-                .frame(width: 128, alignment: .leading)
+                // Reserve two lines so subtitles align across
+                // the shelf whether a title wraps or not.
+                .frame(width: 128, height: 40, alignment: .topLeading)
             Text(subtitle)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -191,9 +204,26 @@ struct ArtistView: View {
                     VStack(spacing: 16) {
                         DetailHero(cover: artist.cover, title: artist.name,
                                    subtitle: artist.detail, circular: true) {
-                            EmptyView()
+                            // Reserve the actions row height so
+                            // songs arriving do not shove the
+                            // page down.
+                            Color.clear.frame(height: 52)
                         }
                         ProgressView("加载歌曲")
+                    }
+                    .padding(.bottom, 110)
+                }
+            }
+            else if songs.isEmpty, let trailingSections {
+                // No playable songs loaded, but albums exist:
+                // show them instead of a dead-end empty page.
+                ScrollView {
+                    VStack(spacing: SodaSpacing.xxl) {
+                        DetailHero(cover: artist.cover, title: artist.name,
+                                   subtitle: artist.detail, circular: true) {
+                            EmptyView()
+                        }
+                        trailingSections
                     }
                     .padding(.bottom, 110)
                 }
@@ -208,8 +238,13 @@ struct ArtistView: View {
                                 label: library.isFavouriteArtist(artist.id)
                                     ? "已收藏歌手" : "收藏歌手",
                                 toggle: { library.toggleFavouriteArtist(artist) }),
-                             featuredTitle: "热门歌曲",
-                             featuredSongs: Array(songs.prefix(5)),
+                             // A featured shelf only earns its
+                             // place when a real list remains
+                             // under it; with few songs it just
+                             // repeated the whole page.
+                             featuredTitle: songs.count > 8 ? "热门歌曲" : nil,
+                             featuredSongs: songs.count > 8
+                                ? Array(songs.prefix(5)) : [],
                              skipFeaturedInList: true,
                              intro: introText,
                              shareText: artist.name,
@@ -240,10 +275,10 @@ struct ArtistView: View {
             guard fixtureSongs == nil else { return }
             let results = await SearchService.searchAlbums(artist.name)
             guard !Task.isCancelled else { return }
-            albums = results.filter {
+            albums = DetailCatalog.dedupedAlbums(results.filter {
                 $0.artist.localizedCaseInsensitiveContains(artist.name)
                     || artist.name.localizedCaseInsensitiveContains($0.artist)
-            }
+            })
         }
         .onDisappear {
             similarTask?.cancel()
@@ -362,7 +397,9 @@ struct AlbumView: View {
         Group {
             if loading {
                 ScrollView { VStack(spacing: SodaSpacing.lg) {
-                    DetailHero(cover: album.cover, title: album.name, subtitle: album.artist, metadata: album.detail) { EmptyView() }
+                    DetailHero(cover: album.cover, title: album.name, subtitle: album.artist, metadata: album.detail) {
+                        Color.clear.frame(height: 52)
+                    }
                     SodaLoadingState(text: "加载专辑歌曲")
                 }.padding(.bottom, 110) }
             }
@@ -411,9 +448,10 @@ struct AlbumView: View {
             guard fixtureSongs == nil, !album.artist.isEmpty else { return }
             let results = await SearchService.searchAlbums(album.artist)
             guard !Task.isCancelled else { return }
-            let found = results.filter {
-                $0.id != album.id && $0.name != album.name
-            }
+            let found = DetailCatalog.dedupedAlbums(results.filter {
+                $0.id != album.id
+                    && $0.name.lowercased() != album.name.lowercased()
+            })
             related = Array(found.prefix(12))
         }
         .onDisappear {
@@ -536,7 +574,9 @@ struct PlaylistHitView: View {
         Group {
             if loading {
                 ScrollView { VStack(spacing: SodaSpacing.lg) {
-                    DetailHero(cover: hit.cover, title: hit.name, subtitle: hit.detail) { EmptyView() }
+                    DetailHero(cover: hit.cover, title: hit.name, subtitle: subtitleText) {
+                        Color.clear.frame(height: 52)
+                    }
                     SodaLoadingState(text: "加载歌单歌曲")
                 }.padding(.bottom, 110) }
             }
@@ -553,16 +593,10 @@ struct PlaylistHitView: View {
                                 "\(hit.name) · \($0)"
                              } ?? hit.name,
                              trailing: relatedSection)
-                    .safeAreaInset(edge: .bottom) {
-                        SodaButton(title: saved ? "已收藏到我的歌单" : "收藏到我的歌单",
-                                   icon: saved ? "checkmark" : "plus",
-                                   kind: saved ? .ghost : .primary) {
-                            collect()
-                        }
-                        .disabled(saved)
-                        .padding(.horizontal, SodaLayout.inset).padding(.vertical, SodaSpacing.sm)
-                        .background(.ultraThinMaterial)
-                    }
+                    // Collect lives in the hero actions (and
+                    // the toolbar menu); a second full-width
+                    // bar pinned over the mini player duplicated
+                    // it and covered the last rows.
             }
         }
         .themeBackground()
