@@ -1006,7 +1006,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                       SodaLayout.sm),
                                   child: SectionHeader(
                                     title: switch (widget.kind) {
-                                      SodaDetailKind.artist => '热门歌曲',
+                                      SodaDetailKind.artist => '热门单曲',
                                       SodaDetailKind.playlist ||
                                       SodaDetailKind.localPlaylist =>
                                         '歌单歌曲',
@@ -1102,19 +1102,6 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                     onTap: () => player.playQueue(visible, i),
                                   ),
                                 )),
-                              if (shown.length < visible.length)
-                                centred(SliverToBoxAdapter(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: SodaLayout.inset,
-                                        vertical: SodaLayout.sm),
-                                    child: OutlinedButton(
-                                      onPressed: () =>
-                                          setState(() => _showAllHot = true),
-                                      child: Text('展开全部 ${visible.length} 首'),
-                                    ),
-                                  ),
-                                )),
                             ] else if (_loading)
                               centred(const SliverToBoxAdapter(
                                 child: Padding(
@@ -1156,7 +1143,23 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                   ],
                                 ),
                               )),
+                            // Artist order: hot singles, albums,
+                            // EP & singles, then the rest of the
+                            // songs behind the expand button.
                             ..._shelves(context, all, sidePad: sidePad),
+                            if (shown.length < visible.length)
+                              centred(SliverToBoxAdapter(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: SodaLayout.inset,
+                                      vertical: SodaLayout.sm),
+                                  child: OutlinedButton(
+                                    onPressed: () =>
+                                        setState(() => _showAllHot = true),
+                                    child: Text('展开全部 ${visible.length} 首'),
+                                  ),
+                                ),
+                              )),
                             const SliverToBoxAdapter(
                                 child: SizedBox(height: SodaLayout.xxxl)),
                           ],
@@ -1553,7 +1556,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                   metaCapsule('${widget.album!.year} 年'),
                                 if (widget.album != null)
                                   metaCapsule(widget.album!.isEpOrSingle
-                                      ? 'EP·单曲'
+                                      ? 'EP 与单曲'
                                       : '专辑'),
                               ],
                             ),
@@ -1685,7 +1688,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           if (album.year != null) '${album.year}',
         ].join(' · '),
         cover: album.cover,
-        badge: album.isEpOrSingle ? 'EP·单曲' : '专辑',
+        badge: album.isEpOrSingle ? 'EP 与单曲' : '专辑',
         album: album,
       );
 
@@ -1716,7 +1719,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           final items = [for (final album in eps) _albumItem(album)];
           shelves.add(_shelf(
             context,
-            title: 'EP·单曲',
+            title: 'EP 与单曲',
             subtitle: '横着滑，点一张打开',
             itemCount: items.length,
             itemBuilder: (context, i) => _albumCard(context, items[i]),
@@ -1732,7 +1735,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           shelves.add(_shelf(
             context,
             title: '专辑',
-            subtitle: '按热门歌曲里的专辑整理，横着滑点一张打开',
+            subtitle: '按热门单曲里的专辑整理，横着滑点一张打开',
             itemCount: albumItems.length,
             itemBuilder: (context, i) => _albumCard(context, albumItems[i]),
           ));

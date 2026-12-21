@@ -274,7 +274,7 @@ struct SettingsView: View {
                         Text("播放器样式").font(.body)
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
                             ForEach(PlayerStyle.allCases) { style in
-                                Button { playerStyleRaw = style.rawValue } label: {
+                                Button { withAnimation(.easeInOut(duration: 0.3)) { playerStyleRaw = style.rawValue } } label: {
                                     VStack(spacing: 6) {
                                         PlayerStylePreview(style: style)
                                         Text(style.name).font(.caption.weight(playerStyleRaw == style.rawValue ? .bold : .regular)).lineLimit(1)

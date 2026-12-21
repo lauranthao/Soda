@@ -286,8 +286,17 @@ void main() {
       ));
       await tester.pump();
       await tester.pump();
-      expect(find.text('热门歌曲'), findsOneWidget);
+      expect(find.text('热门单曲'), findsOneWidget);
       expect(find.byType(SongRow), findsWidgets);
+      // Albums shelf sits between hot singles and the rest.
+      await tester.scrollUntilVisible(find.text('相关专辑名'), 200,
+          scrollable: find
+              .descendant(
+                  of: find.byType(CustomScrollView),
+                  matching: find.byType(Scrollable))
+              .first);
+      await tester.pump();
+      expect(find.text('专辑'), findsWidgets);
       await tester.scrollUntilVisible(find.text('展开全部 12 首'), 200,
           scrollable: find
               .descendant(

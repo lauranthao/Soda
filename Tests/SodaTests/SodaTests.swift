@@ -406,6 +406,12 @@ final class LyricsUI21Tests: XCTestCase {
     func testSixLayoutsStructurallyDistinct() {
         let styles = LyricsPresentationStyle.allCases
         XCTAssertEqual(Set(styles.map(\.layoutKind)).count, 6)
+        // Every player style names its own lyric feature;
+        // no two styles present as the same thing.
+        XCTAssertEqual(Set(PlayerStyle.allCases.map(\.lyricFeature)).count, 6)
+        XCTAssertTrue(PlayerStyle.allCases.allSatisfy {
+            !$0.lyricFeature.isEmpty
+        })
         XCTAssertEqual(styles.filter(\.showsTimelineRail), [.turntable])
         XCTAssertEqual(styles.filter(\.showsTrackNumber), [.vinyl])
         XCTAssertEqual(styles.filter(\.showsGlassCard), [.glass])
@@ -1733,6 +1739,23 @@ final class Soda60DetailTests: XCTestCase {
             AlbumHit(id: "2", name: "专辑", artist: "歌手", cover: nil, detail: "10 首")))
         XCTAssertFalse(DetailCatalog.isEPOrSingle(
             AlbumHit(id: "3", name: "未知", artist: "歌手", cover: nil, detail: "")))
+        // Catalog kind wins over track count; zero is unknown.
+        XCTAssertTrue(DetailCatalog.isEPOrSingle(
+            AlbumHit(id: "4", name: "EP", artist: "歌手", cover: nil,
+                     detail: "6 首", type: "EP")))
+        XCTAssertFalse(DetailCatalog.isEPOrSingle(
+            AlbumHit(id: "5", name: "专辑", artist: "歌手", cover: nil,
+                     detail: "2 首", type: "专辑")))
+        XCTAssertFalse(DetailCatalog.isEPOrSingle(
+            AlbumHit(id: "6", name: "未知", artist: "歌手", cover: nil,
+                     detail: "0 首")))
+    }
+
+    func testDetailCatalogHotSinglesAlwaysShown() {
+        let songs = (1...12).map { song("歌\($0)", "歌手", handle: "\($0)") }
+        XCTAssertEqual(DetailCatalog.hotSingles(songs).count, 10)
+        XCTAssertEqual(DetailCatalog.hotSingles(Array(songs.prefix(3))).count, 3)
+        XCTAssertTrue(DetailCatalog.hotSingles([]).isEmpty)
     }
 
     func testDetailCatalogCollaboratorsExcludeSelfAndRankByFrequency() {

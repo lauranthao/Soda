@@ -572,9 +572,12 @@ struct SongListView: View {
     var metadataLine: String? = nil
     /// Tappable hero subtitle (album page artist name).
     var onSubtitleTap: (() -> Void)? = nil
-    /// Extra sections under the songs (albums row, related
-    /// albums, similar artists). Hidden while searching so the
-    /// results stay the whole page.
+    /// Extra sections between the featured songs and the
+    /// full list (artist page albums / EP & singles). Hidden
+    /// while searching so the results stay the whole page.
+    var leading: AnyView? = nil
+    /// Extra sections under the songs (related albums,
+    /// similar artists). Hidden while searching.
     var trailing: AnyView? = nil
 
     private var isOwnPlaylist: Bool {
@@ -594,7 +597,7 @@ struct SongListView: View {
         // while unfiltered, and never for owned lists whose row
         // offsets map back to stored positions.
         if skipFeaturedInList, live == nil, !isFiltering,
-           liveSongs.count > featuredSongs.count, !featuredSongs.isEmpty {
+           !featuredSongs.isEmpty {
             return SongListFilter.apply(
                 Array(liveSongs.dropFirst(featuredSongs.count)),
                 query: query, sort: sort)
@@ -731,6 +734,20 @@ struct SongListView: View {
                         }
                         .listRowBackground(Color.clear)
                     }
+                    if !isFiltering, let leading {
+                        Section {
+                            leading
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: SodaSpacing.lg, leading: 0,
+                                                          bottom: SodaSpacing.sm, trailing: 0))
+                        }
+                        .listRowBackground(Color.clear)
+                    }
+                    // When the featured shelf already shows
+                    // every song, a second full list under it
+                    // only repeats the page.
+                    if isFiltering || currentRows.isEmpty == false
+                        || featuredSongs.isEmpty {
                     Section {
                         SodaSectionHeader(title: albumStyle ? "曲目" : "歌曲",
                                           subtitle: isFiltering
@@ -780,6 +797,7 @@ struct SongListView: View {
                         }
                     }
                     .listRowBackground(Color.clear)
+                    }
                     if loadingMore {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)

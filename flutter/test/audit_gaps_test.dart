@@ -381,7 +381,7 @@ void main() {
     await tester.pump();
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -700));
     await tester.pumpAndSettle();
-    expect(find.text('EP·单曲'), findsOneWidget);
+    expect(find.text('EP 与单曲'), findsOneWidget);
     expect(find.text('小单曲'), findsOneWidget);
     await finish(tester);
   });

@@ -231,7 +231,13 @@ final class Player: ObservableObject {
     /// Tier the current item actually resolved at. The picked
     /// tier stays the ceiling in `quality`; a fallback start
     /// records its lower tier here so cache names stay honest.
-    private(set) var activeQuality: Quality = .master
+    @Published private(set) var activeQuality: Quality = .master
+    /// Badge text: the tier that actually arrived, never the
+    /// picked ceiling. A local file has no stream tier, so it
+    /// says so instead of borrowing the picked label.
+    var actualQualityLabel: String {
+        current?.localFile != nil ? "本地文件" : activeQuality.name
+    }
     func applyVolume() { av?.volume = effectiveVolume }
     // Sleep timer: either a deadline or stop after this song.
     @Published var sleepEndsAt: Date?
@@ -329,6 +335,7 @@ final class Player: ObservableObject {
     /// prepared, playable deck; otherwise the plain
     /// end-of-song advance owns the switch.
     private var preparedNextID: String?
+    private var preparedQuality: Quality?
     private var preparedNextItem: AVPlayerItem?
     private var preparedNextPlayer: AVPlayer?
     private var prepareTask: Task<Void, Never>?
@@ -1020,7 +1027,9 @@ final class Player: ObservableObject {
             if !fresh, !crossOnly, resumeAt == 0, startQuality == quality,
                preparedNextID == song.id, let preparedItem = preparedNextItem,
                let preparedPlayer = preparedNextPlayer, preparedItem.status != .failed {
+                if let preparedQuality { activeQuality = preparedQuality }
                 preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
+                preparedQuality = nil
                 plannedNextID = nil
                 currentLoader?.invalidate()
                 currentLoader = preparedLoader; preparedLoader = nil
@@ -1091,7 +1100,7 @@ final class Player: ObservableObject {
                 // bytes into the new file at old offsets.
                 currentLoader?.invalidate(); currentLoader = nil
             }
-            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: startQuality)
+            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: activeQuality)
             var item = made.item
             await applyEQ(to: item)
             guard isCurrentStart() else { made.loader?.invalidate(); return }
@@ -1107,7 +1116,7 @@ final class Player: ObservableObject {
                 guard isCurrentStart() else { made.loader?.invalidate(); return }
                 if item.status == .failed {
                     made.loader?.invalidate()
-                    made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: startQuality)
+                    made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: activeQuality)
                     item = made.item
                     item.audioMix = nil
                 }
@@ -1798,7 +1807,7 @@ final class Player: ObservableObject {
         prepareTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.prepareTask = nil }
-            guard let url = try? await resolver.resolve(song: nextSong, token: quality.rawValue) else {
+            guard let stream = try? await resolver.resolveDetailed(song: nextSong, token: quality.rawValue) else {
                 if preparedNextID == nextSong.id { preparedNextID = nil }
                 prepareFailedID = nextSong.id
                 prepareFailedAt = Date()
@@ -1806,6 +1815,8 @@ final class Player: ObservableObject {
             }
             guard !Task.isCancelled, preparedNextID == nextSong.id,
                   current?.id != nextSong.id else { return }
+            let url = stream.url
+            let actual = Quality(rawValue: stream.actualToken) ?? quality
             var playURL = url
             var staged: URL?
             if !url.isFileURL {
@@ -1821,10 +1832,10 @@ final class Player: ObservableObject {
                 }
                 if let staged {
                     playURL = staged
-                    StreamCache.adopt(file: staged, songID: nextSong.id, tier: quality.rawValue)
+                    StreamCache.adopt(file: staged, songID: nextSong.id, tier: actual.rawValue)
                 }
             }
-            let made = makeItem(url: playURL, song: nextSong, tier: quality)
+            let made = makeItem(url: playURL, song: nextSong, tier: actual)
             let item = made.item
             await applyEQ(to: item)
             guard !Task.isCancelled, preparedNextID == nextSong.id,
@@ -1838,6 +1849,7 @@ final class Player: ObservableObject {
             deck.volume = 0
             preparedNextItem = item
             preparedNextPlayer = deck
+            preparedQuality = actual
             preparedLoader = made.loader
             preparedFileURL = staged
             cleanupStagedFiles()

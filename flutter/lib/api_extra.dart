@@ -58,6 +58,7 @@ class AlbumItem {
     required this.line,
     this.type,
     this.year,
+    this.trackCount,
   });
 
   final String id;
@@ -74,9 +75,17 @@ class AlbumItem {
   /// Release year when the source row carries a publish time.
   final int? year;
 
+  /// Track count when the source row carries one (size).
+  final int? trackCount;
+
   bool get isEpOrSingle {
     final t = (type ?? '').toLowerCase();
-    return t.contains('ep') || t.contains('single') || t.contains('单曲');
+    if (t.contains('ep') || t.contains('single') || t.contains('单曲')) {
+      return true;
+    }
+    if (t.contains('专辑') || t.contains('album')) return false;
+    final count = trackCount;
+    return count != null && count >= 1 && count <= 3;
   }
 
   Map<String, dynamic> toJson() => {
@@ -87,6 +96,7 @@ class AlbumItem {
         'line': line.name,
         'type': type,
         'year': year,
+        'trackCount': trackCount,
       };
 
   factory AlbumItem.fromJson(Map<String, dynamic> j) => AlbumItem(
@@ -100,6 +110,7 @@ class AlbumItem {
             ? j['type'] as String
             : null,
         year: (j['year'] as num?)?.toInt(),
+        trackCount: (j['trackCount'] as num?)?.toInt(),
       );
 }
 
@@ -254,6 +265,9 @@ class ApiExtra {
             type: type.isEmpty ? null : type,
             year: publishMs > 0
                 ? DateTime.fromMillisecondsSinceEpoch(publishMs).year
+                : null,
+            trackCount: Api._i(item['size']) > 0
+                ? Api._i(item['size'])
                 : null,
           );
         })

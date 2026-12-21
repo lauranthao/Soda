@@ -36,7 +36,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 158;
+const sodaBuild = 159;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -2893,7 +2893,14 @@ class PlayerCtl extends ChangeNotifier {
   String? _prefetchedID;
   String? _prefetchedAddress;
   Quality? _prefetchedQuality;
+  Quality? _prefetchedActualQuality;
   Quality activeQuality = Quality.master;
+
+  /// True while the sounding file is local; its badge says
+  /// 本地文件 instead of borrowing the picked stream tier.
+  bool playingLocal = false;
+  String get actualQualityLabel =>
+      playingLocal ? '本地文件' : activeQuality.label;
 
   /// Where the current queue came from (search / roam / radio /
   /// mood / discovery / library / detail ...). Recorded with
@@ -3154,6 +3161,7 @@ class PlayerCtl extends ChangeNotifier {
         }
       }
       String address;
+      playingLocal = localPath != null;
       if (localPath != null) {
         address = localPath;
       } else if (store.offline) {
@@ -3162,6 +3170,10 @@ class PlayerCtl extends ChangeNotifier {
           _prefetchedAddress != null &&
           _prefetchedQuality == activeQuality) {
         address = _prefetchedAddress!;
+        // Prefetch resolved detailed: badge the actual tier.
+        if (_prefetchedActualQuality != null) {
+          activeQuality = _prefetchedActualQuality!;
+        }
       } else {
         address = await _resolveWithFallback(song, activeQuality, ticket);
       }
@@ -3202,6 +3214,7 @@ class PlayerCtl extends ChangeNotifier {
         if (address.startsWith('http') || store.offline) rethrow;
         // Corrupt local file must not brick the song: fall back online.
         if (ticket != _generation || _disposed) return;
+        playingLocal = false;
         address = await _resolveWithFallback(song, activeQuality, ticket);
         if (ticket != _generation || _disposed) return;
         await load(address);
@@ -3401,9 +3414,13 @@ class PlayerCtl extends ChangeNotifier {
     if (_prefetchedID == nextSong.id) return;
     _prefetchedID = nextSong.id;
     _prefetchedAddress = null;
+    _prefetchedActualQuality = null;
     _prefetchedQuality = store.quality;
-    Api.resolve(nextSong, store.quality).then((address) {
-      if (_prefetchedID == nextSong.id) _prefetchedAddress = address;
+    Api.resolveDetailed(nextSong, store.quality).then((stream) {
+      if (_prefetchedID == nextSong.id) {
+        _prefetchedAddress = stream.url;
+        _prefetchedActualQuality = stream.actualQuality;
+      }
     }).catchError((_) {
       if (_prefetchedID == nextSong.id) _prefetchedID = null;
     });
@@ -4645,6 +4662,9 @@ void toast(BuildContext context, String message) {
 
 // --------------------------------- app -------------------------------------
 
+/// Native scroll feel everywhere: iOS-style bounce instead of
+/// the Android glow, no overscroll indicator, and a scrollbar
+/// only where a mouse expects one (Windows desktop).
 class SodaScrollBehavior extends MaterialScrollBehavior {
   const SodaScrollBehavior();
   @override
@@ -4654,6 +4674,23 @@ class SodaScrollBehavior extends MaterialScrollBehavior {
         PointerDeviceKind.trackpad,
         PointerDeviceKind.stylus,
       };
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics());
+
+  @override
+  Widget buildOverscrollIndicator(
+          BuildContext context, Widget child, ScrollableDetails details) =>
+      child;
+
+  @override
+  Widget buildScrollbar(
+      BuildContext context, Widget child, ScrollableDetails details) {
+    if (!Platform.isWindows) return child;
+    return super.buildScrollbar(context, child, details);
+  }
 }
 
 class SodaApp extends StatefulWidget {
@@ -4766,15 +4803,39 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
       ),
       focusColor: spec.accent.withValues(alpha: 0.16),
       hoverColor: scheme.onSurface.withValues(alpha: 0.045),
-      highlightColor: spec.accent.withValues(alpha: 0.08),
-      splashColor: spec.accent.withValues(alpha: 0.10),
+      // No Material ripple: taps answer with a quiet highlight
+      // and scale, like a native list, not a web button.
+      highlightColor: scheme.onSurface.withValues(alpha: 0.06),
+      splashColor: Colors.transparent,
+      splashFactory: NoSplash.splashFactory,
+      // Slide-and-parallax push on every platform, with
+      // edge-swipe back where the platform supports it.
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
-          TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
-          TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.windows: CupertinoPageTransitionsBuilder(),
           TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
           TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
         },
+      ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: spec.accent,
+        selectionColor: spec.accent.withValues(alpha: 0.28),
+        selectionHandleColor: spec.accent,
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: spec.card,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(22),
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: spec.card,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+        ),
       ),
       appBarTheme: AppBarTheme(
         backgroundColor: spec.background,
@@ -4935,7 +4996,10 @@ class _ShellState extends State<Shell> {
     if (mounted && go == true) _select(4);
   }
 
-  void _select(int i) => setState(() => tab = i);
+  void _select(int i) {
+    if (i != tab) HapticFeedback.selectionClick();
+    setState(() => tab = i);
+  }
 
   @override
   void dispose() {
@@ -8054,7 +8118,10 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                   child: showLyrics
                       ? Center(
-                          key: const ValueKey('lyrics'),
+                          // Keyed by style so switching player
+                          // style cross-fades the lyric layout
+                          // instead of snapping it.
+                          key: ValueKey('lyrics-${widget.store.style.name}'),
                           child: SizedBox(
                             width: controlsWidth,
                             child: ClipRect(
@@ -8156,10 +8223,29 @@ class _PlayerPageState extends State<PlayerPage> {
                   children: [
                     _titleRow(context, song),
                     Expanded(
-                      child: showLyrics
-                          ? LyricsView(
-                              store: widget.store, player: widget.player)
-                          : const SizedBox.expand(),
+                      child: AnimatedSwitcher(
+                        duration: SodaMotion.of(context, SodaMotion.standard),
+                        switchInCurve: SodaMotion.enter,
+                        switchOutCurve: SodaMotion.exit,
+                        transitionBuilder: (child, animation) =>
+                            FadeTransition(
+                          opacity: animation,
+                          child: SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0, 0.02),
+                              end: Offset.zero,
+                            ).animate(animation),
+                            child: child,
+                          ),
+                        ),
+                        child: showLyrics
+                            ? LyricsView(
+                                key: ValueKey(
+                                    'lyrics-${widget.store.style.name}'),
+                                store: widget.store, player: widget.player)
+                            : const SizedBox.expand(
+                                key: ValueKey('no-lyrics')),
+                      ),
                     ),
                     _scrubber(context),
                     const SizedBox(height: 24),
@@ -8640,7 +8726,7 @@ class _PlayerPageState extends State<PlayerPage> {
             const Icon(CupertinoIcons.waveform, size: 11),
             const SizedBox(width: 5),
             Text(
-              widget.player.activeQuality.label,
+              widget.player.actualQualityLabel,
               style: const TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,

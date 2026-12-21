@@ -21,11 +21,27 @@ enum DetailCatalog {
         return digits.isEmpty ? nil : Int(digits)
     }
 
-    /// EP / single shelf: three tracks or fewer. An album with
-    /// no known count stays on the album shelf.
+    /// EP / single shelf. The catalog's own kind wins when it
+    /// carries one; otherwise three tracks or fewer. An album
+    /// with no known kind and no known count stays on the
+    /// album shelf, and a zero count is unknown, not a single.
     static func isEPOrSingle(_ album: AlbumHit) -> Bool {
+        if let type = album.type?.lowercased(), !type.isEmpty {
+            if type.contains("ep") || type.contains("single")
+                || type.contains("单曲") { return true }
+            if type.contains("专辑") || type.contains("album") {
+                return false
+            }
+        }
         guard let count = trackCount(detail: album.detail) else { return false }
-        return count <= 3
+        return count >= 1 && count <= 3
+    }
+
+    /// Hot singles are the head of the artist's song list,
+    /// always shown when songs exist — no count threshold
+    /// hiding the section on smaller catalogs.
+    static func hotSingles(_ songs: [Song], limit: Int = 10) -> [Song] {
+        Array(songs.prefix(limit))
     }
 
     struct Collaborator: Identifiable, Equatable {
@@ -196,6 +212,7 @@ struct ArtistView: View {
     @State private var songs: [Song] = []
     @State private var loading = true
     @State private var albums: [AlbumHit] = []
+    @State private var albumsLoading = true
     @State private var similarTarget: ArtistHit?
     @State private var resolvingSimilar = false
     @State private var similarTask: Task<Void, Never>?
@@ -204,6 +221,7 @@ struct ArtistView: View {
         self.fixtureSongs = fixtureSongs
         _songs = State(initialValue: fixtureSongs ?? [])
         _loading = State(initialValue: fixtureSongs == nil)
+        _albumsLoading = State(initialValue: fixtureSongs == nil)
     }
     private var collaborators: [DetailCatalog.Collaborator] {
         DetailCatalog.collaborators(songs: songs, excluding: artist.name)
@@ -261,17 +279,18 @@ struct ArtistView: View {
                                 label: library.isFavouriteArtist(artist.id)
                                     ? "已收藏歌手" : "收藏歌手",
                                 toggle: { library.toggleFavouriteArtist(artist) }),
-                             // A featured shelf only earns its
-                             // place when a real list remains
-                             // under it; with few songs it just
-                             // repeated the whole page.
-                             featuredTitle: songs.count > 8 ? "热门单曲" : nil,
-                             featuredSongs: songs.count > 8
-                                ? Array(songs.prefix(5)) : [],
+                             // Artist page order: hot singles,
+                             // albums, EP & singles, then the
+                             // remaining songs. The shelves used
+                             // to sit under the whole song list,
+                             // where nobody reached them.
+                             featuredTitle: "热门单曲",
+                             featuredSongs: DetailCatalog.hotSingles(songs),
                              skipFeaturedInList: true,
                              intro: introText,
                              shareText: artist.name,
-                             trailing: trailingSections)
+                             leading: albumSections,
+                             trailing: similarSection)
             }
         }
         .themeBackground()
@@ -297,12 +316,14 @@ struct ArtistView: View {
         }
         .task(id: "albums-\(artist.id)") {
             guard fixtureSongs == nil else { return }
+            albumsLoading = true
             let results = await SearchService.searchAlbums(artist.name)
             guard !Task.isCancelled else { return }
             albums = DetailCatalog.dedupedAlbums(results.filter {
                 $0.artist.localizedCaseInsensitiveContains(artist.name)
                     || artist.name.localizedCaseInsensitiveContains($0.artist)
             })
+            albumsLoading = false
         }
         .onDisappear {
             similarTask?.cancel()
@@ -311,16 +332,17 @@ struct ArtistView: View {
         }
     }
 
-    /// Album shelves + similar artists under the song list.
-    /// Album search empty means the shelves group out of the
-    /// loaded songs instead; both empty means no shelf at all.
-    private var trailingSections: AnyView? {
-        let shelfAlbums = albums.isEmpty
+    /// Albums + EP & singles, shown right under the hot
+    /// singles. Album search settled empty means the shelves
+    /// group out of the loaded songs instead; while the
+    /// search is still running nothing shows, so a grouped
+    /// guess never swaps out under the reader.
+    private var albumSections: AnyView? {
+        let shelfAlbums = albums.isEmpty && !albumsLoading
             ? DetailCatalog.groupedAlbums(songs: songs) : albums
         let full = shelfAlbums.filter { !DetailCatalog.isEPOrSingle($0) }
         let ep = shelfAlbums.filter { DetailCatalog.isEPOrSingle($0) }
-        guard !full.isEmpty || !ep.isEmpty || !collaborators.isEmpty
-        else { return nil }
+        guard !full.isEmpty || !ep.isEmpty else { return nil }
         return AnyView(
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
                 if !full.isEmpty {
@@ -335,25 +357,42 @@ struct ArtistView: View {
                         ForEach(ep) { album in albumCard(album) }
                     }
                 }
-                if !collaborators.isEmpty {
-                    DetailCardShelf(title: "相似歌手",
-                                    subtitle: "和 \(artist.name) 一起出现过的歌手") {
-                        ForEach(collaborators) { person in
-                            Button {
-                                openSimilar(person.name)
-                            } label: {
-                                DetailCoverCard(cover: person.cover,
-                                                title: person.name,
-                                                subtitle: "歌手",
-                                                circular: true)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(resolvingSimilar)
-                        }
+            }
+            .padding(.bottom, SodaSpacing.lg)
+        )
+    }
+
+    private var similarSection: AnyView? {
+        guard !collaborators.isEmpty else { return nil }
+        return AnyView(
+            DetailCardShelf(title: "相似歌手",
+                            subtitle: "和 \(artist.name) 一起出现过的歌手") {
+                ForEach(collaborators) { person in
+                    Button {
+                        openSimilar(person.name)
+                    } label: {
+                        DetailCoverCard(cover: person.cover,
+                                        title: person.name,
+                                        subtitle: "歌手",
+                                        circular: true)
                     }
+                    .buttonStyle(.plain)
+                    .disabled(resolvingSimilar)
                 }
             }
             .padding(.bottom, SodaSpacing.lg)
+        )
+    }
+
+    /// Empty-songs page: albums and similar artists together.
+    private var trailingSections: AnyView? {
+        guard albumSections != nil || similarSection != nil
+        else { return nil }
+        return AnyView(
+            VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
+                albumSections
+                similarSection
+            }
         )
     }
 

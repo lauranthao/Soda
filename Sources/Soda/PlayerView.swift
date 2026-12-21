@@ -294,6 +294,18 @@ enum PlayerStyle: String, CaseIterable, Identifiable {
         case .vinyl: return "黑胶唱片"
         }
     }
+    /// What makes this style's lyrics its own, shown in the
+    /// in-player style menu so switching is a real choice.
+    var lyricFeature: String {
+        switch self {
+        case .classic: return "左对齐大字，当前行圆点标记"
+        case .fullscreen: return "居中舞台大字，逐字点亮带进度"
+        case .poster: return "衬线海报字，当前行带时间标记"
+        case .turntable: return "金色时间轴节点，紧凑衬线字"
+        case .glass: return "每行毛玻璃卡片，当前行最亮"
+        case .vinyl: return "轨道编号与唱片环，分隔线排版"
+        }
+    }
 }
 
 // Spinning record wrapper. The angle state lives here, not in
@@ -448,6 +460,12 @@ struct PlayerView: View {
                             y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
                 if let song = player.current {
                     page(song, size: geo.size, metrics: metrics)
+                        // Style switches cross-fade the whole
+                        // page instead of snapping between the
+                        // classic and styled trees.
+                        .id(playerStyle)
+                        .transition(.opacity.combined(
+                            with: .scale(scale: 0.985)))
                 } else {
                     EmptyState(title: "还没播放", icon: "music.note")
                         .foregroundStyle(.white)
@@ -455,6 +473,8 @@ struct PlayerView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .animation(reduceMotion ? nil
+                       : .easeInOut(duration: 0.38), value: playerStyle)
             // The close swipe covers the page but never starts in
             // the bottom controls: dragging the progress bar (or the
             // volume slider) rightward used to close the player.
@@ -1861,7 +1881,7 @@ struct PlayerView: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-                Text(player.quality.name)
+                Text(player.actualQualityLabel)
                     .font(.system(size: 12, weight: .semibold))
             }
             .foregroundStyle(text)
@@ -1880,7 +1900,7 @@ struct PlayerView: View {
                 lineWidth: 0.6))
             .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
         }
-        .accessibilityLabel("选择音质，当前\(player.quality.name)，拿不到时自动降档")
+        .accessibilityLabel("选择音质，实际\(player.actualQualityLabel)，最高\(player.quality.name)，拿不到时自动降档")
     }
 
     private func styledScrubber(metrics: AppleControlMetrics, fill: Color,
@@ -2281,7 +2301,7 @@ struct PlayerView: View {
                     Text("正在播放")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(cream)
-                    Text("黑胶唱片 · \(player.quality.name)")
+                    Text("黑胶唱片 · \(player.actualQualityLabel)")
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.55))
                 }
@@ -2607,7 +2627,7 @@ struct PlayerView: View {
                         }
                     }
                     if !song.album.isEmpty {
-                        Text("\(song.album) · \(player.quality.name)")
+                        Text("\(song.album) · \(player.actualQualityLabel)")
                             .font(.system(size: 14 * s))
                             .foregroundStyle(.white.opacity(0.5))
                             .lineLimit(1)
@@ -2706,8 +2726,8 @@ struct PlayerView: View {
                         .lineLimit(1).minimumScaleFactor(0.6)
                     artistButton(song, font: .system(size: 17 * s),
                                  color: cream.opacity(0.85))
-                    Text(song.album.isEmpty ? "\(player.quality.name)"
-                         : "《\(song.album)》 · \(player.quality.name)")
+                    Text(song.album.isEmpty ? "\(player.actualQualityLabel)"
+                         : "《\(song.album)》 · \(player.actualQualityLabel)")
                         .font(.system(size: 14 * s))
                         .foregroundStyle(cream.opacity(0.65))
                         .lineLimit(1)
@@ -3059,6 +3079,25 @@ struct PlayerView: View {
                 }
             } label: { Label("音质", systemImage: "waveform") }
             Menu {
+                ForEach(PlayerStyle.allCases) { style in
+                    Button {
+                        withAnimation(reduceMotion ? nil
+                                      : .easeInOut(duration: 0.38)) {
+                            playerStyleRaw = style.rawValue
+                            panel = .lyrics
+                            showLyrics = true
+                        }
+                    } label: {
+                        if playerStyle == style {
+                            Label("\(style.name) · \(style.lyricFeature)",
+                                  systemImage: "checkmark")
+                        } else {
+                            Text("\(style.name) · \(style.lyricFeature)")
+                        }
+                    }
+                }
+            } label: { Label("播放器样式", systemImage: "square.stack.3d.up") }
+            Menu {
                 ForEach(EQPreset.allCases) { preset in
                     Button { player.eqPreset = preset } label: {
                         if player.eqPreset == preset {
@@ -3282,7 +3321,7 @@ private struct PlayerScrubber: View {
             HStack(spacing: 4) {
                 Image(systemName: "waveform")
                     .font(.system(size: 10, weight: .semibold))
-                Text(player.quality.name)
+                Text(player.actualQualityLabel)
                     .font(.system(size: 11, weight: .semibold))
             }
             .foregroundStyle(.white)
@@ -3296,7 +3335,7 @@ private struct PlayerScrubber: View {
             .overlay(Capsule().strokeBorder(glassRim, lineWidth: 0.6))
             .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
         }
-        .accessibilityLabel("选择音质，当前\(player.quality.name)，拿不到时自动降档")
+        .accessibilityLabel("选择音质，实际\(player.actualQualityLabel)，最高\(player.quality.name)，拿不到时自动降档")
     }
 
     private static func timeText(_ s: Double) -> String {

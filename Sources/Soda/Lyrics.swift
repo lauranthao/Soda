@@ -569,6 +569,9 @@ struct LyricsView: View {
                         Color.clear.frame(height: viewport.size.height * (1 - anchor.y))
                     }
                     .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
+                    .animation(reduceMotion ? nil
+                               : .easeInOut(duration: 0.38),
+                               value: presentation)
                     .background {
                         // A background receives only unclaimed taps,
                         // which toggle the controls. Lyric buttons
@@ -612,6 +615,17 @@ struct LyricsView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         guard isVisible, !browsing else { return }
                         follow(activeIndex, proxy: proxy, animated: false)
+                    }
+                }
+                .onChange(of: presentation) { _ in
+                    // Style switch: spacing, anchor and font
+                    // scale all change under the reader; settle
+                    // back on the sung line with animation
+                    // instead of leaving the column stranded.
+                    guard isVisible, !browsing else { return }
+                    DispatchQueue.main.async {
+                        guard isVisible, !browsing else { return }
+                        follow(activeIndex, proxy: proxy, animated: true)
                     }
                 }
                 .onChange(of: browsing) { isBrowsing in
