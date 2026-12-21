@@ -955,7 +955,7 @@ private struct LyricInterludeRow: View {
             .frame(maxWidth: .infinity, alignment: rowAlignment)
             .background {
                 if presentation == .glass {
-                    Capsule().fill(.ultraThinMaterial.opacity(isCurrent ? 0.9 : 0.45))
+                    Capsule().fill(Color.white.opacity(isCurrent ? 0.12 : 0.05))
                 } else if presentation == .vinyl {
                     Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.7)
                 }
