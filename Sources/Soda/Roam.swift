@@ -203,6 +203,7 @@ struct RoamView: View {
     @State private var failed = false
     @State private var batch = 0
     @State private var loadTask: Task<Void, Never>?
+    @State private var loadGeneration = 0
 
     private var hasHistory: Bool {
         !library.stats.isEmpty || !library.liked.isEmpty || !library.recent.isEmpty
@@ -242,12 +243,19 @@ struct RoamView: View {
                     .disabled(loading || !hasHistory)
                 }
             }
-            .refreshable { batch += 1; await loadAndWait() }
+            .refreshable {
+                batch += 1
+                loadGeneration += 1
+                let generation = loadGeneration
+                loadTask?.cancel()
+                await loadAndWait(generation: generation)
+            }
         }
         .onAppear {
             if !loaded || (items.isEmpty && hasHistory && !loading) { load() }
         }
         .onDisappear {
+            loadGeneration += 1
             loadTask?.cancel()
             loadTask = nil
             loading = false
@@ -375,18 +383,26 @@ struct RoamView: View {
 
     private func load() {
         guard !loading else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
         loadTask?.cancel()
-        loadTask = Task { await loadAndWait() }
+        loadTask = Task { await loadAndWait(generation: generation) }
     }
 
-    private func loadAndWait() async {
+    private func loadAndWait(generation: Int? = nil) async {
         guard hasHistory, !loading else { return }
         loading = true
-        defer { loading = false }
+        defer {
+            if generation == nil || generation == loadGeneration {
+                loading = false
+                loadTask = nil
+            }
+        }
         let result = await RoamService.recommend(
             stats: library.stats, liked: library.liked,
             recent: library.recent, downloads: library.downloads, batch: batch)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled,
+              generation == nil || generation == loadGeneration else { return }
         if !result.items.isEmpty {
             let queued = Set(player.queue.map(\.id))
             items = await MainActor.run {
