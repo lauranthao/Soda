@@ -472,8 +472,14 @@ struct CoverFlowView: View {
         .brightness(t.brightness)
         .opacity(t.opacity)
         .zIndex(t.zIndex)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(song.name)，\(song.artist)")
-        .accessibilityAddTraits(isCentre ? [.isSelected] : [])
+        .accessibilityHint(isCentre ? "播放当前歌曲" : "选择并播放这首歌")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isCentre ? .isSelected : [])
+        .accessibilityAction {
+            settle(to: index)
+        }
     }
 
     private func artwork(_ song: Song, size: CGFloat) -> some View {
@@ -1306,8 +1312,18 @@ struct LibraryCoverFlowView: View {
         .brightness(t.brightness)
         .opacity(t.opacity)
         .zIndex(t.zIndex)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(item.title)，\(item.subtitle)")
-        .accessibilityAddTraits(isCentre ? [.isSelected] : [])
+        .accessibilityHint(isCentre ? "打开此项目" : "选择此封面")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(isCentre ? .isSelected : [])
+        .accessibilityAction {
+            if isCentre {
+                detailItem = item
+            } else {
+                settle(to: index)
+            }
+        }
     }
 
     private func info(alignment: HorizontalAlignment = .center) -> some View {
