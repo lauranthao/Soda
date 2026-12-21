@@ -202,6 +202,7 @@ struct RoamView: View {
     @State private var loaded = false
     @State private var failed = false
     @State private var batch = 0
+    @State private var loadTask: Task<Void, Never>?
 
     private var hasHistory: Bool {
         !library.stats.isEmpty || !library.liked.isEmpty || !library.recent.isEmpty
@@ -245,6 +246,11 @@ struct RoamView: View {
         }
         .onAppear {
             if !loaded || (items.isEmpty && hasHistory && !loading) { load() }
+        }
+        .onDisappear {
+            loadTask?.cancel()
+            loadTask = nil
+            loading = false
         }
     }
 
@@ -367,14 +373,20 @@ struct RoamView: View {
         }
     }
 
-    private func load() { Task { await loadAndWait() } }
+    private func load() {
+        guard !loading else { return }
+        loadTask?.cancel()
+        loadTask = Task { await loadAndWait() }
+    }
 
     private func loadAndWait() async {
         guard hasHistory, !loading else { return }
         loading = true
+        defer { loading = false }
         let result = await RoamService.recommend(
             stats: library.stats, liked: library.liked,
             recent: library.recent, downloads: library.downloads, batch: batch)
+        guard !Task.isCancelled else { return }
         if !result.items.isEmpty {
             let queued = Set(player.queue.map(\.id))
             items = await MainActor.run {
@@ -388,6 +400,5 @@ struct RoamView: View {
             failed = true
         }
         loaded = true
-        loading = false
     }
 }
