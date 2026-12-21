@@ -377,20 +377,49 @@ struct CoverFlowView: View {
     // MARK: Flow + info + controls
 
     private func content(size: CGSize) -> some View {
-        let cover = max(96, min(size.width * 0.58, (size.height - 300) / 1.42, 320))
-        return VStack(spacing: 0) {
-            Spacer(minLength: 56)
-            flow(cover: cover, width: size.width)
-                .frame(height: cover * 1.42)
-            info
-                .padding(.top, 10)
-            Spacer(minLength: 8)
-            CoverFlowProgress(clock: player.clock) { player.seek($0) }
-                .padding(.horizontal, 28)
-            controls
-                .padding(.top, 6)
-                .padding(.bottom, 18)
+        if size.width > size.height {
+            // Landscape is the primary iPhone Cover Flow experience:
+            // artwork owns the left side while playback information and
+            // compact transport controls stay visible on the right.
+            let cover = min(230, size.height * 0.48, size.width * 0.29)
+            return AnyView(
+                HStack(spacing: 12) {
+                    flow(cover: cover, width: size.width * 0.56)
+                        .frame(height: cover * 1.42)
+                    VStack(spacing: 10) {
+                        info
+                        Spacer(minLength: 0)
+                        CoverFlowProgress(clock: player.clock) {
+                            player.seek($0)
+                        }
+                        .padding(.horizontal, 4)
+                        controls(compact: true)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 52)
+                .padding(.bottom, 12)
+            )
         }
+
+        let cover = max(120, min(size.width * 0.58,
+                                 (size.height - 300) / 1.42, 320))
+        return AnyView(
+            VStack(spacing: 0) {
+                Spacer(minLength: 56)
+                flow(cover: cover, width: size.width)
+                    .frame(height: cover * 1.42)
+                info
+                    .padding(.top, 10)
+                Spacer(minLength: 8)
+                CoverFlowProgress(clock: player.clock) { player.seek($0) }
+                    .padding(.horizontal, 28)
+                controls(compact: false)
+                    .padding(.top, 6)
+                    .padding(.bottom, 18)
+            }
+        )
     }
 
     private func flow(cover: CGFloat, width: CGFloat) -> some View {
@@ -479,34 +508,40 @@ struct CoverFlowView: View {
         return parts.joined(separator: " · ")
     }
 
-    private var controls: some View {
-        HStack(spacing: 26) {
+    private func controls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 8 : 26) {
             controlButton(player.shuffle ? "shuffle.circle.fill" : "shuffle",
                           label: "随机播放",
+                          size: compact ? 15 : 19,
+                          compact: compact,
                           tint: player.shuffle ? .white : .white.opacity(0.6)) {
                 player.shuffle.toggle()
             }
-            controlButton("backward.fill", label: "上一首", size: 26) {
+            controlButton("backward.fill", label: "上一首",
+                          size: compact ? 19 : 26, compact: compact) {
                 player.previous()
             }
             Button { player.toggle() } label: {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(.system(size: compact ? 23 : 30, weight: .semibold))
                     .foregroundStyle(.black)
-                    .frame(width: 64, height: 64)
+                    .frame(width: compact ? 52 : 64, height: compact ? 52 : 64)
                     .background(.white, in: Circle())
                     .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
             }
             .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
-            controlButton("forward.fill", label: "下一首", size: 26) {
+            controlButton("forward.fill", label: "下一首",
+                          size: compact ? 19 : 26, compact: compact) {
                 player.next()
             }
             controlButton(player.repeatOne ? "repeat.1" : "repeat",
-                          label: "循环",
+                          label: "循环", size: compact ? 15 : 19,
+                          compact: compact,
                           tint: player.repeatOne ? .white : .white.opacity(0.6)) {
                 player.repeatOne.toggle()
             }
-            controlButton("list.bullet", label: "播放列表") {
+            controlButton("list.bullet", label: "播放列表",
+                          compact: compact) {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
                     showQueue = true
                 }
@@ -516,13 +551,15 @@ struct CoverFlowView: View {
 
     private func controlButton(_ icon: String, label: String,
                                size: CGFloat = 19,
+                               compact: Bool = false,
                                tint: Color = .white,
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(tint)
-                .frame(width: 44, height: 44)
+                .frame(width: compact ? 34 : 44,
+                       height: compact ? 38 : 44)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(label)
