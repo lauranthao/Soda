@@ -206,7 +206,7 @@ final class Library: ObservableObject {
     func removeRecent(at offsets: IndexSet) {
         recent.remove(atOffsets: offsets); save()
     }
-    static func coverURL(_ name: String) -> URL {
+    nonisolated static func coverURL(_ name: String) -> URL {
         // File name only, so an imported cover reference can never
         // read, write or delete outside the covers folder.
         let base = (name as NSString).lastPathComponent
