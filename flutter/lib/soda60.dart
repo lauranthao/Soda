@@ -1323,7 +1323,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         textAlign: wide ? TextAlign.start : TextAlign.center,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: wide ? 32 : 27,
                           fontWeight: FontWeight.w800,
                           letterSpacing: -0.8,
