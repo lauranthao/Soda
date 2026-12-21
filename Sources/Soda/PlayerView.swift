@@ -460,6 +460,15 @@ struct PlayerView: View {
             scrubbing = nil
             registerControlsActivity()
         }
+        .onChange(of: scenePhase) { phase in
+            // A system interruption can cancel an in-flight volume drag
+            // without delivering DragGesture.onEnded. Release the player
+            // page's scrub guard so the next navigation gesture still works.
+            if phase != .active, knobStartLevel != nil {
+                knobStartLevel = nil
+                noteScrubGesture(active: false)
+            }
+        }
         .onChange(of: player.isPlaying) { _ in registerControlsActivity() }
         .onChange(of: panel) { _ in registerControlsActivity() }
         .task(id: controlsGeneration) {
