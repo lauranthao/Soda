@@ -383,6 +383,40 @@ final class DiagnosticsSanitizerTests: XCTestCase {
     }
 }
 
+final class SodaOrientationLeaseTests: XCTestCase {
+    func testDuplicateAppearDoesNotAcquireMultipleLeases() {
+        var state = SodaOrientationLeaseState()
+        let token = UUID()
+        XCTAssertTrue(state.acquire(token))
+        XCTAssertFalse(state.acquire(token))
+        XCTAssertFalse(state.isEmpty)
+    }
+
+    func testNestedCoverFlowsKeepLandscapeUntilLastLeaseLeaves() {
+        var state = SodaOrientationLeaseState()
+        let library = UUID()
+        let queue = UUID()
+        XCTAssertTrue(state.acquire(library))
+        XCTAssertFalse(state.acquire(queue))
+        XCTAssertFalse(state.release(library))
+        XCTAssertFalse(state.isEmpty)
+        XCTAssertTrue(state.release(queue))
+        XCTAssertTrue(state.isEmpty)
+    }
+
+    func testDuplicateDisappearCannotReleaseAnotherCoverFlow() {
+        var state = SodaOrientationLeaseState()
+        let first = UUID()
+        let second = UUID()
+        state.acquire(first)
+        state.acquire(second)
+        XCTAssertFalse(state.release(first))
+        XCTAssertFalse(state.release(first))
+        XCTAssertFalse(state.isEmpty)
+        XCTAssertTrue(state.release(second))
+    }
+}
+
 final class LyricsPresentationTests: XCTestCase {
     func testSixStylesMapToSixLayouts() {
         let mapped = PlayerStyle.allCases.map(\.lyricsPresentation)
