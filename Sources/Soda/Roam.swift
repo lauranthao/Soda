@@ -107,7 +107,9 @@ enum RoamService {
         await withTaskGroup(of: [(Song, String, Double)].self) { group in
             for seed in seedList where seed.song.platform == .netease {
                 group.addTask {
+                    guard !Task.isCancelled else { return [] }
                     let songs = await similarSongs(seed.song.handle, offset: (batch % 3) * 20)
+                    guard !Task.isCancelled else { return [] }
                     return songs.enumerated().map { index, song in
                         (song, "因为你常听《\(seed.song.name)》",
                          seed.weight / Double(index + 2))
@@ -122,7 +124,9 @@ enum RoamService {
                 let weight = artistWeight[artist] ?? 1
                 for pageIndex in 0..<1 {
                 group.addTask {
+                    guard !Task.isCancelled else { return [] }
                     let page = await SearchService.searchPage(artist, page: (batch + pageIndex) % 4)
+                    guard !Task.isCancelled else { return [] }
                     return page.songs.enumerated().compactMap { index, song in
                         guard normalize(song.artist).contains(normalize(artist)) else { return nil }
                         return (song, "你常听 \(artist)", weight / Double(index + 3 + pageIndex * 10))
@@ -130,7 +134,13 @@ enum RoamService {
                 }
                 }
             }
-            for await lane in group { lanes.append(lane) }
+            for await lane in group {
+                guard !Task.isCancelled else {
+                    group.cancelAll()
+                    break
+                }
+                lanes.append(lane)
+            }
         }
 
         // Aggregate by song across lanes: a song several seeds point
