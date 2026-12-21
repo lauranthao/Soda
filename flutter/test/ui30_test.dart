@@ -333,7 +333,7 @@ void main() {
     // Ctrl+3 is the Soda home tab, Ctrl+4 the library, Ctrl+5 mine.
     await ctrlDigit(LogicalKeyboardKey.digit3);
     expect(shellIndex(), 2);
-    expect(find.text('开始听'), findsWidgets);
+    expect(find.text('快速开始'), findsOneWidget);
     await ctrlDigit(LogicalKeyboardKey.digit4);
     expect(shellIndex(), 3);
     expect(find.text('我喜欢的音乐'), findsWidgets);
