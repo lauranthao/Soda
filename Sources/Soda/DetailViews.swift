@@ -351,6 +351,7 @@ struct AlbumView: View {
     @State private var metaType: String?
     @State private var artistTarget: ArtistHit?
     @State private var resolvingArtist = false
+    @State private var artistTask: Task<Void, Never>?
     init(album: AlbumHit, fixtureSongs: [Song]? = nil) {
         self.album = album
         self.fixtureSongs = fixtureSongs
@@ -410,6 +411,11 @@ struct AlbumView: View {
                 .filter { $0.id != album.id && $0.name != album.name }
             if !Task.isCancelled { related = Array(found.prefix(12)) }
         }
+        .onDisappear {
+            artistTask?.cancel()
+            artistTask = nil
+            resolvingArtist = false
+        }
     }
 
     /// Date · kind · tracks · total length, each part only
@@ -439,8 +445,10 @@ struct AlbumView: View {
     private func openArtist() {
         guard !resolvingArtist, !album.artist.isEmpty else { return }
         resolvingArtist = true
-        Task {
+        artistTask?.cancel()
+        artistTask = Task {
             let hit = await SearchService.resolveArtist(album.artist)
+            guard !Task.isCancelled else { return }
             resolvingArtist = false
             if let hit { artistTarget = hit }
         }
