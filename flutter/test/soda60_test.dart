@@ -282,9 +282,6 @@ void main() {
               AlbumItem(
                   id: 'al9', name: '相关专辑名', artist: '歌手一', line: Line.one),
             ],
-            artists: [
-              ArtistItem(id: 'ar2', name: '相似的歌手', line: Line.one),
-            ],
           ),
         ),
       ));
@@ -321,8 +318,7 @@ void main() {
       expect(find.byType(SongRow), findsNWidgets(10));
       expect(find.text('歌10'), findsNothing);
       expect(find.text('全部歌曲 · 共 12 首'), findsOneWidget);
-      expect(find.text('相似歌手'), findsOneWidget);
-      expect(find.text('相似的歌手'), findsOneWidget);
+      expect(find.text('相似歌手'), findsNothing);
       expect(tester.takeException(), isNull);
       await finish(tester);
     });

@@ -529,20 +529,6 @@ class ApiExtra {
     }
   }
 
-  /// Other artists the grouped search returns for this name,
-  /// minus the artist themself.
-  static Future<List<ArtistItem>> similarArtists(ArtistItem artist) async {
-    try {
-      final found = await _wyArtists(artist.name);
-      return found
-          .where(
-              (a) => a.id != artist.id && _norm(a.name) != _norm(artist.name))
-          .toList();
-    } catch (_) {
-      return const [];
-    }
-  }
-
   /// More albums by the same artist (or same-titled albums when
   /// the artist is unknown), minus this album itself.
   static Future<List<AlbumItem>> relatedAlbums(AlbumItem album) async {

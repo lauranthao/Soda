@@ -61,40 +61,6 @@ enum DetailCatalog {
         Array(songs.dropFirst(max(featuredCount, 0)))
     }
 
-    struct Collaborator: Identifiable, Equatable {
-        var name: String
-        var cover: String?
-        var id: String { name }
-    }
-
-    /// Artists who actually appear alongside this one in the
-    /// loaded songs, most frequent first. This is the honest
-    /// similar-artist shelf available without a dedicated
-    /// endpoint: every name here sang on a song on this page.
-    static func collaborators(songs: [Song], excluding artist: String,
-                              limit: Int = 12) -> [Collaborator] {
-        var counts: [String: Int] = [:]
-        var covers: [String: String] = [:]
-        var order: [String] = []
-        for song in songs {
-            for raw in song.artist.components(
-                separatedBy: CharacterSet(charactersIn: "/、&")) {
-                let name = raw.trimmingCharacters(in: .whitespaces)
-                guard !name.isEmpty,
-                      name.lowercased() != artist.lowercased() else { continue }
-                if counts[name] == nil { order.append(name) }
-                counts[name, default: 0] += 1
-                if covers[name] == nil, let cover = song.cover {
-                    covers[name] = cover
-                }
-            }
-        }
-        return order
-            .sorted { (counts[$0] ?? 0) > (counts[$1] ?? 0) }
-            .prefix(limit)
-            .map { Collaborator(name: $0, cover: covers[$0]) }
-    }
-
     /// Albums grouped out of loaded songs, for when album
     /// search returns nothing. The id is marked local so the
     /// card opens the songs already here instead of loading
@@ -165,7 +131,7 @@ struct DetailCoverCard: View {
     var circular = false
     var body: some View {
         if circular {
-            // Similar-artist card: round portrait, centred name
+            // Round portrait card: centred name
             // under it, nothing else.
             VStack(spacing: 8) {
                 CoverImage(cover: cover)
@@ -232,18 +198,12 @@ struct ArtistView: View {
     @State private var loading = true
     @State private var albums: [AlbumHit] = []
     @State private var albumsLoading = true
-    @State private var similarTarget: ArtistHit?
-    @State private var resolvingSimilar = false
-    @State private var similarTask: Task<Void, Never>?
     init(artist: ArtistHit, fixtureSongs: [Song]? = nil) {
         self.artist = artist
         self.fixtureSongs = fixtureSongs
         _songs = State(initialValue: fixtureSongs ?? [])
         _loading = State(initialValue: fixtureSongs == nil)
         _albumsLoading = State(initialValue: fixtureSongs == nil)
-    }
-    private var collaborators: [DetailCatalog.Collaborator] {
-        DetailCatalog.collaborators(songs: songs, excluding: artist.name)
     }
     /// Alias line plus biography, only what the source carried.
     private var introText: String? {
@@ -301,28 +261,19 @@ struct ArtistView: View {
                              // Artist page order: hot singles
                              // (the full catalogue opens from
                              // inside that section), albums,
-                             // EP & singles, similar artists.
+                             // EP & singles.
                              // No remainder list at the bottom.
                              featuredTitle: "热门单曲",
                              featuredSongs: DetailCatalog.hotSingles(songs),
                              intro: introText,
                              shareText: artist.name,
                              leading: albumSections,
-                             trailing: similarSection,
                              featuredExpandsToAll: true)
             }
         }
         .themeBackground()
         .ignoresSafeArea(edges: .top)
         .navigationTitle(artist.name)
-        .navigationDestination(isPresented: Binding(
-            get: { similarTarget != nil },
-            set: { if !$0 { similarTarget = nil } }
-        )) {
-            if let similarTarget {
-                ArtistView(artist: similarTarget)
-            }
-        }
         .task(id: artist.id) {
             guard fixtureSongs == nil else { return }
             loading = true
@@ -343,11 +294,6 @@ struct ArtistView: View {
                     || artist.name.localizedCaseInsensitiveContains($0.artist)
             })
             albumsLoading = false
-        }
-        .onDisappear {
-            similarTask?.cancel()
-            similarTask = nil
-            resolvingSimilar = false
         }
     }
 
@@ -381,38 +327,10 @@ struct ArtistView: View {
         )
     }
 
-    private var similarSection: AnyView? {
-        guard !collaborators.isEmpty else { return nil }
-        return AnyView(
-            DetailCardShelf(title: "相似歌手",
-                            subtitle: "和 \(artist.name) 一起出现过的歌手") {
-                ForEach(collaborators) { person in
-                    Button {
-                        openSimilar(person.name)
-                    } label: {
-                        DetailCoverCard(cover: person.cover,
-                                        title: person.name,
-                                        subtitle: "歌手",
-                                        circular: true)
-                    }
-                    .buttonStyle(SodaPressButtonStyle())
-                    .disabled(resolvingSimilar)
-                }
-            }
-            .padding(.bottom, SodaSpacing.lg)
-        )
-    }
-
-    /// Empty-songs page: albums and similar artists together.
+    /// Empty-songs page: album shelves on their own.
     private var trailingSections: AnyView? {
-        guard albumSections != nil || similarSection != nil
-        else { return nil }
-        return AnyView(
-            VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                albumSections
-                similarSection
-            }
-        )
+        guard let albumSections else { return nil }
+        return albumSections
     }
 
     @ViewBuilder
@@ -442,17 +360,6 @@ struct ArtistView: View {
         }
     }
 
-    private func openSimilar(_ name: String) {
-        guard !resolvingSimilar else { return }
-        resolvingSimilar = true
-        similarTask?.cancel()
-        similarTask = Task {
-            let hit = await SearchService.resolveArtist(name)
-            guard !Task.isCancelled else { return }
-            resolvingSimilar = false
-            if let hit { similarTarget = hit }
-        }
-    }
 }
 
 struct AlbumView: View {

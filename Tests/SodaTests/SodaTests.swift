@@ -1789,17 +1789,6 @@ final class Soda60DetailTests: XCTestCase {
             [], featuredCount: 0).isEmpty)
     }
 
-    func testDetailCatalogCollaboratorsExcludeSelfAndRankByFrequency() {
-        let songs = [
-            song("甲", "主唱 / 嘉宾一", handle: "1"),
-            song("乙", "主唱 / 嘉宾一", handle: "2"),
-            song("丙", "主唱 / 嘉宾二", handle: "3"),
-            song("丁", "主唱", handle: "4"),
-        ]
-        let people = DetailCatalog.collaborators(songs: songs, excluding: "主唱")
-        XCTAssertEqual(people.map(\.name), ["嘉宾一", "嘉宾二"])
-    }
-
     func testDetailCatalogGroupedAlbumsMarkedLocal() {
         let songs = [
             song("甲", "歌手", album: "专辑", handle: "1"),

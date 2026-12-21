@@ -420,18 +420,16 @@ void soda60OpenShelfItem(
 
 // ------------------------------ detail page -------------------------------
 
-/// Related shelves for a detail page (artist albums + similar
-/// artists, or an album's related albums).
+/// Related shelves for a detail page (artist albums, or an
+/// album's related albums).
 class SodaRelated {
   const SodaRelated({
     this.albums = const [],
-    this.artists = const [],
     this.playlists = const [],
   });
   final List<AlbumItem> albums;
-  final List<ArtistItem> artists;
   final List<PlaylistItem> playlists;
-  bool get isEmpty => albums.isEmpty && artists.isEmpty && playlists.isEmpty;
+  bool get isEmpty => albums.isEmpty && playlists.isEmpty;
 }
 
 /// Soda 6.0 detail page for artists, albums, playlists and
@@ -471,17 +469,9 @@ class SodaDetailPage extends StatefulWidget {
         kind: SodaDetailKind.artist,
         artist: artist,
         loadSongs: () => ApiExtra.artistSongs(artist),
-        relatedLoader: () async {
-          if (store.offline) return const SodaRelated();
-          final parts = await Future.wait([
-            ApiExtra.artistAlbums(artist),
-            ApiExtra.similarArtists(artist),
-          ]);
-          return SodaRelated(
-            albums: parts[0] as List<AlbumItem>,
-            artists: parts[1] as List<ArtistItem>,
-          );
-        },
+        relatedLoader: () async => store.offline
+            ? const SodaRelated()
+            : SodaRelated(albums: await ApiExtra.artistAlbums(artist)),
       );
 
   factory SodaDetailPage.album({
@@ -1802,17 +1792,6 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           ));
         }
       }
-      if (_related.artists.isNotEmpty) {
-        shelves.add(_shelf(
-          context,
-          title: '相似歌手',
-          subtitle: '同名与相近歌手',
-          itemCount: _related.artists.length,
-          height: 148,
-          itemBuilder: (context, i) =>
-              _artistCard(context, _related.artists[i]),
-        ));
-      }
     }
     if (widget.kind == SodaDetailKind.album && _related.albums.isNotEmpty) {
       shelves.add(_shelf(
@@ -1936,37 +1915,4 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     );
   }
 
-  Widget _artistCard(BuildContext context, ArtistItem artist) {
-    return Padding(
-      padding: const EdgeInsets.only(right: SodaLayout.md),
-      child: SodaPressable(
-        radius: SodaLayout.cardRadius,
-        semanticLabel: artist.name,
-        onTap: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => SodaDetailPage.artist(
-                store: store, player: player, artist: artist))),
-        child: SizedBox(
-          width: 104,
-          child: Column(
-            children: [
-              Cover(url: artist.cover, size: 92, radius: 999),
-              const SizedBox(height: SodaLayout.sm),
-              Text(
-                artist.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style:
-                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-              ),
-              Text('歌手',
-                  style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
