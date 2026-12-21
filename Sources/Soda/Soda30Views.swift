@@ -738,6 +738,12 @@ struct SodaRadioView: View {
         loading = true
         message = nil
         stationTask = Task { @MainActor in
+            defer {
+                if generation == stationGeneration {
+                    loading = false
+                    stationTask = nil
+                }
+            }
             let fetched = await candidates()
             guard !Task.isCancelled, generation == stationGeneration else { return }
             let songs = SodaRecommender.rankedSongs(
@@ -775,6 +781,12 @@ struct SodaRadioView: View {
         stationTask?.cancel()
         loading = true
         stationTask = Task { @MainActor in
+            defer {
+                if generation == stationGeneration {
+                    loading = false
+                    stationTask = nil
+                }
+            }
             let fetched = await candidates(for: kind)
             guard !Task.isCancelled, generation == stationGeneration else { return }
             let songs = SodaRecommender.rankedSongs(
@@ -828,6 +840,12 @@ struct SodaRadioView: View {
         let kind = stationKind
         stationTask?.cancel()
         stationTask = Task { @MainActor in
+            defer {
+                if generation == stationGeneration {
+                    loading = false
+                    stationTask = nil
+                }
+            }
             batch += 1
             let fetched = await candidates(for: kind)
             guard !Task.isCancelled, generation == stationGeneration,
@@ -911,7 +929,9 @@ struct SodaRadioView: View {
             downloads: library.downloads, playlists: library.playlists,
             stats: library.stats))
         for term in mood.searchTerms {
+            guard !Task.isCancelled else { break }
             let page = await SearchService.searchPage(term, page: batch % 4)
+            guard !Task.isCancelled else { break }
             songs += page.songs
         }
         return Soda30Logic.deduped(songs)
