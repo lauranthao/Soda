@@ -248,6 +248,7 @@ struct RoamView: View {
                 loadGeneration += 1
                 let generation = loadGeneration
                 loadTask?.cancel()
+                loading = false
                 await loadAndWait(generation: generation)
             }
         }
