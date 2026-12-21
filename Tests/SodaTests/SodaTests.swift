@@ -1752,3 +1752,110 @@ final class SodaIntelligenceTests: XCTestCase {
         XCTAssertGreaterThan(result[0].score, result[1].score)
     }
 }
+
+final class Soda60DetailAndCoverFlowTests: XCTestCase {
+    private func song(_ name: String, _ artist: String, album: String = "",
+                      handle: String, durationMS: Int = 0) -> Song {
+        Song(name: name, artist: artist, album: album,
+             durationMS: durationMS, platform: .local, handle: handle)
+    }
+
+    func testLibraryCoverFlowAlbumsFavouriteFirstThenLikedGroups() {
+        let liked = [
+            song("甲", "歌手一", album: "专辑一", handle: "1"),
+            song("乙", "歌手一", album: "专辑一", handle: "2"),
+            song("丙", "歌手二", album: "专辑二", handle: "3"),
+            song("丁", "歌手二", handle: "4"),
+        ]
+        let favourite = AlbumHit(id: "9", name: "专辑二", artist: "歌手二",
+                                 cover: nil, detail: "10 首")
+        let items = LibraryCoverFlowCatalog.items(
+            category: .albums, liked: liked, playlists: [], recent: [],
+            favouriteAlbums: [favourite])
+        XCTAssertEqual(items.map(\.title), ["专辑二", "专辑一"])
+        // The favourited album plays the liked copies already owned.
+        XCTAssertEqual(items.first?.playSongs.map(\.name), ["丙"])
+        XCTAssertEqual(items.last?.playSongs.count, 2)
+    }
+
+    func testLibraryCoverFlowPlaylistsLeadWithLiked() {
+        let liked = [song("甲", "歌手一", handle: "1")]
+        let playlist = Playlist(name: "我的", songs: liked)
+        let items = LibraryCoverFlowCatalog.items(
+            category: .playlists, liked: liked, playlists: [playlist],
+            recent: [], favouriteAlbums: [])
+        XCTAssertEqual(items.map(\.title), ["我喜欢的音乐", "我的"])
+    }
+
+    func testLibraryCoverFlowRecentDeduplicates() {
+        let a = song("甲", "歌手一", album: "专辑一", handle: "1")
+        let b = song("乙", "歌手一", album: "专辑一", handle: "2")
+        let items = LibraryCoverFlowCatalog.items(
+            category: .recent, liked: [], playlists: [],
+            recent: [a, b, a], favouriteAlbums: [])
+        XCTAssertEqual(items.map(\.title), ["甲", "乙"])
+    }
+
+    func testSongListFilterSearchKeepsOriginalIndex() {
+        let songs = [
+            song("Alpha", "歌手一", handle: "1"),
+            song("Beta", "歌手二", handle: "2"),
+            song("Alphabet", "歌手三", handle: "3"),
+        ]
+        let rows = SongListFilter.apply(songs, query: "alpha", sort: .original)
+        XCTAssertEqual(rows.map(\.index), [0, 2])
+    }
+
+    func testSongListFilterSortsByDurationWithoutMutating() {
+        let songs = [
+            song("长", "歌手", handle: "1", durationMS: 300_000),
+            song("短", "歌手", handle: "2", durationMS: 60_000),
+        ]
+        let rows = SongListFilter.apply(songs, query: "", sort: .duration)
+        XCTAssertEqual(rows.map(\.song.name), ["短", "长"])
+        XCTAssertEqual(songs.map(\.name), ["长", "短"])
+    }
+
+    func testDetailCatalogEPClassification() {
+        XCTAssertEqual(DetailCatalog.trackCount(detail: "12 首"), 12)
+        XCTAssertNil(DetailCatalog.trackCount(detail: ""))
+        XCTAssertTrue(DetailCatalog.isEPOrSingle(
+            AlbumHit(id: "1", name: "单曲", artist: "歌手", cover: nil, detail: "1 首")))
+        XCTAssertFalse(DetailCatalog.isEPOrSingle(
+            AlbumHit(id: "2", name: "专辑", artist: "歌手", cover: nil, detail: "10 首")))
+        XCTAssertFalse(DetailCatalog.isEPOrSingle(
+            AlbumHit(id: "3", name: "未知", artist: "歌手", cover: nil, detail: "")))
+    }
+
+    func testDetailCatalogCollaboratorsExcludeSelfAndRankByFrequency() {
+        let songs = [
+            song("甲", "主唱 / 嘉宾一", handle: "1"),
+            song("乙", "主唱 / 嘉宾一", handle: "2"),
+            song("丙", "主唱 / 嘉宾二", handle: "3"),
+            song("丁", "主唱", handle: "4"),
+        ]
+        let people = DetailCatalog.collaborators(songs: songs, excluding: "主唱")
+        XCTAssertEqual(people.map(\.name), ["嘉宾一", "嘉宾二"])
+    }
+
+    func testDetailCatalogGroupedAlbumsMarkedLocal() {
+        let songs = [
+            song("甲", "歌手", album: "专辑", handle: "1"),
+            song("乙", "歌手", album: "专辑", handle: "2"),
+        ]
+        let albums = DetailCatalog.groupedAlbums(songs: songs)
+        XCTAssertEqual(albums.count, 1)
+        XCTAssertEqual(albums.first?.detail, "2 首")
+        XCTAssertTrue(albums.first.map(DetailCatalog.isLocalAlbum) ?? false)
+    }
+
+    func testFavouriteHitsRoundTripCodable() throws {
+        let artist = ArtistHit(id: "1", name: "歌手", cover: nil, detail: "3 首")
+        let album = AlbumHit(id: "2", name: "专辑", artist: "歌手",
+                             cover: nil, detail: "10 首")
+        let artistData = try JSONEncoder().encode(artist)
+        let albumData = try JSONEncoder().encode(album)
+        XCTAssertEqual(try JSONDecoder().decode(ArtistHit.self, from: artistData), artist)
+        XCTAssertEqual(try JSONDecoder().decode(AlbumHit.self, from: albumData), album)
+    }
+}

@@ -1879,10 +1879,13 @@ class _SodaNowPageState extends State<SodaNowPage> {
                   Expanded(
                     child: QuickAction(
                       title: '封面流',
-                      detail: '翻着封面挑歌',
+                      detail: '收藏专辑、歌单与最近',
                       icon: CupertinoIcons.square_stack_3d_up_fill,
                       onTap: () =>
-                          open(CoverFlowPage(store: store, player: player)),
+                          open(CoverFlowPage(
+                            store: store,
+                            player: player,
+                            initialMode: CoverFlowMode.library)),
                     ),
                   ),
                 ],

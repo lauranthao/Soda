@@ -85,7 +85,7 @@ enum CoverFlowMath {
 
 /// Average cover colour for the dynamic backdrop, cached per
 /// cover so swiping back and forth never recomputes it.
-private final class CoverFlowColourCache {
+final class CoverFlowColourCache {
     static let shared = CoverFlowColourCache()
     private let cache = NSCache<NSString, UIColor>()
     private let context = CIContext(options: [.useSoftwareRenderer: false])
@@ -95,9 +95,19 @@ private final class CoverFlowColourCache {
     }
 
     func colour(for song: Song) async -> Color? {
-        let key = song.cover ?? song.id
+        await colour(key: song.cover ?? song.id, cover: song.cover)
+    }
+
+    /// Same average colour keyed by a bare cover reference, for
+    /// album / playlist covers that are not a song.
+    func colour(forCover cover: String?) async -> Color? {
+        guard let cover, !cover.isEmpty else { return nil }
+        return await colour(key: cover, cover: cover)
+    }
+
+    private func colour(key: String, cover: String?) async -> Color? {
         if let hit = cached(key) { return hit }
-        guard let image = await CoverCache.shared.image(for: song.cover),
+        guard let image = await CoverCache.shared.image(for: cover),
               let cg = image.cgImage else { return nil }
         let context = self.context
         let colour = await Task.detached(priority: .userInitiated) { () -> UIColor? in
@@ -122,7 +132,7 @@ private final class CoverFlowColourCache {
 
 /// Hardware-keyboard arrows for iPad: left/right step the flow,
 /// space toggles playback.
-private struct CoverFlowKeyCatcher: UIViewRepresentable {
+struct CoverFlowKeyCatcher: UIViewRepresentable {
     var onLeft: () -> Void
     var onRight: () -> Void
     var onSpace: () -> Void
@@ -160,6 +170,41 @@ private struct CoverFlowKeyCatcher: UIViewRepresentable {
     }
 }
 
+/// One cover in the flow, shared by the queue mode and the
+/// library mode so both render the same artwork treatment.
+struct CoverFlowArtwork: View {
+    let cover: String?
+    let size: CGFloat
+    var body: some View {
+        CoverImage(cover: cover, large: true)
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+    }
+}
+
+/// The reflection is the same artwork flipped under a fading
+/// mask and transformed with the cover, so side covers reflect
+/// in their own perspective instead of pasted flat.
+struct CoverFlowReflection: View {
+    let cover: String?
+    let size: CGFloat
+    var body: some View {
+        CoverFlowArtwork(cover: cover, size: size)
+            .scaleEffect(x: 1, y: -1)
+            .frame(width: size, height: size * 0.34, alignment: .top)
+            .clipped()
+            .mask(
+                LinearGradient(colors: [.black.opacity(0.55), .clear],
+                               startPoint: .top, endPoint: .bottom))
+            .opacity(0.5)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 struct CoverFlowView: View {
     @EnvironmentObject var player: Player
     @Environment(\.dismiss) var dismiss
@@ -170,6 +215,7 @@ struct CoverFlowView: View {
     @State private var dragStartOffset: Double?
     @State private var dragging = false
     @State private var showQueue = false
+    @State private var showLibraryFlow = false
     @State private var backdropColour: Color?
 
     private var songs: [Song] {
@@ -221,7 +267,14 @@ struct CoverFlowView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
                         Spacer()
-                        Color.clear.frame(width: 44, height: 44)
+                        Button { showLibraryFlow = true } label: {
+                            Image(systemName: "music.note.list")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(.white.opacity(0.14), in: Circle())
+                        }
+                        .accessibilityLabel("切换到音乐库 Cover Flow")
                     }
                     .padding(.horizontal, 16)
                     Spacer()
@@ -232,6 +285,11 @@ struct CoverFlowView: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .preferredColorScheme(.dark)
+        .fullScreenCover(isPresented: $showLibraryFlow) {
+            LibraryCoverFlowView()
+                .environmentObject(player)
+                .environmentObject(Library.shared)
+        }
         .background(CoverFlowKeyCatcher(
             onLeft: { step(-1) }, onRight: { step(1) },
             onSpace: { player.toggle() }).frame(width: 0, height: 0))
@@ -375,28 +433,11 @@ struct CoverFlowView: View {
     }
 
     private func artwork(_ song: Song, size: CGFloat) -> some View {
-        CoverImage(cover: song.cover, large: true)
-            .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+        CoverFlowArtwork(cover: song.cover, size: size)
     }
 
-    /// The reflection is the same artwork flipped under a fading
-    /// mask and transformed with the cover, so side covers reflect
-    /// in their own perspective instead of pasted flat.
     private func reflection(_ song: Song, size: CGFloat) -> some View {
-        artwork(song, size: size)
-            .scaleEffect(x: 1, y: -1)
-            .frame(width: size, height: size * 0.34, alignment: .top)
-            .clipped()
-            .mask(
-                LinearGradient(colors: [.black.opacity(0.55), .clear],
-                               startPoint: .top, endPoint: .bottom))
-            .opacity(0.5)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+        CoverFlowReflection(cover: song.cover, size: size)
     }
 
     private var info: some View {
@@ -639,5 +680,575 @@ private struct CoverFlowProgress: View {
     private func timeText(_ seconds: Double) -> String {
         let total = max(Int(seconds.rounded()), 0)
         return "\(total / 60):\(String(format: "%02d", total % 60))"
+    }
+}
+
+// MARK: - Library mode
+
+/// The second Cover Flow mode: browsing what the user owns —
+/// favourited / liked albums, their playlists and what they
+/// played recently — with the same spatial motion as the queue
+/// mode. Tapping the centred cover (or 打开) enters its detail
+/// page; 播放 starts it without leaving the flow.
+enum LibraryCoverFlowCategory: String, CaseIterable, Identifiable {
+    case albums, playlists, recent
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .albums: return "收藏专辑"
+        case .playlists: return "我的歌单"
+        case .recent: return "最近播放"
+        }
+    }
+    var emptyMessage: String {
+        switch self {
+        case .albums: return "在专辑页点收藏，或先喜欢几首歌，这里就会有专辑封面。"
+        case .playlists: return "新建或导入一个歌单，这里就会有歌单封面。"
+        case .recent: return "播几首歌，最近播放的封面会出现在这里。"
+        }
+    }
+}
+
+struct LibraryCoverFlowItem: Identifiable {
+    enum Destination {
+        case album(AlbumHit)
+        case localSongs(title: String, subtitle: String?, cover: String?, songs: [Song])
+        case liked
+        case playlist(id: String, title: String, songs: [Song])
+    }
+    let id: String
+    let title: String
+    let subtitle: String
+    let cover: String?
+    /// Songs 播放 starts, in order. Empty only for a favourited
+    /// album whose tracks have not been loaded yet; 打开 loads
+    /// them on its detail page instead of guessing here.
+    let playSongs: [Song]
+    let destination: Destination
+}
+
+/// Pure catalogue building for the library mode, kept apart
+/// from the view so the grouping rules are testable: favourited
+/// albums first, then albums grouped out of liked songs;
+/// playlists led by 我喜欢的音乐; recent songs de-duplicated.
+enum LibraryCoverFlowCatalog {
+    static func items(category: LibraryCoverFlowCategory,
+                      liked: [Song], playlists: [Playlist],
+                      recent: [Song],
+                      favouriteAlbums: [AlbumHit]) -> [LibraryCoverFlowItem] {
+        switch category {
+        case .albums: return albumItems(liked: liked, favourites: favouriteAlbums)
+        case .playlists: return playlistItems(liked: liked, playlists: playlists)
+        case .recent: return recentItems(recent: recent, liked: liked)
+        }
+    }
+
+    private static func albumKey(name: String, artist: String) -> String {
+        name.lowercased() + "|" + artist.lowercased()
+    }
+
+    private static func albumItems(liked: [Song],
+                                   favourites: [AlbumHit]) -> [LibraryCoverFlowItem] {
+        var items: [LibraryCoverFlowItem] = []
+        var seen = Set<String>()
+        for album in favourites {
+            let key = albumKey(name: album.name, artist: album.artist)
+            guard seen.insert(key).inserted else { continue }
+            let own = liked.filter {
+                albumKey(name: $0.album, artist: $0.artist) == key
+            }
+            items.append(LibraryCoverFlowItem(
+                id: "album-\(album.id)", title: album.name,
+                subtitle: album.detail.isEmpty ? album.artist
+                    : "\(album.artist) · \(album.detail)",
+                cover: album.cover, playSongs: own,
+                destination: .album(album)))
+        }
+        // Albums the user has liked songs from, in first-liked
+        // order, so the shelf is useful before anything is
+        // explicitly favourited.
+        var groups: [(key: String, songs: [Song])] = []
+        var groupIndex: [String: Int] = [:]
+        for song in liked where !song.album.isEmpty {
+            let key = albumKey(name: song.album, artist: song.artist)
+            if let i = groupIndex[key] {
+                groups[i].songs.append(song)
+            } else {
+                groupIndex[key] = groups.count
+                groups.append((key, [song]))
+            }
+        }
+        for group in groups where !seen.contains(group.key) {
+            guard let first = group.songs.first else { continue }
+            items.append(LibraryCoverFlowItem(
+                id: "liked-album-\(group.key)", title: first.album,
+                subtitle: "\(first.artist) · 喜欢里 \(group.songs.count) 首",
+                cover: group.songs.first { $0.cover != nil }?.cover,
+                playSongs: group.songs,
+                destination: .localSongs(
+                    title: first.album, subtitle: first.artist,
+                    cover: group.songs.first { $0.cover != nil }?.cover,
+                    songs: group.songs)))
+        }
+        return items
+    }
+
+    private static func playlistItems(liked: [Song],
+                                      playlists: [Playlist]) -> [LibraryCoverFlowItem] {
+        var items: [LibraryCoverFlowItem] = []
+        if !liked.isEmpty {
+            items.append(LibraryCoverFlowItem(
+                id: "liked", title: "我喜欢的音乐",
+                subtitle: "\(liked.count) 首",
+                cover: liked.first { $0.cover != nil }?.cover,
+                playSongs: liked, destination: .liked))
+        }
+        for playlist in playlists {
+            let cover = playlist.coverFile.map { Library.coverURL($0).path }
+                ?? playlist.songs.first { $0.cover != nil }?.cover
+            items.append(LibraryCoverFlowItem(
+                id: "playlist-\(playlist.id)", title: playlist.name,
+                subtitle: "\(playlist.songs.count) 首", cover: cover,
+                playSongs: playlist.songs,
+                destination: .playlist(id: playlist.id, title: playlist.name,
+                                        songs: playlist.songs)))
+        }
+        return items
+    }
+
+    private static func recentItems(recent: [Song],
+                                    liked: [Song]) -> [LibraryCoverFlowItem] {
+        var seen = Set<String>()
+        var items: [LibraryCoverFlowItem] = []
+        for song in recent where seen.insert(song.id).inserted {
+            // Detail for a recent song is its album as the user
+            // owns it (recent + liked copies), never a guess.
+            var related: [Song] = []
+            var relatedSeen = Set<String>()
+            for candidate in recent + liked
+            where candidate.album == song.album
+                && candidate.artist == song.artist
+                && relatedSeen.insert(candidate.id).inserted {
+                related.append(candidate)
+            }
+            if related.isEmpty { related = [song] }
+            items.append(LibraryCoverFlowItem(
+                id: "recent-\(song.id)", title: song.name,
+                subtitle: song.album.isEmpty ? song.artist
+                    : "\(song.artist) · \(song.album)",
+                cover: song.cover, playSongs: [song],
+                destination: .localSongs(
+                    title: song.album.isEmpty ? song.name : song.album,
+                    subtitle: song.artist, cover: song.cover,
+                    songs: related)))
+            if items.count >= 60 { break }
+        }
+        return items
+    }
+}
+
+struct LibraryCoverFlowView: View {
+    @EnvironmentObject var player: Player
+    @EnvironmentObject var library: Library
+    @Environment(\.dismiss) var dismiss
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @ObservedObject private var themeStore = ThemeStore.shared
+
+    @State private var category: LibraryCoverFlowCategory = .albums
+    @State private var offset: Double = 0
+    @State private var savedOffsets: [LibraryCoverFlowCategory: Double] = [:]
+    @State private var dragStartOffset: Double?
+    @State private var dragging = false
+    @State private var backdropColour: Color?
+    @State private var detailItem: LibraryCoverFlowItem?
+    @State private var showQueueFlow = false
+
+    private var items: [LibraryCoverFlowItem] {
+        LibraryCoverFlowCatalog.items(
+            category: category, liked: library.liked,
+            playlists: library.playlists, recent: library.recent,
+            favouriteAlbums: library.favouriteAlbums)
+    }
+
+    private var centreIndex: Int {
+        guard !items.isEmpty else { return 0 }
+        return min(max(Int(offset.rounded()), 0), items.count - 1)
+    }
+
+    private var centreItem: LibraryCoverFlowItem? {
+        items.indices.contains(centreIndex) ? items[centreIndex] : nil
+    }
+
+    private var settleAnimation: Animation? {
+        reduceMotion ? .easeOut(duration: 0.18)
+            : .spring(response: 0.45, dampingFraction: 0.82)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
+            ZStack {
+                backdrop(size: geo.size)
+                VStack(spacing: 0) {
+                    topBar
+                    categoryBar
+                        .padding(.top, 4)
+                    if items.isEmpty {
+                        emptyState
+                    } else if landscape {
+                        landscapeContent(size: geo.size)
+                    } else {
+                        portraitContent(size: geo.size)
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .preferredColorScheme(.dark)
+        .background(CoverFlowKeyCatcher(
+            onLeft: { step(-1) }, onRight: { step(1) },
+            onSpace: { playCentre() }).frame(width: 0, height: 0))
+        .fullScreenCover(isPresented: $showQueueFlow) {
+            CoverFlowView()
+                .environmentObject(player)
+                .environmentObject(library)
+        }
+        .sheet(item: $detailItem) { item in
+            NavigationStack {
+                destinationView(item)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { detailItem = nil }
+                        }
+                    }
+            }
+            .environmentObject(player)
+            .environmentObject(library)
+            .tint(sodaColor)
+        }
+        .onChange(of: category) { newValue in
+            offset = min(savedOffsets[newValue] ?? 0,
+                         Double(max(items.count - 1, 0)))
+        }
+        .onChange(of: items.count) { _ in
+            offset = min(max(offset, 0), Double(max(items.count - 1, 0)))
+        }
+        .onChange(of: centreIndex) { _ in
+            if dragging {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        }
+        .task(id: centreItem?.id) {
+            guard let item = centreItem else { return }
+            if let colour = await CoverFlowColourCache.shared
+                .colour(forCover: item.cover), centreItem?.id == item.id {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) {
+                    backdropColour = colour
+                }
+            }
+            for index in CoverFlowMath.visibleRange(offset: offset,
+                                                    count: items.count)
+            where index != centreIndex {
+                _ = await CoverCache.shared.image(for: items[index].cover)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func destinationView(_ item: LibraryCoverFlowItem) -> some View {
+        switch item.destination {
+        case .album(let album):
+            AlbumView(album: album)
+        case .localSongs(let title, let subtitle, let cover, let songs):
+            SongListView(title: title, songs: songs, cover: cover,
+                         subtitle: subtitle, albumStyle: true)
+        case .liked:
+            SongListView(title: "我喜欢的音乐", songs: library.liked,
+                         live: .liked)
+        case .playlist(let id, let title, let songs):
+            SongListView(title: title, songs: songs, live: .playlist(id))
+        }
+    }
+
+    private var topBar: some View {
+        HStack {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.white.opacity(0.14), in: Circle())
+            }
+            .accessibilityLabel("关闭 Cover Flow")
+            Spacer()
+            Text("Cover Flow")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.85))
+            Spacer()
+            Button { showQueueFlow = true } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.white.opacity(0.14), in: Circle())
+            }
+            .accessibilityLabel("切换到播放队列 Cover Flow")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    private var categoryBar: some View {
+        HStack(spacing: 8) {
+            ForEach(LibraryCoverFlowCategory.allCases) { item in
+                Button {
+                    savedOffsets[category] = offset
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) {
+                        category = item
+                    }
+                } label: {
+                    Text(item.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(category == item ? .black : .white)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 38)
+                        .background(category == item
+                                    ? AnyShapeStyle(Color.white)
+                                    : AnyShapeStyle(Color.white.opacity(0.14)),
+                                    in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(category == item ? [.isSelected] : [])
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: "rectangle.stack")
+                .font(.system(size: 44))
+                .foregroundStyle(.white.opacity(0.7))
+            Text("\(category.title)还是空的")
+                .font(.headline)
+                .foregroundStyle(.white)
+            Text(category.emptyMessage)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 40)
+            Spacer()
+        }
+    }
+
+    private func portraitContent(size: CGSize) -> some View {
+        let cover = max(96, min(size.width * 0.58,
+                                (size.height - 330) / 1.42, 320))
+        return VStack(spacing: 0) {
+            Spacer(minLength: 12)
+            flow(cover: cover, width: size.width)
+                .frame(height: cover * 1.42)
+            info().padding(.top, 10)
+            Spacer(minLength: 8)
+            actions
+                .padding(.bottom, 22)
+        }
+    }
+
+    /// Landscape is the immersive shelf: covers take the height
+    /// of the screen and the title / actions sit beside them
+    /// instead of squeezing under.
+    private func landscapeContent(size: CGSize) -> some View {
+        let cover = max(96, min((size.height - 150) / 1.42,
+                                size.width * 0.34, 340))
+        return HStack(spacing: 8) {
+            flow(cover: cover, width: size.width * 0.68)
+                .frame(width: size.width * 0.68, height: cover * 1.42)
+            VStack(alignment: .leading, spacing: 14) {
+                info(alignment: .leading)
+                actions
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, 24)
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private func flow(cover: CGFloat, width: CGFloat) -> some View {
+        ZStack {
+            ForEach(CoverFlowMath.visibleRange(offset: offset,
+                                               count: items.count),
+                    id: \.self) { index in
+                coverItem(items[index], index: index, cover: cover)
+            }
+        }
+        .frame(width: width)
+        .contentShape(Rectangle())
+        .gesture(dragGesture(cover: cover, width: width))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(category.title)，当前 \(centreItem?.title ?? "")")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: step(1)
+            case .decrement: step(-1)
+            @unknown default: break
+            }
+        }
+    }
+
+    private func coverItem(_ item: LibraryCoverFlowItem, index: Int,
+                           cover: CGFloat) -> some View {
+        let t = CoverFlowMath.transform(distance: Double(index) - offset)
+        let isCentre = index == centreIndex
+        return VStack(spacing: 6) {
+            CoverFlowArtwork(cover: item.cover, size: cover)
+                .shadow(color: .black.opacity(isCentre ? 0.45 : 0.3),
+                        radius: isCentre ? 24 : 12, y: 10)
+            CoverFlowReflection(cover: item.cover, size: cover)
+        }
+        .frame(width: cover, height: cover * 1.42, alignment: .top)
+        .scaleEffect(t.scale)
+        .rotation3DEffect(.degrees(t.rotationDegrees),
+                          axis: (x: 0, y: 1, z: 0),
+                          anchor: .center, perspective: 0.45)
+        .offset(x: t.xFactor * cover, y: t.yFactor * cover)
+        .brightness(t.brightness)
+        .opacity(t.opacity)
+        .zIndex(t.zIndex)
+        .accessibilityLabel("\(item.title)，\(item.subtitle)")
+        .accessibilityAddTraits(isCentre ? [.isSelected] : [])
+    }
+
+    private func info(alignment: HorizontalAlignment = .center) -> some View {
+        VStack(alignment: alignment, spacing: 3) {
+            Text(centreItem?.title ?? "")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .multilineTextAlignment(alignment == .center ? .center : .leading)
+            Text(centreItem?.subtitle ?? "")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.75))
+                .lineLimit(1)
+            Text(items.isEmpty ? "" : "\(centreIndex + 1) / \(items.count)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.white.opacity(0.55))
+        }
+        .padding(.horizontal, alignment == .center ? 32 : 0)
+        .id(centreItem?.id)
+        .transition(.opacity)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2),
+                   value: centreItem?.id)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            Button { playCentre() } label: {
+                Label("播放", systemImage: "play.fill")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 22)
+                    .frame(minHeight: 48)
+                    .background(.white, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(centreItem?.playSongs.isEmpty ?? true)
+            .opacity((centreItem?.playSongs.isEmpty ?? true) ? 0.45 : 1)
+            Button {
+                if let centreItem { detailItem = centreItem }
+            } label: {
+                Label("打开", systemImage: "chevron.right")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 22)
+                    .frame(minHeight: 48)
+                    .background(.white.opacity(0.16), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func backdrop(size: CGSize) -> some View {
+        let base = backdropColour ?? themeStore.palette.accent
+        return ZStack {
+            LinearGradient(colors: [base.opacity(0.85),
+                                    base.opacity(0.45),
+                                    Color.black.opacity(0.92)],
+                           startPoint: .top, endPoint: .bottom)
+            if let item = centreItem {
+                CoverImage(cover: item.cover, large: true)
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .blur(radius: 70)
+                    .opacity(0.5)
+                    .scaleEffect(1.25)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.45),
+                               value: item.id)
+            }
+            RadialGradient(colors: [.clear, .black.opacity(0.45)],
+                           center: .center,
+                           startRadius: size.width * 0.35,
+                           endRadius: size.width * 0.95)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func dragGesture(cover: CGFloat, width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if dragStartOffset == nil {
+                    dragStartOffset = offset
+                    dragging = true
+                }
+                guard let start = dragStartOffset else { return }
+                let spacing = cover * CoverFlowMath.spacingFactor
+                let raw = start - Double(value.translation.width / spacing)
+                offset = CoverFlowMath.rubberBanded(raw, count: items.count)
+            }
+            .onEnded { value in
+                let start = dragStartOffset ?? offset
+                dragStartOffset = nil
+                dragging = false
+                let spacing = cover * CoverFlowMath.spacingFactor
+                if abs(value.translation.width) < 8,
+                   abs(value.translation.height) < 8 {
+                    let dx = Double((value.location.x - width / 2) / spacing)
+                    let tapped = min(max(Int((offset + dx).rounded()), 0),
+                                     items.count - 1)
+                    if tapped == centreIndex && offset == Double(tapped) {
+                        detailItem = centreItem
+                    } else {
+                        settle(to: tapped)
+                    }
+                    return
+                }
+                let projected = start
+                    - Double(value.predictedEndTranslation.width / spacing)
+                settle(to: CoverFlowMath.snapTarget(
+                    offset: offset, projectedOffset: projected,
+                    count: items.count))
+            }
+    }
+
+    private func step(_ delta: Int) {
+        guard !items.isEmpty else { return }
+        settle(to: min(max(centreIndex + delta, 0), items.count - 1))
+    }
+
+    private func settle(to target: Int) {
+        guard items.indices.contains(target) else { return }
+        withAnimation(settleAnimation) { offset = Double(target) }
+    }
+
+    private func playCentre() {
+        guard let item = centreItem, let first = item.playSongs.first
+        else { return }
+        player.shuffle = false
+        if category == .recent {
+            player.play(first, in: library.recent)
+        } else {
+            player.play(first, in: item.playSongs)
+        }
     }
 }

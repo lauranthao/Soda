@@ -40,6 +40,10 @@ struct LibraryView: View {
         var id: String { rawValue }
     }
     @State private var route: LibraryRoute?
+    @State private var showCoverFlow = false
+    /// Playlist awaiting the delete confirmation; swipe and the
+    /// context menu both land here instead of deleting at once.
+    @State private var pendingDeletePlaylist: Playlist?
     var body: some View {
         NavigationStack {
             List {
@@ -107,6 +111,9 @@ struct LibraryView: View {
                                 coverTargetID = playlist.id
                                 showCoverPicker = true
                             } label: { Label("更换封面", systemImage: "photo") }
+                            Button(role: .destructive) {
+                                pendingDeletePlaylist = playlist
+                            } label: { Label("删除歌单", systemImage: "trash") }
                             if playlist.coverFile != nil {
                                 Button(role: .destructive) {
                                     library.clearPlaylistCover(playlist.id)
@@ -115,8 +122,12 @@ struct LibraryView: View {
                         }
                     }
                     .onDelete { offsets in
-                        let ids = offsets.map { library.playlists[$0].id }
-                        ids.forEach { library.deletePlaylist($0) }
+                        // Deleting a playlist is not undoable, so
+                        // the swipe asks first like every other
+                        // delete in the app.
+                        if let first = offsets.first {
+                            pendingDeletePlaylist = library.playlists[first]
+                        }
                     }
                 } header: {
                     SodaSectionHeader(title: "我的歌单", subtitle: library.playlists.isEmpty ? "从这里开始整理" : "共 \(library.playlists.count) 个，长按换封面，左滑删除")
@@ -173,6 +184,35 @@ struct LibraryView: View {
             }
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showCoverFlow = true } label: {
+                        Image(systemName: "rectangle.stack")
+                    }
+                    .accessibilityLabel("Cover Flow 浏览音乐库")
+                }
+            }
+            .fullScreenCover(isPresented: $showCoverFlow) {
+                LibraryCoverFlowView()
+                    .environmentObject(player)
+                    .environmentObject(library)
+            }
+            .confirmationDialog(
+                "删除歌单「\(pendingDeletePlaylist?.name ?? "")」？",
+                isPresented: Binding(
+                    get: { pendingDeletePlaylist != nil },
+                    set: { if !$0 { pendingDeletePlaylist = nil } }),
+                titleVisibility: .visible) {
+                Button("删除歌单", role: .destructive) {
+                    if let pendingDeletePlaylist {
+                        library.deletePlaylist(pendingDeletePlaylist.id)
+                    }
+                    pendingDeletePlaylist = nil
+                }
+                Button("取消", role: .cancel) { pendingDeletePlaylist = nil }
+            } message: {
+                Text("歌单里的歌曲记录会一起移除，已下载的本地文件不受影响。")
+            }
             // navigationDestination(item:) is iOS 17; deployment is
             // iOS 16, so drive the same single push with isPresented.
             .navigationDestination(isPresented: Binding(
@@ -393,14 +433,77 @@ struct LibraryView: View {
     }
 }
 
+/// In-list search + sort for detail pages, pure so the rules
+/// are testable: query matches title / artist / album, sorting
+/// never mutates the stored order (editing uses stored order).
+enum SongListFilter {
+    enum Sort: String, CaseIterable, Identifiable {
+        case original, title, artist, duration
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .original: return "默认顺序"
+            case .title: return "按歌名"
+            case .artist: return "按歌手"
+            case .duration: return "按时长"
+            }
+        }
+    }
+
+    struct Row {
+        var index: Int
+        var song: Song
+    }
+
+    /// Filtered + sorted rows carrying their original index, so
+    /// an album keeps its real track numbers while searching.
+    static func apply(_ songs: [Song], query: String,
+                      sort: Sort) -> [Row] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        var rows = Array(songs.enumerated()).map {
+            Row(index: $0.offset, song: $0.element)
+        }
+        if !needle.isEmpty {
+            rows = rows.filter {
+                $0.song.name.lowercased().contains(needle)
+                    || $0.song.artist.lowercased().contains(needle)
+                    || $0.song.album.lowercased().contains(needle)
+            }
+        }
+        switch sort {
+        case .original:
+            break
+        case .title:
+            rows.sort { $0.song.name.localizedStandardCompare($1.song.name) == .orderedAscending }
+        case .artist:
+            rows.sort {
+                let byArtist = $0.song.artist.localizedStandardCompare($1.song.artist)
+                if byArtist != .orderedSame { return byArtist == .orderedAscending }
+                return $0.song.name.localizedStandardCompare($1.song.name) == .orderedAscending
+            }
+        case .duration:
+            rows.sort { $0.song.durationMS < $1.song.durationMS }
+        }
+        return rows
+    }
+}
+
 struct SongListView: View {
     @Environment(\.sodaPalette) private var sodaPalette
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
     @State private var downloading = false
     @State private var downloadDone = 0
     @State private var downloadTotal = 0
     @State private var message: String?
+    @State private var query = ""
+    @State private var sort: SongListFilter.Sort = .original
+    @State private var editing = false
+    @State private var showRename = false
+    @State private var renameText = ""
+    @State private var showDeleteConfirm = false
     let title: String; let songs: [Song]
     // Library-backed lists must read current library data, not
     // the snapshot captured when the row was tapped: unliking or
@@ -432,23 +535,93 @@ struct SongListView: View {
     var circular = false
     var albumStyle = false
     var loadingMore = false
+    /// Favourite toggle shown under the hero actions (artist /
+    /// album / remote playlist). Nil hides it; local playlists
+    /// are already owned, so they edit instead of favouriting.
+    struct FavouriteAction {
+        var isOn: Bool
+        var label: String
+        var toggle: () -> Void
+    }
+    var favourite: FavouriteAction? = nil
+    /// Ranked hot songs above the full list (artist page).
+    var featuredTitle: String? = nil
+    var featuredSongs: [Song] = []
+    /// Extra sections under the songs (albums row, related
+    /// albums, similar artists). Hidden while searching so the
+    /// results stay the whole page.
+    var trailing: AnyView? = nil
+
+    private var isOwnPlaylist: Bool {
+        if case .playlist = live { return true }
+        return false
+    }
+    /// Editing is only for lists the user owns. Remote detail
+    /// pages (artist / album / shared playlist) have no edit
+    /// affordance at all, and a filtered or sorted view cannot
+    /// edit because its rows no longer map to stored positions.
+    private var canEdit: Bool {
+        live != nil && query.isEmpty && sort == .original
+    }
+    private var rows: [SongListFilter.Row] {
+        SongListFilter.apply(liveSongs, query: query, sort: sort)
+    }
+    private var isFiltering: Bool {
+        !query.trimmingCharacters(in: .whitespaces).isEmpty || sort != .original
+    }
+    private var totalDurationText: String {
+        let minutes = liveSongs.reduce(0) { $0 + $1.durationMS } / 60000
+        guard minutes > 0 else { return "" }
+        return minutes >= 60 ? " · \(minutes / 60) 小时 \(minutes % 60) 分钟"
+            : " · \(minutes) 分钟"
+    }
+
     var body: some View {
         Group {
             if liveSongs.isEmpty {
                 SodaEmptyState(title: "还没有歌曲", icon: "music.note", message: "收藏或添加歌曲后会出现在这里。").frame(maxHeight: .infinity)
             } else {
+                let currentRows = rows
+                let currentSongs = currentRows.map(\.song)
                 List {
                     Section {
                         DetailHero(cover: cover ?? liveSongs.first?.cover, title: displayTitle,
                                    subtitle: subtitle,
-                                   metadata: "\(liveSongs.count) 首歌曲",
+                                   metadata: "\(liveSongs.count) 首歌曲\(totalDurationText)",
                                    circular: circular) {
-                            PlayShuffleActions(songs: liveSongs)
+                            VStack(spacing: SodaSpacing.sm) {
+                                PlayShuffleActions(songs: liveSongs)
+                                if let favourite {
+                                    Button(action: favourite.toggle) {
+                                        Label(favourite.label,
+                                              systemImage: favourite.isOn ? "heart.fill" : "heart")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(favourite.isOn ? sodaAccentText : .primary)
+                                            .frame(maxWidth: .infinity)
+                                            .frame(minHeight: SodaLayout.touchTarget)
+                                            .background(Color.primary.opacity(0.05), in: Capsule())
+                                            .overlay(Capsule().strokeBorder(
+                                                Color.primary.opacity(0.08), lineWidth: 0.5))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(favourite.isOn ? [.isSelected] : [])
+                                }
+                            }
                         }
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets())
                     }
                     .listRowBackground(Color.clear)
+                    if liveSongs.count >= 8 {
+                        Section {
+                            searchSortBar
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: 0, leading: SodaLayout.inset,
+                                                          bottom: SodaSpacing.sm,
+                                                          trailing: SodaLayout.inset))
+                        }
+                        .listRowBackground(Color.clear)
+                    }
                     if downloading {
                         Section {
                             let current = max(0, liveSongs.compactMap { player.downloadProgress[$0.id] }.first ?? 0)
@@ -468,19 +641,61 @@ struct SongListView: View {
                         }
                         .listRowBackground(Color.clear)
                     }
+                    if !isFiltering, let featuredTitle, !featuredSongs.isEmpty {
+                        Section {
+                            SodaSectionHeader(title: featuredTitle,
+                                              subtitle: "点一首直接播放")
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: SodaSpacing.md, leading: SodaLayout.inset,
+                                                          bottom: SodaSpacing.sm, trailing: SodaLayout.inset))
+                            ForEach(Array(featuredSongs.enumerated()),
+                                    id: \.offset) { i, song in
+                                SongRow(song: song, list: featuredSongs, index: i + 1)
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                    }
                     Section {
-                        SodaSectionHeader(title: albumStyle ? "曲目" : "歌曲", subtitle: "共 \(liveSongs.count) 首，点一首直接播放")
+                        SodaSectionHeader(title: albumStyle ? "曲目" : "歌曲",
+                                          subtitle: isFiltering
+                                            ? "找到 \(currentRows.count) 首"
+                                            : "共 \(liveSongs.count) 首，点一首直接播放")
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: SodaSpacing.md, leading: SodaLayout.inset,
                                                       bottom: SodaSpacing.sm, trailing: SodaLayout.inset))
-                        if albumStyle {
-                            ForEach(Array(liveSongs.enumerated()),
-                                    id: \.offset) { i, song in
-                                SongRow(song: song, list: liveSongs, index: i + 1)
+                        if currentRows.isEmpty {
+                            SodaEmptyState(title: "没有匹配的歌曲", icon: "magnifyingglass",
+                                           message: "换个关键词试试。")
+                                .listRowSeparator(.hidden)
+                        }
+                        // Reorder handles only where a stored
+                        // order exists (an owned playlist);
+                        // liked / recent edit by removal only.
+                        if isOwnPlaylist {
+                            ForEach(currentRows, id: \.index) { row in
+                                SongRow(song: row.song,
+                                        list: currentSongs,
+                                        index: albumStyle ? row.index + 1 : nil)
+                                    .allowsHitTesting(!editing)
+                            }
+                            .onDelete { offsets in
+                                guard editing, canEdit else { return }
+                                deleteRows(at: offsets)
+                            }
+                            .onMove { source, destination in
+                                guard editing, canEdit else { return }
+                                moveRows(from: source, to: destination)
                             }
                         } else {
-                            ForEach(Array(liveSongs.enumerated()), id: \.offset) { _, song in
-                                SongRow(song: song, list: liveSongs)
+                            ForEach(currentRows, id: \.index) { row in
+                                SongRow(song: row.song,
+                                        list: currentSongs,
+                                        index: albumStyle ? row.index + 1 : nil)
+                                    .allowsHitTesting(!editing)
+                            }
+                            .onDelete { offsets in
+                                guard editing, canEdit else { return }
+                                deleteRows(at: offsets)
                             }
                         }
                     }
@@ -495,10 +710,20 @@ struct SongListView: View {
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                     }
+                    if !isFiltering, let trailing {
+                        Section {
+                            trailing
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: SodaSpacing.lg, leading: 0,
+                                                          bottom: SodaSpacing.sm, trailing: 0))
+                        }
+                        .listRowBackground(Color.clear)
+                    }
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }.listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .environment(\.editMode, .constant(editing ? .active : .inactive))
             }
         }
         .themeBackground()
@@ -507,23 +732,136 @@ struct SongListView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if albumStyle {
+                    if canEdit {
+                        Button {
+                            withAnimation { editing.toggle() }
+                        } label: {
+                            Label(editing ? "完成编辑" : "编辑歌曲",
+                                  systemImage: editing ? "checkmark" : "pencil")
+                        }
+                    }
+                    if isOwnPlaylist {
+                        Button {
+                            renameText = displayTitle
+                            showRename = true
+                        } label: { Label("重命名歌单", systemImage: "textformat") }
+                    }
+                    if albumStyle, live == nil {
                         Button {
                             library.addPlaylist(name: displayTitle, songs: liveSongs)
                             message = "整张专辑已收藏到我的歌单"
-                        } label: { Label("收藏整张专辑", systemImage: "heart") }
+                        } label: { Label("收藏整张专辑到歌单", systemImage: "heart") }
                     }
                     Button { batchDownload() } label: {
                         Label(downloading ? "下载中 \(downloadDone)/\(downloadTotal) · \(downloadTotal > 0 ? Int(Double(downloadDone) / Double(downloadTotal) * 100) : 0)%" : "批量下载全部",
                               systemImage: "arrow.down.circle")
                     }.disabled(downloading)
+                    if isOwnPlaylist {
+                        Divider()
+                        Button(role: .destructive) {
+                            showDeleteConfirm = true
+                        } label: { Label("删除歌单", systemImage: "trash") }
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
+        }
+        .alert("重命名歌单", isPresented: $showRename) {
+            TextField("歌单名", text: $renameText)
+            Button("取消", role: .cancel) {}
+            Button("保存") {
+                if case .playlist(let id) = live {
+                    library.renamePlaylist(id, to: renameText)
+                }
+            }
+        }
+        .confirmationDialog("删除歌单「\(displayTitle)」？",
+                            isPresented: $showDeleteConfirm,
+                            titleVisibility: .visible) {
+            Button("删除歌单", role: .destructive) {
+                if case .playlist(let id) = live {
+                    library.deletePlaylist(id)
+                }
+                dismiss()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("歌单里的歌曲记录会一起移除，已下载的本地文件不受影响。")
         }
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
         } message: { Text(message ?? "") }
+        .onChange(of: query) { _ in if editing { editing = false } }
+        .onChange(of: sort) { _ in if editing { editing = false } }
     }
+
+    private var searchSortBar: some View {
+        HStack(spacing: SodaSpacing.sm) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                TextField("在列表里搜索", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜索")
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: SodaLayout.touchTarget)
+            .background(Color.primary.opacity(0.05), in: Capsule())
+            Menu {
+                ForEach(SongListFilter.Sort.allCases) { option in
+                    Button {
+                        sort = option
+                    } label: {
+                        if sort == option {
+                            Label(option.title, systemImage: "checkmark")
+                        } else {
+                            Text(option.title)
+                        }
+                    }
+                }
+            } label: {
+                Label(sort == .original ? "排序" : sort.title,
+                      systemImage: "arrow.up.arrow.down")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: SodaLayout.touchTarget)
+                    .background(Color.primary.opacity(0.05), in: Capsule())
+            }
+            .accessibilityLabel("排序方式，当前\(sort.title)")
+        }
+    }
+
+    private func deleteRows(at offsets: IndexSet) {
+        switch live {
+        case .playlist(let id):
+            library.removeFromPlaylist(id, at: offsets)
+        case .liked:
+            // Removing from 我喜欢 is unliking, by song identity.
+            let songs = offsets.map { liveSongs[$0] }
+            songs.forEach { library.toggleLike($0) }
+        case .recent:
+            library.removeRecent(at: offsets)
+        case nil:
+            break
+        }
+    }
+
+    private func moveRows(from source: IndexSet, to destination: Int) {
+        // Only an owned playlist has a stored order worth
+        // rearranging; liked / recent order is by time.
+        if case .playlist(let id) = live {
+            library.moveInPlaylist(id, from: source, to: destination)
+        }
+    }
+
     private func batchDownload() {
         let pending = liveSongs.filter { song in
             song.localFile == nil && !library.downloads.contains { $0.id == song.id }
@@ -765,8 +1103,21 @@ struct MiniPlayer: View {
                 .padding(.bottom, 3)
         }
         .simultaneousGesture(DragGesture(minimumDistance: 8).onEnded { value in
-            if value.translation.height < -24 { open() }
+            // Up opens the player; a clear sideways swipe steps
+            // the queue without opening anything.
+            if value.translation.height < -24,
+               abs(value.translation.height) > abs(value.translation.width) {
+                open()
+            } else if value.translation.width < -56,
+                      abs(value.translation.width) > abs(value.translation.height) {
+                player.next()
+            } else if value.translation.width > 56,
+                      abs(value.translation.width) > abs(value.translation.height) {
+                player.previous()
+            }
         })
+        .accessibilityAction(named: "下一首") { player.next() }
+        .accessibilityAction(named: "上一首") { player.previous() }
     }
 }
 

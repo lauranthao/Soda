@@ -17,6 +17,10 @@ final class Library: ObservableObject {
     @Published var playHours: [String: Int] = [:]
     /// Dated play entries for Memories, newest last, capped.
     @Published var playHistory: [PlayHistoryEntry] = []
+    /// Favourited artists / albums from their detail pages.
+    /// Absent in older stores, which decode as empty.
+    @Published var favouriteArtists: [ArtistHit] = []
+    @Published var favouriteAlbums: [AlbumHit] = []
     @Published var saveError: String?
     private var todayKey: String = ""
 
@@ -29,17 +33,20 @@ final class Library: ObservableObject {
         var recent: [Song] = []; var downloads: [Song] = []
         var stats: [PlayStat]?; var todayPlays: Int?; var todayKey: String?; var playDays: [String: Int]?
         var playHours: [String: Int]?; var playHistory: [PlayHistoryEntry]?
+        var favouriteArtists: [ArtistHit]?; var favouriteAlbums: [AlbumHit]?
         enum CodingKeys: String, CodingKey {
             case liked, playlists, recent, downloads, stats, todayPlays, todayKey, playDays
-            case playHours, playHistory
+            case playHours, playHistory, favouriteArtists, favouriteAlbums
         }
         init(liked: [Song], playlists: [Playlist], recent: [Song], downloads: [Song],
              stats: [PlayStat]?, todayPlays: Int?, todayKey: String?, playDays: [String: Int]?,
-             playHours: [String: Int]? = nil, playHistory: [PlayHistoryEntry]? = nil) {
+             playHours: [String: Int]? = nil, playHistory: [PlayHistoryEntry]? = nil,
+             favouriteArtists: [ArtistHit]? = nil, favouriteAlbums: [AlbumHit]? = nil) {
             self.liked = liked; self.playlists = playlists; self.recent = recent
             self.downloads = downloads; self.stats = stats; self.todayPlays = todayPlays
             self.todayKey = todayKey; self.playDays = playDays
             self.playHours = playHours; self.playHistory = playHistory
+            self.favouriteArtists = favouriteArtists; self.favouriteAlbums = favouriteAlbums
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -53,6 +60,8 @@ final class Library: ObservableObject {
             playDays = try c.decodeIfPresent([String: Int].self, forKey: .playDays)
             playHours = try c.decodeIfPresent([String: Int].self, forKey: .playHours)
             playHistory = try c.decodeIfPresent([PlayHistoryEntry].self, forKey: .playHistory)
+            favouriteArtists = try c.decodeIfPresent([ArtistHit].self, forKey: .favouriteArtists)
+            favouriteAlbums = try c.decodeIfPresent([AlbumHit].self, forKey: .favouriteAlbums)
         }
     }
     init() {
@@ -62,12 +71,14 @@ final class Library: ObservableObject {
             likedIDs = Set(s.liked.map(\.id))
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
             playHours = s.playHours ?? [:]; playHistory = s.playHistory ?? []
+            favouriteArtists = s.favouriteArtists ?? []; favouriteAlbums = s.favouriteAlbums ?? []
         } else if let bak = try? Data(contentsOf: file.appendingPathExtension("bak")),
                   let s = try? JSONDecoder().decode(Store.self, from: bak) {
             liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
             likedIDs = Set(s.liked.map(\.id))
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
             playHours = s.playHours ?? [:]; playHistory = s.playHistory ?? []
+            favouriteArtists = s.favouriteArtists ?? []; favouriteAlbums = s.favouriteAlbums ?? []
             saveError = "资料文件损坏，已从备份恢复。"
         } else {
             // Never let the next save overwrite a library that
@@ -79,7 +90,7 @@ final class Library: ObservableObject {
         }
     }
     func save() {
-        let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey, playDays: playDays, playHours: playHours, playHistory: playHistory)
+        let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey, playDays: playDays, playHours: playHours, playHistory: playHistory, favouriteArtists: favouriteArtists, favouriteAlbums: favouriteAlbums)
         do {
             let data = try JSONEncoder().encode(s)
             let backup = file.appendingPathExtension("bak")
@@ -151,6 +162,49 @@ final class Library: ObservableObject {
             try? FileManager.default.removeItem(at: Self.coverURL(cover))
         }
         playlists.removeAll { $0.id == id }; save()
+    }
+    func isFavouriteArtist(_ id: String) -> Bool {
+        favouriteArtists.contains { $0.id == id }
+    }
+    func toggleFavouriteArtist(_ artist: ArtistHit) {
+        if isFavouriteArtist(artist.id) {
+            favouriteArtists.removeAll { $0.id == artist.id }
+        } else {
+            favouriteArtists.insert(artist, at: 0)
+        }
+        save()
+    }
+    func isFavouriteAlbum(_ id: String) -> Bool {
+        favouriteAlbums.contains { $0.id == id }
+    }
+    func toggleFavouriteAlbum(_ album: AlbumHit) {
+        if isFavouriteAlbum(album.id) {
+            favouriteAlbums.removeAll { $0.id == album.id }
+        } else {
+            favouriteAlbums.insert(album, at: 0)
+        }
+        save()
+    }
+    /// Playlist editing from its detail page. Only playlists the
+    /// user owns reach these; remote detail pages never offer
+    /// editing, so there is nothing to guard against here beyond
+    /// the id lookup.
+    func renamePlaylist(_ id: String, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let i = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[i].name = trimmed; save()
+    }
+    func removeFromPlaylist(_ id: String, at offsets: IndexSet) {
+        guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[i].songs.remove(atOffsets: offsets); save()
+    }
+    func moveInPlaylist(_ id: String, from source: IndexSet, to destination: Int) {
+        guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[i].songs.move(fromOffsets: source, toOffset: destination); save()
+    }
+    func removeRecent(at offsets: IndexSet) {
+        recent.remove(atOffsets: offsets); save()
     }
     static func coverURL(_ name: String) -> URL {
         // File name only, so an imported cover reference can never

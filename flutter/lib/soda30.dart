@@ -1399,6 +1399,10 @@ abstract final class Backup30 {
           .toList(),
       'playCounts': store.playCounts,
       'playedSongs': store.playedSongs.map((k, v) => MapEntry(k, clean(v))),
+      'favoriteArtists': store.favoriteArtists.map((a) => a.toJson()).toList(),
+      'favoriteAlbums': store.favoriteAlbums.map((a) => a.toJson()).toList(),
+      'favoritePlaylists':
+          store.favoritePlaylists.map((a) => a.toJson()).toList(),
       'premium': data.toJson(),
     };
     final encodedPayload = jsonEncode(payload);
@@ -1559,6 +1563,29 @@ abstract final class Backup30 {
         }
       }
     }
+    List<T> catalog<T>(dynamic v, T Function(Map<String, dynamic>) parse) {
+      if (v is! List) return const [];
+      return [
+        for (final e in v)
+          if (e is Map) parse(Map<String, dynamic>.from(e)),
+      ];
+    }
+
+    for (final artist in catalog(j['favoriteArtists'], ArtistItem.fromJson)) {
+      if (artist.id.isNotEmpty && !store.isFavoriteArtist(artist)) {
+        store.favoriteArtists.add(artist);
+      }
+    }
+    for (final album in catalog(j['favoriteAlbums'], AlbumItem.fromJson)) {
+      if (album.id.isNotEmpty && !store.isFavoriteAlbum(album)) {
+        store.favoriteAlbums.add(album);
+      }
+    }
+    for (final item in catalog(j['favoritePlaylists'], PlaylistItem.fromJson)) {
+      if (item.id.isNotEmpty && !store.isFavoritePlaylist(item)) {
+        store.favoritePlaylists.add(item);
+      }
+    }
     if (j['premium'] is Map) {
       final incoming = Soda30Data.fresh()..applyJson(j['premium']);
       data.dislikedIds.addAll(incoming.dislikedIds);
@@ -1707,6 +1734,7 @@ Widget soda30SongRows(
         SongRow(
           song: songs[i],
           playing: player.current?.id == songs[i].id,
+          equalizerPlaying: player.playing,
           liked: store.isLiked(songs[i]),
           onLike: () => store.toggleLiked(songs[i]),
           onTap: () {

@@ -339,10 +339,15 @@ struct PlayerView: View {
     @State private var comments: [SongComment] = []
     @State private var commentsLoading = false
     @ObservedObject private var themeStore = ThemeStore.shared
-    // Backdrop glow follows the theme accent, never the cover.
+    // Backdrop glow follows the theme accent; the cover
+    // wash sits under it (see coverBackdrop).
     private var backdropPrimary: Color { themeStore.palette.accent }
     private var backdropSecondary: Color { themeStore.palette.accentDeep }
     @State private var backdropDrift = false
+    /// Average colour of the current cover, cross-faded on
+    /// track change so the backdrop follows the artwork
+    /// smoothly instead of snapping or staying theme-only.
+    @State private var coverBackdropColour: Color?
     @AppStorage("soda.playerStyle") private var playerStyleRaw = PlayerStyle.classic.rawValue
     @ObservedObject private var systemVolume = SystemVolume.shared
     @State private var knobWriter = VolumeWriteBridge.Writer()
@@ -485,6 +490,7 @@ struct PlayerView: View {
             } else {
             ThemeBackdrop()
                 .frame(width: size.width, height: size.height)
+            coverBackdrop(size: size)
             backdropFlowLight(size: size)
             LinearGradient(
                 stops: [
@@ -498,9 +504,49 @@ struct PlayerView: View {
         .frame(width: size.width, height: size.height)
         .clipped()
         .ignoresSafeArea()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3),
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.55),
                    value: player.current?.id)
         .accessibilityHidden(true)
+    }
+
+    /// Dynamic cover backdrop: the artwork itself, heavily
+    /// blurred, under its own average-colour wash. Keyed by
+    /// song id with an ease so a track change dissolves from
+    /// one cover to the next; the colour is cached per cover,
+    /// so skipping back is instant. Reduce Motion keeps the
+    /// colour but drops the dissolve.
+    @ViewBuilder
+    private func coverBackdrop(size: CGSize) -> some View {
+        if let song = player.current {
+            ZStack {
+                CoverImage(cover: song.cover, large: true)
+                    .frame(width: size.width, height: size.height)
+                    .clipped()
+                    .blur(radius: 80)
+                    .opacity(0.55)
+                    .scaleEffect(1.3)
+                LinearGradient(
+                    colors: [(coverBackdropColour ?? backdropPrimary)
+                                .opacity(0.55),
+                             Color.black.opacity(0.55)],
+                    startPoint: .top, endPoint: .bottom)
+            }
+            .frame(width: size.width, height: size.height)
+            .clipped()
+            .id(song.id)
+            .transition(.opacity)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.6),
+                       value: song.id)
+            .task(id: song.id) {
+                if let colour = await CoverFlowColourCache.shared
+                    .colour(for: song), player.current?.id == song.id {
+                    withAnimation(reduceMotion ? nil
+                                  : .easeInOut(duration: 0.6)) {
+                        coverBackdropColour = colour
+                    }
+                }
+            }
+        }
     }
 
     private var backdropShouldDrift: Bool {
@@ -816,7 +862,8 @@ struct PlayerView: View {
                 Spacer()
             }
             HStack {
-                Text("继续播放")
+                Text(player.queue.isEmpty ? "继续播放"
+                     : "继续播放 · \(player.queue.count) 首")
                     .font(.title3.bold()).tracking(-0.4)
                     .foregroundStyle(.white)
                 Spacer()

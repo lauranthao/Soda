@@ -1,10 +1,13 @@
 part of 'main.dart';
 
 // Soda Cover Flow (Android + Windows): the same spatial cover
-// browser as iOS. One fractional offset drives every cover's 3D
-// rotation, perspective, scale, translation, opacity, brightness
-// and stacking order continuously; only a window around the
-// centre is built, so queue size does not change the frame cost.
+// browser as iOS, in two modes since Soda 6.0 — the playing
+// queue, and the music library (favourite albums, favourite
+// playlists, recent albums). One fractional offset drives every
+// cover's 3D rotation, perspective, scale, translation, opacity,
+// brightness and stacking order continuously; only a window
+// around the centre is built, so list size does not change the
+// frame cost.
 
 class CoverFlowTransform {
   const CoverFlowTransform({
@@ -103,12 +106,10 @@ abstract final class CoverFlowColour {
     try {
       final Uint8List bytes;
       if (url.startsWith('http')) {
-        final response = await http
-            .get(Uri.parse(url), headers: const {
-              'User-Agent':
-                  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
-            })
-            .timeout(const Duration(seconds: 10));
+        final response = await http.get(Uri.parse(url), headers: const {
+          'User-Agent':
+              'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+        }).timeout(const Duration(seconds: 10));
         if (response.statusCode < 200 || response.statusCode >= 300) {
           return null;
         }
@@ -117,8 +118,8 @@ abstract final class CoverFlowColour {
         bytes = await File(url).readAsBytes();
       }
       // Decode straight to 1x1: the codec averages the frame.
-      final codec = await instantiateImageCodec(bytes,
-          targetWidth: 1, targetHeight: 1);
+      final codec =
+          await instantiateImageCodec(bytes, targetWidth: 1, targetHeight: 1);
       final frame = await codec.getNextFrame();
       final data =
           await frame.image.toByteData(format: ImageByteFormat.rawRgba);
@@ -136,10 +137,18 @@ abstract final class CoverFlowColour {
 }
 
 class CoverFlowPage extends StatefulWidget {
-  const CoverFlowPage({super.key, required this.store, required this.player});
+  const CoverFlowPage({
+    super.key,
+    required this.store,
+    required this.player,
+    this.initialMode = CoverFlowMode.queue,
+    this.initialCategory = CoverFlowLibraryCategory.albums,
+  });
 
   final Store store;
   final PlayerCtl player;
+  final CoverFlowMode initialMode;
+  final CoverFlowLibraryCategory initialCategory;
 
   @override
   State<CoverFlowPage> createState() => _CoverFlowPageState();
@@ -148,19 +157,24 @@ class CoverFlowPage extends StatefulWidget {
 class _CoverFlowPageState extends State<CoverFlowPage>
     with SingleTickerProviderStateMixin {
   late final AnimationController _settle;
+  late CoverFlowMode _mode;
+  late CoverFlowLibraryCategory _category;
   double _offset = 0;
   bool _dragging = false;
   bool _settlingToPlay = false;
   double? _scrubValue;
-  Color? _backdropColour;
-  String? _colourSongId;
   final FocusNode _focus = FocusNode();
+
+  bool get _isQueue => _mode == CoverFlowMode.queue;
 
   List<Song> get _songs => widget.player.queue.isNotEmpty
       ? widget.player.queue
-      : (widget.player.current == null
-          ? const []
-          : [widget.player.current!]);
+      : (widget.player.current == null ? const [] : [widget.player.current!]);
+
+  List<CoverFlowLibraryItem> get _libraryItems =>
+      soda60LibraryItems(widget.store, _category);
+
+  int get _count => _isQueue ? _songs.length : _libraryItems.length;
 
   int get _currentIndex {
     final current = widget.player.current;
@@ -170,23 +184,29 @@ class _CoverFlowPageState extends State<CoverFlowPage>
   }
 
   int get _centreIndex {
-    if (_songs.isEmpty) return 0;
-    return _offset.round().clamp(0, _songs.length - 1);
+    if (_count == 0) return 0;
+    return _offset.round().clamp(0, _count - 1);
   }
 
-  Song? get _centreSong =>
-      _songs.isEmpty ? null : _songs[_centreIndex];
+  Song? get _centreSong => _songs.isEmpty ? null : _songs[_centreIndex];
+
+  CoverFlowLibraryItem? get _centreItem =>
+      _libraryItems.isEmpty ? null : _libraryItems[_centreIndex];
+
+  String? get _centreCover =>
+      _isQueue ? _centreSong?.cover : _centreItem?.cover;
 
   @override
   void initState() {
     super.initState();
-    _offset = _currentIndex.toDouble();
+    _mode = widget.initialMode;
+    _category = widget.initialCategory;
+    _offset = _isQueue ? _currentIndex.toDouble() : 0;
     _settle = AnimationController.unbounded(vsync: this, value: _offset)
       ..addListener(() {
         if (!_dragging) setState(() => _offset = _settle.value);
       });
     widget.player.addListener(_syncFromPlayer);
-    _loadBackdropColour();
   }
 
   @override
@@ -198,9 +218,10 @@ class _CoverFlowPageState extends State<CoverFlowPage>
   }
 
   /// External track changes (next/previous, auto-advance, media
-  /// keys) move the centre to match the playing song.
+  /// keys) move the queue centre to match the playing song. The
+  /// library mode is browsing, so playback never yanks it away.
   void _syncFromPlayer() {
-    if (!mounted || _dragging || _settlingToPlay) return;
+    if (!mounted || !_isQueue || _dragging || _settlingToPlay) return;
     final target = _currentIndex.toDouble();
     if (target == _offset) return;
     if ((target - _offset).abs() > 8) {
@@ -209,7 +230,6 @@ class _CoverFlowPageState extends State<CoverFlowPage>
     } else {
       _animateTo(target);
     }
-    _loadBackdropColour();
   }
 
   void _animateTo(double target) {
@@ -226,44 +246,74 @@ class _CoverFlowPageState extends State<CoverFlowPage>
     );
   }
 
-  /// Land on a cover and make it the playing song, so the centre
-  /// and the player can never disagree.
+  /// Queue mode: land on a cover and make it the playing song,
+  /// so the centre and the player can never disagree.
   void _settleTo(int target) {
-    if (target < 0 || target >= _songs.length) return;
+    if (target < 0 || target >= _count) return;
     _animateTo(target.toDouble());
-    if (target != _currentIndex) {
+    _precacheNeighbours(target);
+    if (_isQueue && target != _currentIndex) {
       _settlingToPlay = true;
       widget.player.playQueue(_songs, target).whenComplete(() {
         _settlingToPlay = false;
-        _loadBackdropColour();
       });
     }
   }
 
   void _step(int delta) {
-    if (_songs.isEmpty) return;
-    _settleTo((_centreIndex + delta).clamp(0, _songs.length - 1));
+    if (_count == 0) return;
+    _settleTo((_centreIndex + delta).clamp(0, _count - 1));
   }
 
-  Future<void> _loadBackdropColour() async {
-    final song = _centreSong;
-    if (song == null || song.id == _colourSongId) return;
-    _colourSongId = song.id;
-    final cached = CoverFlowColour.cached(song.cover);
-    if (cached != null) {
-      if (mounted) setState(() => _backdropColour = cached);
-      return;
-    }
-    final colour = await CoverFlowColour.of(song.cover);
-    if (!mounted || colour == null || _centreSong?.id != song.id) return;
-    setState(() => _backdropColour = colour);
-    // Warm the neighbours so a flick never lands on a placeholder.
-    for (final index in CoverFlowMath.visibleRange(_offset, _songs.length)) {
-      final url = _songs[index].cover;
+  void _precacheNeighbours(int centre) {
+    for (final index in CoverFlowMath.visibleRange(centre.toDouble(), _count)) {
+      final url = _isQueue ? _songs[index].cover : _libraryItems[index].cover;
       if (url != null && url.startsWith('http')) {
         precacheImage(NetworkImage(url), context).catchError((_) {});
       }
     }
+  }
+
+  void _switchMode(CoverFlowMode mode) {
+    if (mode == _mode) return;
+    _settle.stop();
+    setState(() {
+      _mode = mode;
+      _offset = _isQueue ? _currentIndex.toDouble() : 0;
+      _settle.value = _offset;
+    });
+    _focus.requestFocus();
+  }
+
+  void _switchCategory(CoverFlowLibraryCategory category) {
+    if (category == _category) return;
+    _settle.stop();
+    setState(() {
+      _category = category;
+      _offset = 0;
+      _settle.value = 0;
+    });
+    _focus.requestFocus();
+  }
+
+  void _openCentreItem() {
+    final item = _centreItem;
+    if (item == null) return;
+    soda60OpenLibraryItem(context,
+        store: widget.store, player: widget.player, item: item);
+  }
+
+  Future<void> _playCentreItem() async {
+    final item = _centreItem;
+    if (item == null) return;
+    final songs = await soda60LibraryItemSongs(item);
+    if (!mounted) return;
+    if (songs.isEmpty) {
+      toast(context, '暂时没有拿到「${item.title}」的歌曲');
+      return;
+    }
+    await widget.player.playQueue(songs, 0);
+    if (mounted) _switchMode(CoverFlowMode.queue);
   }
 
   @override
@@ -271,15 +321,27 @@ class _CoverFlowPageState extends State<CoverFlowPage>
     return AnimatedBuilder(
       animation: Listenable.merge([widget.player, widget.store]),
       builder: (context, _) {
-        final song = _centreSong;
+        // Favourites can shrink under the flow (unfavourited in a
+        // detail page); pull the centre back inside the list.
+        if (!_dragging && _count > 0 && (_offset < 0 || _offset > _count - 1)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || _dragging || _count == 0) return;
+            final clamped = _offset.clamp(0.0, (_count - 1).toDouble());
+            _settle.value = clamped;
+            setState(() => _offset = clamped);
+          });
+        }
+        final empty = _count == 0;
         return CallbackShortcuts(
           bindings: {
             const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
                 _step(-1),
             const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
                 _step(1),
-            const SingleActivator(LogicalKeyboardKey.space):
-                widget.player.toggle,
+            const SingleActivator(LogicalKeyboardKey.space): () =>
+                _isQueue ? widget.player.toggle() : _openCentreItem(),
+            const SingleActivator(LogicalKeyboardKey.enter): () =>
+                _isQueue ? widget.player.toggle() : _openCentreItem(),
             const SingleActivator(LogicalKeyboardKey.escape): () =>
                 Navigator.pop(context),
           },
@@ -290,11 +352,9 @@ class _CoverFlowPageState extends State<CoverFlowPage>
               body: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _backdrop(context, song),
+                  SodaDynamicBackdrop(cover: _centreCover, dark: true),
                   SafeArea(
-                    child: song == null
-                        ? _empty(context)
-                        : _content(context, song),
+                    child: empty ? _empty(context) : _content(context),
                   ),
                 ],
               ),
@@ -309,73 +369,33 @@ class _CoverFlowPageState extends State<CoverFlowPage>
     return Column(
       children: [
         _topBar(context),
-        const Expanded(
+        if (!_isQueue) _categoryBar(context),
+        Expanded(
           child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(CupertinoIcons.music_note,
-                    size: 44, color: Colors.white70),
-                SizedBox(height: 12),
-                Text('队列里还没有歌曲',
-                    style: TextStyle(color: Colors.white70)),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _backdrop(BuildContext context, Song? song) {
-    final base = _backdropColour ?? context.sodaAccent;
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        AnimatedContainer(
-          duration: reduceMotion
-              ? Duration.zero
-              : const Duration(milliseconds: 450),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                base.withValues(alpha: 0.85),
-                base.withValues(alpha: 0.45),
-                Colors.black.withValues(alpha: 0.92),
-              ],
-            ),
-          ),
-        ),
-        if (song?.cover != null)
-          AnimatedSwitcher(
-            duration: reduceMotion
-                ? Duration.zero
-                : const Duration(milliseconds: 450),
-            child: ImageFiltered(
-              key: ValueKey(song!.cover),
-              imageFilter: ImageFilter.blur(sigmaX: 60, sigmaY: 60),
-              child: Opacity(
-                opacity: 0.5,
-                child: Transform.scale(
-                  scale: 1.25,
-                  child: Image.network(
-                    song.cover!,
-                    fit: BoxFit.cover,
-                    cacheWidth: 320,
-                    errorBuilder: (_, __, ___) => const SizedBox.expand(),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 40),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(CupertinoIcons.music_note,
+                      size: 44, color: Colors.white70),
+                  const SizedBox(height: 12),
+                  Text(
+                    _isQueue ? '队列里还没有歌曲' : _category.emptyTitle,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600),
                   ),
-                ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _isQueue ? '播放任意歌曲后，队列的封面会出现在这里。' : _category.emptyMessage,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white70),
+                  ),
+                ],
               ),
-            ),
-          ),
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: RadialGradient(
-              colors: [Colors.transparent, Color(0x73000000)],
-              stops: [0.45, 1],
             ),
           ),
         ),
@@ -384,6 +404,36 @@ class _CoverFlowPageState extends State<CoverFlowPage>
   }
 
   Widget _topBar(BuildContext context) {
+    Widget segment(CoverFlowMode mode, String label) {
+      final selected = _mode == mode;
+      return SodaPressable(
+        radius: 999,
+        semanticLabel: label,
+        selected: selected,
+        onTap: () => _switchMode(mode),
+        child: AnimatedContainer(
+          duration: SodaMotion.of(context, SodaMotion.fast),
+          curve: SodaMotion.enter,
+          constraints: const BoxConstraints(minHeight: 36),
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            color: selected ? Colors.white : Colors.transparent,
+          ),
+          child: Center(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: selected ? Colors.black : Colors.white70,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Row(
@@ -391,66 +441,140 @@ class _CoverFlowPageState extends State<CoverFlowPage>
           IconButton(
             tooltip: '关闭 Cover Flow',
             onPressed: () => Navigator.pop(context),
-            icon: const Icon(CupertinoIcons.chevron_down,
-                color: Colors.white),
+            icon: const Icon(CupertinoIcons.chevron_down, color: Colors.white),
             style: IconButton.styleFrom(
               backgroundColor: Colors.white.withValues(alpha: 0.14),
             ),
           ),
-          const Spacer(),
-          const Text('Cover Flow',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 15)),
-          const Spacer(),
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Cover Flow',
+                    style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 15)),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(999),
+                    color: Colors.white.withValues(alpha: 0.14),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      segment(CoverFlowMode.queue, '队列'),
+                      segment(CoverFlowMode.library, '音乐库'),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
           const SizedBox(width: 48),
         ],
       ),
     );
   }
 
-  Widget _content(BuildContext context, Song song) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final cover = max(
-          96.0,
-          min(
-            min(constraints.maxWidth * 0.58,
-                (constraints.maxHeight - 300) / 1.42),
-            320.0,
+  Widget _categoryBar(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        spacing: SodaLayout.sm,
+        children: [
+          for (final category in CoverFlowLibraryCategory.values)
+            SodaPressable(
+              radius: 999,
+              semanticLabel: category.label,
+              selected: _category == category,
+              onTap: () => _switchCategory(category),
+              child: AnimatedContainer(
+                duration: SodaMotion.of(context, SodaMotion.fast),
+                curve: SodaMotion.enter,
+                constraints: const BoxConstraints(minHeight: 36),
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(999),
+                  color: _category == category
+                      ? Colors.white
+                      : Colors.white.withValues(alpha: 0.14),
+                ),
+                child: Center(
+                  child: Text(
+                    category.label,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color:
+                          _category == category ? Colors.black : Colors.white70,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _content(BuildContext context) {
+    // The flow takes whatever height the fixed chrome leaves,
+    // and the cover is sized from that measured space, so no
+    // window height can overflow the column.
+    return Column(
+      children: [
+        _topBar(context),
+        if (!_isQueue) _categoryBar(context),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final cover = max(
+                72.0,
+                min(
+                  min(constraints.maxWidth * 0.58,
+                      (constraints.maxHeight - 16) / 1.42),
+                  320.0,
+                ),
+              );
+              return Center(
+                child: _flow(context, cover, constraints.maxWidth),
+              );
+            },
           ),
-        );
-        return Column(
-          children: [
-            _topBar(context),
-            const Spacer(),
-            _flow(context, cover, constraints.maxWidth),
-            const SizedBox(height: 10),
-            _info(context, song),
-            const Spacer(),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28),
-              child: _progress(context),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 6, bottom: 18),
-              child: _controls(context),
-            ),
-          ],
-        );
-      },
+        ),
+        const SizedBox(height: 10),
+        if (_isQueue) _info(context, _centreSong!) else _libraryInfo(context),
+        if (_isQueue) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: _progress(context),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 6, bottom: 18),
+            child: _controls(context),
+          ),
+        ] else
+          Padding(
+            padding: const EdgeInsets.only(top: 14, bottom: 22),
+            child: _libraryActions(context),
+          ),
+      ],
     );
   }
 
   Widget _flow(BuildContext context, double cover, double width) {
-    final indices = CoverFlowMath.visibleRange(_offset, _songs.length)
+    final indices = CoverFlowMath.visibleRange(_offset, _count)
       // Farthest first so the centre cover paints on top.
-      ..sort((a, b) =>
-          (b - _offset).abs().compareTo((a - _offset).abs()));
+      ..sort((a, b) => (b - _offset).abs().compareTo((a - _offset).abs()));
     final spacing = cover * CoverFlowMath.spacingFactor;
+    final centreLabel =
+        _isQueue ? (_centreSong?.name ?? '') : (_centreItem?.title ?? '');
     return Semantics(
-      label: 'Cover Flow，当前 ${_centreSong?.name ?? ''}',
+      label: 'Cover Flow，当前 $centreLabel',
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onHorizontalDragStart: (_) {
@@ -462,12 +586,12 @@ class _CoverFlowPageState extends State<CoverFlowPage>
           setState(() {
             _offset = CoverFlowMath.rubberBanded(
               _offset - details.delta.dx / spacing,
-              _songs.length,
+              _count,
             );
           });
           if (_centreIndex != before) {
             HapticFeedback.selectionClick();
-            _loadBackdropColour();
+            _precacheNeighbours(_centreIndex);
           }
         },
         onHorizontalDragCancel: () {
@@ -476,20 +600,24 @@ class _CoverFlowPageState extends State<CoverFlowPage>
         },
         onHorizontalDragEnd: (details) {
           _dragging = false;
-          final velocity =
-              -(details.primaryVelocity ?? 0) / spacing;
+          final velocity = -(details.primaryVelocity ?? 0) / spacing;
           _settleTo(CoverFlowMath.snapTarget(
             offset: _offset,
             velocityItemsPerSecond: velocity,
-            count: _songs.length,
+            count: _count,
           ));
         },
         onTapUp: (details) {
           final dx = (details.localPosition.dx - width / 2) / spacing;
-          final tapped =
-              (_offset + dx).round().clamp(0, _songs.length - 1);
+          final tapped = (_offset + dx).round().clamp(0, _count - 1);
           if (tapped == _centreIndex && _offset == tapped.toDouble()) {
-            widget.player.toggle();
+            // Centre tap: queue toggles playback, library opens
+            // the item's detail page.
+            if (_isQueue) {
+              widget.player.toggle();
+            } else {
+              _openCentreItem();
+            }
           } else {
             _settleTo(tapped);
           }
@@ -501,8 +629,7 @@ class _CoverFlowPageState extends State<CoverFlowPage>
             alignment: Alignment.topCenter,
             clipBehavior: Clip.none,
             children: [
-              for (final index in indices)
-                _coverItem(context, _songs[index], index, cover),
+              for (final index in indices) _coverItem(context, index, cover),
             ],
           ),
         ),
@@ -510,8 +637,21 @@ class _CoverFlowPageState extends State<CoverFlowPage>
     );
   }
 
-  Widget _coverItem(
-      BuildContext context, Song song, int index, double cover) {
+  Widget _coverItem(BuildContext context, int index, double cover) {
+    final String title;
+    final String subtitle;
+    final String? coverUrl;
+    if (_isQueue) {
+      final song = _songs[index];
+      title = song.name;
+      subtitle = song.artist;
+      coverUrl = song.cover;
+    } else {
+      final item = _libraryItems[index];
+      title = item.title;
+      subtitle = item.subtitle;
+      coverUrl = item.cover;
+    }
     final t = CoverFlowMath.transform(index - _offset);
     final isCentre = index == _centreIndex;
     final matrix = Matrix4.identity()
@@ -527,13 +667,29 @@ class _CoverFlowPageState extends State<CoverFlowPage>
           transform: matrix,
           child: ColorFiltered(
             colorFilter: ColorFilter.matrix([
-              1 + t.brightness, 0, 0, 0, 0,
-              0, 1 + t.brightness, 0, 0, 0,
-              0, 0, 1 + t.brightness, 0, 0,
-              0, 0, 0, 1, 0,
+              1 + t.brightness,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1 + t.brightness,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1 + t.brightness,
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              0,
             ]),
             child: Semantics(
-              label: '${song.name}，${song.artist}',
+              label: '$title，$subtitle',
               selected: isCentre,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -550,10 +706,10 @@ class _CoverFlowPageState extends State<CoverFlowPage>
                         ),
                       ],
                     ),
-                    child: Cover(url: song.cover, size: cover, radius: 10),
+                    child: Cover(url: coverUrl, size: cover, radius: 10),
                   ),
                   const SizedBox(height: 6),
-                  _reflection(song, cover),
+                  _reflection(coverUrl, cover),
                 ],
               ),
             ),
@@ -566,7 +722,7 @@ class _CoverFlowPageState extends State<CoverFlowPage>
   /// The reflection is the same artwork flipped under a fading
   /// mask inside the cover's own 3D transform, so side covers
   /// reflect in their own perspective instead of pasted flat.
-  Widget _reflection(Song song, double cover) {
+  Widget _reflection(String? coverUrl, double cover) {
     return IgnorePointer(
       child: Opacity(
         opacity: 0.5,
@@ -584,7 +740,7 @@ class _CoverFlowPageState extends State<CoverFlowPage>
               child: Transform(
                 alignment: Alignment.center,
                 transform: Matrix4.diagonal3Values(1, -1, 1),
-                child: Cover(url: song.cover, size: cover, radius: 10),
+                child: Cover(url: coverUrl, size: cover, radius: 10),
               ),
             ),
           ),
@@ -600,6 +756,33 @@ class _CoverFlowPageState extends State<CoverFlowPage>
       player.activeQuality.label,
       player.playing ? '正在播放' : (player.buffering ? '加载中' : '已暂停'),
     ].join(' · ');
+    return _infoText(
+      context,
+      key: song.id,
+      title: song.name,
+      subtitle: song.artist,
+      detail: detail,
+    );
+  }
+
+  Widget _libraryInfo(BuildContext context) {
+    final item = _centreItem!;
+    return _infoText(
+      context,
+      key: item.key,
+      title: item.title,
+      subtitle: item.subtitle,
+      detail: '${item.badge} · ${_centreIndex + 1} / $_count',
+    );
+  }
+
+  Widget _infoText(
+    BuildContext context, {
+    required String key,
+    required String title,
+    required String subtitle,
+    required String detail,
+  }) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 32),
       child: AnimatedSwitcher(
@@ -607,9 +790,9 @@ class _CoverFlowPageState extends State<CoverFlowPage>
             ? Duration.zero
             : const Duration(milliseconds: 200),
         child: Column(
-          key: ValueKey(song.id),
+          key: ValueKey(key),
           children: [
-            Text(song.name,
+            Text(title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -617,20 +800,87 @@ class _CoverFlowPageState extends State<CoverFlowPage>
                     fontSize: 20,
                     fontWeight: FontWeight.w600)),
             const SizedBox(height: 3),
-            Text(song.artist,
+            Text(subtitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    color: Colors.white70, fontSize: 15)),
+                style: const TextStyle(color: Colors.white70, fontSize: 15)),
             const SizedBox(height: 3),
             Text(detail,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                    color: Colors.white54, fontSize: 12)),
+                style: const TextStyle(color: Colors.white54, fontSize: 12)),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _libraryActions(BuildContext context) {
+    Widget pill({
+      required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+      required bool primary,
+    }) {
+      return SodaPressable(
+        radius: 999,
+        semanticLabel: label,
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            color:
+                primary ? Colors.white : Colors.white.withValues(alpha: 0.16),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon,
+                  size: 16, color: primary ? Colors.black : Colors.white),
+              const SizedBox(width: 7),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: primary ? Colors.black : Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            pill(
+              icon: CupertinoIcons.play_fill,
+              label: '播放全部',
+              primary: false,
+              onTap: _playCentreItem,
+            ),
+            const SizedBox(width: SodaLayout.md),
+            pill(
+              icon: CupertinoIcons.square_stack_3d_up,
+              label: '打开详情',
+              primary: true,
+              onTap: _openCentreItem,
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          '左右滑或按方向键翻封面，点中间封面打开详情',
+          style: TextStyle(color: Colors.white54, fontSize: 12),
+        ),
+      ],
     );
   }
 
@@ -684,8 +934,7 @@ class _CoverFlowPageState extends State<CoverFlowPage>
         tooltip: tooltip,
         onPressed: onPressed,
         icon: Icon(icon,
-            size: size,
-            color: active ? Colors.white : Colors.white70),
+            size: size, color: active ? Colors.white : Colors.white70),
       );
     }
 
@@ -693,14 +942,13 @@ class _CoverFlowPageState extends State<CoverFlowPage>
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         button(
-CupertinoIcons.shuffle,
+          CupertinoIcons.shuffle,
           '随机播放',
           () => setState(() => player.shuffle = !player.shuffle),
           active: player.shuffle,
         ),
         const SizedBox(width: 10),
-        button(CupertinoIcons.backward_fill, '上一首', player.previous,
-            size: 26),
+        button(CupertinoIcons.backward_fill, '上一首', player.previous, size: 26),
         const SizedBox(width: 10),
         IconButton(
           tooltip: player.playing ? '暂停' : '播放',
@@ -753,7 +1001,9 @@ CupertinoIcons.shuffle,
         itemBuilder: (context, i) => SongRow(
           key: ValueKey('cf-q$i-${songs[i].id}'),
           song: songs[i],
+          index: i,
           playing: i == _currentIndex,
+          equalizerPlaying: widget.player.playing,
           onTap: () {
             Navigator.pop(context);
             _settleTo(i);

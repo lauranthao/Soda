@@ -1233,6 +1233,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
                     SongRow(
                       song: downloads[i],
                       playing: player.current?.id == downloads[i].id,
+                      equalizerPlaying: player.playing,
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [

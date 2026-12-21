@@ -152,13 +152,15 @@ enum Quality: String, CaseIterable, Identifiable {
     }
 }
 
-struct ArtistHit: Identifiable, Equatable {
+// Codable so a favourited artist / album survives relaunch in
+// the library store; the fields are all plain values.
+struct ArtistHit: Identifiable, Equatable, Codable {
     var id: String; var name: String; var cover: String?; var detail: String
 }
-struct AlbumHit: Identifiable, Equatable {
+struct AlbumHit: Identifiable, Equatable, Codable {
     var id: String; var name: String; var artist: String; var cover: String?; var detail: String
 }
-struct PlaylistHit: Identifiable, Equatable {
+struct PlaylistHit: Identifiable, Equatable, Codable {
     var id: String; var name: String; var cover: String?; var detail: String
 }
 struct SongComment: Identifiable, Equatable {

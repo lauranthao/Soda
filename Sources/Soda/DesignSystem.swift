@@ -169,6 +169,21 @@ struct DetailHero<Actions: View>: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 20).padding(.bottom, 20)
+        .background {
+            ZStack {
+                CoverImage(cover: cover, large: true)
+                    .blur(radius: 60)
+                    .opacity(0.38)
+                    .scaleEffect(1.3)
+                LinearGradient(
+                    colors: [sodaPalette.background.opacity(0.25),
+                             sodaPalette.background.opacity(0.88),
+                             sodaPalette.background],
+                    startPoint: .top, endPoint: .bottom)
+            }
+            .clipped()
+            .accessibilityHidden(true)
+        }
     }
 }
 
@@ -186,7 +201,7 @@ struct PlayShuffleActions: View {
     let songs: [Song]
     var body: some View {
         HStack(spacing: SodaSpacing.md) {
-            SodaButton(title: "播放", icon: "play.fill", style: .primary) {
+            SodaButton(title: "播放全部", icon: "play.fill", style: .primary) {
                 player.shuffle = false
                 if let first = songs.first { player.play(first, in: songs) }
             }

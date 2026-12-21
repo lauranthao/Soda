@@ -32,6 +32,21 @@ class ArtistItem {
   final String name;
   final String? cover;
   final Line line;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'cover': cover,
+        'line': line.name,
+      };
+
+  factory ArtistItem.fromJson(Map<String, dynamic> j) => ArtistItem(
+        id: j['id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        cover: j['cover'] as String?,
+        line: Line.values
+            .firstWhere((e) => e.name == j['line'], orElse: () => Line.one),
+      );
 }
 
 class AlbumItem {
@@ -48,6 +63,23 @@ class AlbumItem {
   final String artist;
   final String? cover;
   final Line line;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'artist': artist,
+        'cover': cover,
+        'line': line.name,
+      };
+
+  factory AlbumItem.fromJson(Map<String, dynamic> j) => AlbumItem(
+        id: j['id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        artist: j['artist'] as String? ?? '',
+        cover: j['cover'] as String?,
+        line: Line.values
+            .firstWhere((e) => e.name == j['line'], orElse: () => Line.one),
+      );
 }
 
 class PlaylistItem {
@@ -64,6 +96,23 @@ class PlaylistItem {
   final String? cover;
   final int count;
   final Line line;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'cover': cover,
+        'count': count,
+        'line': line.name,
+      };
+
+  factory PlaylistItem.fromJson(Map<String, dynamic> j) => PlaylistItem(
+        id: j['id'] as String? ?? '',
+        name: j['name'] as String? ?? '',
+        cover: j['cover'] as String?,
+        count: (j['count'] as num?)?.toInt() ?? 0,
+        line: Line.values
+            .firstWhere((e) => e.name == j['line'], orElse: () => Line.one),
+      );
 }
 
 class SearchBundle {
@@ -92,8 +141,10 @@ class ApiExtra {
     final kw = keyword.trim();
     if (kw.isEmpty) return SearchBundle();
     var failures = 0;
-    Future<T> guard<T>(Future<T> f, T empty) =>
-        f.catchError((_) { failures++; return empty; });
+    Future<T> guard<T>(Future<T> f, T empty) => f.catchError((_) {
+          failures++;
+          return empty;
+        });
     final parts = await Future.wait<Object>([
       guard(Api.search(kw), <Song>[]),
       guard(_wyArtists(kw), <ArtistItem>[]),
@@ -113,7 +164,9 @@ class ApiExtra {
     String kw,
     String type,
   ) async {
-    final url = Uri.parse(Api.ep('wySearch','https://music.163.com/api/cloudsearch/pc')).replace(
+    final url = Uri.parse(
+            Api.ep('wySearch', 'https://music.163.com/api/cloudsearch/pc'))
+        .replace(
       queryParameters: {'s': kw, 'type': type, 'offset': '0', 'limit': '20'},
     );
     final json = Api._m(await Api._json(url, headers: Api._wyHeaders));
@@ -203,11 +256,10 @@ class ApiExtra {
     );
   }
 
-  static List<Song> _wySongs(dynamic rows) =>
-      Api._l(rows)
-          .map((raw) => _wySong(Api._m(raw)))
-          .where((s) => s.handle.isNotEmpty && s.name.isNotEmpty)
-          .toList();
+  static List<Song> _wySongs(dynamic rows) => Api._l(rows)
+      .map((raw) => _wySong(Api._m(raw)))
+      .where((s) => s.handle.isNotEmpty && s.name.isNotEmpty)
+      .toList();
 
   // --------------------------- artist / album ---------------------------
 
@@ -215,22 +267,25 @@ class ApiExtra {
     try {
       switch (artist.line) {
         case Line.one:
-          final url = Uri.parse(Api.ep('wyArtistSongs','https://music.163.com/api/v1/artist/songs'))
+          final url = Uri.parse(Api.ep(
+                  'wyArtistSongs', 'https://music.163.com/api/v1/artist/songs'))
               .replace(
-                queryParameters: {
-                  'id': artist.id,
-                  'order': 'hot',
-                  'offset': '0',
-                  'limit': '50',
-                },
-              );
+            queryParameters: {
+              'id': artist.id,
+              'order': 'hot',
+              'offset': '0',
+              'limit': '50',
+            },
+          );
           var songs = _wySongs(
             Api._m(await Api._json(url, headers: Api._wyHeaders))['songs'],
           );
           if (songs.isEmpty) {
             final detail = Api._m(
               await Api._json(
-                Uri.parse(Api.ep('wyArtist','https://music.163.com/api/artist/{id}',id:artist.id)),
+                Uri.parse(Api.ep(
+                    'wyArtist', 'https://music.163.com/api/artist/{id}',
+                    id: artist.id)),
                 headers: Api._wyHeaders,
               ),
             );
@@ -269,7 +324,9 @@ class ApiExtra {
           if (songs.isEmpty) {
             json = Api._m(
               await Api._json(
-                Uri.parse(Api.ep('wyAlbum','https://music.163.com/api/album/{id}',id:album.id)),
+                Uri.parse(Api.ep(
+                    'wyAlbum', 'https://music.163.com/api/album/{id}',
+                    id: album.id)),
                 headers: Api._wyHeaders,
               ),
             );
@@ -314,7 +371,8 @@ class ApiExtra {
   /// Full line-one playlist: detail rows first, then any track ids the
   /// detail page truncated are filled in from the song-detail endpoint.
   static Future<List<Song>> _wyPlaylistSongs(String id) async {
-    final url = Uri.parse(Api.ep('wyPlaylist','https://music.163.com/api/v6/playlist/detail'))
+    final url = Uri.parse(Api.ep(
+            'wyPlaylist', 'https://music.163.com/api/v6/playlist/detail'))
         .replace(queryParameters: {'id': id});
     final json = Api._m(
       await Api._json(
@@ -361,6 +419,89 @@ class ApiExtra {
     return songs;
   }
 
+  /// Resolves a bare artist name (player title row) to a
+  /// catalog artist: exact name first, then the first result.
+  static Future<ArtistItem?> artistByName(String name) async {
+    try {
+      final found = await _wyArtists(name.trim());
+      if (found.isEmpty) return null;
+      return found.firstWhere(
+        (a) => _norm(a.name) == _norm(name),
+        orElse: () => found.first,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Resolves a bare album name to a catalog album, preferring
+  /// the row that also credits this artist.
+  static Future<AlbumItem?> albumByName(String name, String artist) async {
+    try {
+      final found = await _wyAlbums(name.trim());
+      if (found.isEmpty) return null;
+      return found.firstWhere(
+        (a) =>
+            _norm(a.name) == _norm(name) &&
+            _norm(a.artist).contains(_norm(artist.split('/').first)),
+        orElse: () => found.firstWhere(
+          (a) => _norm(a.name) == _norm(name),
+          orElse: () => found.first,
+        ),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // --------------------------- related shelves ---------------------------
+
+  /// Albums under this artist's name, for the artist page shelf.
+  /// Search-backed (the grouped album search), filtered to rows
+  /// that actually credit the artist when such rows exist.
+  static Future<List<AlbumItem>> artistAlbums(ArtistItem artist) async {
+    try {
+      final found = await _wyAlbums(artist.name);
+      // Only albums that actually credit this artist; an empty
+      // shelf falls back to albums grouped from the hot tracks.
+      return found
+          .where((a) => _norm(a.artist).contains(_norm(artist.name)))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Other artists the grouped search returns for this name,
+  /// minus the artist themself.
+  static Future<List<ArtistItem>> similarArtists(ArtistItem artist) async {
+    try {
+      final found = await _wyArtists(artist.name);
+      return found
+          .where(
+              (a) => a.id != artist.id && _norm(a.name) != _norm(artist.name))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// More albums by the same artist (or same-titled albums when
+  /// the artist is unknown), minus this album itself.
+  static Future<List<AlbumItem>> relatedAlbums(AlbumItem album) async {
+    try {
+      final query = album.artist.trim().isNotEmpty
+          ? album.artist.split('/').first.trim()
+          : album.name;
+      final found = await _wyAlbums(query);
+      return found
+          .where((a) => a.id != album.id && _norm(a.name) != _norm(album.name))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
   // -------------------------------- roam --------------------------------
 
   /// Recommended / roam feed from line one's anonymous endpoints.
@@ -401,12 +542,13 @@ class ApiExtra {
   /// song on line one first (tight name / artist / duration match).
   static Future<List<SongComment>> comments(Song song) async {
     try {
-      final id = song.line == Line.one
-          ? song.handle
-          : await _matchLineOneId(song);
+      final id =
+          song.line == Line.one ? song.handle : await _matchLineOneId(song);
       if (id == null || id.isEmpty) return const [];
       var rows = await _commentRows(
-        Api.ep('wyComments','https://music.163.com/api/v1/resource/comments/R_SO_4_{id}',id:id),
+        Api.ep('wyComments',
+            'https://music.163.com/api/v1/resource/comments/R_SO_4_{id}',
+            id: id),
       );
       if (rows.isEmpty) {
         rows = await _commentRows(
@@ -541,8 +683,8 @@ class ApiExtra {
     if (link.contains('music.163.com')) {
       final id =
           RegExp(r'playlist[/\?&#]id=(\d+)').firstMatch(link)?.group(1) ??
-          RegExp(r'playlist/(\d+)').firstMatch(link)?.group(1) ??
-          RegExp(r'(?<![A-Za-z])id=(\d+)').firstMatch(link)?.group(1);
+              RegExp(r'playlist/(\d+)').firstMatch(link)?.group(1) ??
+              RegExp(r'(?<![A-Za-z])id=(\d+)').firstMatch(link)?.group(1);
       if (id == null) return null;
       final songs = await _wyPlaylistSongs(id);
       if (songs.isEmpty) throw Exception('这个歌单暂时读不了，换个链接试试');
@@ -553,20 +695,22 @@ class ApiExtra {
       );
     }
     if (link.contains('y.qq.com')) {
-      final id =
-          RegExp(r'(?:playlist|playsquare|songlist)/(\d+)')
+      final id = RegExp(r'(?:playlist|playsquare|songlist)/(\d+)')
               .firstMatch(link)
               ?.group(1) ??
-          RegExp(r'(?:disstid|(?<![A-Za-z])id)=(\d+)').firstMatch(link)?.group(1);
+          RegExp(r'(?:disstid|(?<![A-Za-z])id)=(\d+)')
+              .firstMatch(link)
+              ?.group(1);
       if (id == null) return null;
       return _qqPlaylist(id);
     }
     if (link.contains('kugou.com')) {
-      final id =
-          RegExp(r'(?:special/single|songlist|plist/list)/(\d+)')
+      final id = RegExp(r'(?:special/single|songlist|plist/list)/(\d+)')
               .firstMatch(link)
               ?.group(1) ??
-          RegExp(r'(?:specialid|(?<![A-Za-z])id)=(\d+)').firstMatch(link)?.group(1);
+          RegExp(r'(?:specialid|(?<![A-Za-z])id)=(\d+)')
+              .firstMatch(link)
+              ?.group(1);
       if (id == null) return null;
       return _kgPlaylist(id);
     }
@@ -595,27 +739,26 @@ class ApiExtra {
   }
 
   static Future<Playlist> _qqPlaylist(String id) async {
-    final url =
-        Uri.parse(
-          'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg',
-        ).replace(
-          queryParameters: {
-            'type': '1',
-            'json': '1',
-            'utf8': '1',
-            'onlysong': '0',
-            'new_format': '1',
-            'disstid': id,
-            'loginUin': '0',
-            'hostUin': '0',
-            'format': 'json',
-            'inCharset': 'utf8',
-            'outCharset': 'utf-8',
-            'notice': '0',
-            'platform': 'yqq.json',
-            'needNewCode': '0',
-          },
-        );
+    final url = Uri.parse(
+      'https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg',
+    ).replace(
+      queryParameters: {
+        'type': '1',
+        'json': '1',
+        'utf8': '1',
+        'onlysong': '0',
+        'new_format': '1',
+        'disstid': id,
+        'loginUin': '0',
+        'hostUin': '0',
+        'format': 'json',
+        'inCharset': 'utf8',
+        'outCharset': 'utf-8',
+        'notice': '0',
+        'platform': 'yqq.json',
+        'needNewCode': '0',
+      },
+    );
     final json = Api._m(
       await Api._json(
         url,
@@ -649,7 +792,9 @@ class ApiExtra {
                 : Api._s(item['albumname']),
             cover: albumMid.isEmpty
                 ? null
-                : Api.ep('qqCover','https://y.gtimg.cn/music/photo_new/T002R500x500M000{mid}.jpg',mid:albumMid),
+                : Api.ep('qqCover',
+                    'https://y.gtimg.cn/music/photo_new/T002R500x500M000{mid}.jpg',
+                    mid: albumMid),
             durationMS: Api._i(item['interval']) * 1000,
             line: Line.two,
             handle: handle,
@@ -674,16 +819,16 @@ class ApiExtra {
     final seen = <String>{};
     var name = '';
     for (var page = 1; page <= 10; page++) {
-      final url = Uri.parse('https://mobilecdn.kugou.com/api/v3/special/song')
-          .replace(
-            queryParameters: {
-              'specialid': id,
-              'page': '$page',
-              'pagesize': '100',
-              'plat': '2',
-              'version': '9108',
-            },
-          );
+      final url =
+          Uri.parse('https://mobilecdn.kugou.com/api/v3/special/song').replace(
+        queryParameters: {
+          'specialid': id,
+          'page': '$page',
+          'pagesize': '100',
+          'plat': '2',
+          'version': '9108',
+        },
+      );
       final json = Api._m(
         await Api._json(url, timeout: const Duration(seconds: 8)),
       );
@@ -876,10 +1021,24 @@ class ApiExtra {
     // Only https endpoints on known music/config hosts are applied.
     final endpoints = Api._m(config['endpoints']);
     const allowed = [
-      'music.163.com','y.qq.com','c.y.qq.com','u.y.qq.com','y.gtimg.cn',
-      'kugou.com','kuwo.cn','gdstudio.xyz','vkeys.cn','qijieya.cn','bilibili.com',
-      'douyin.com','migu.cn','haitangw.cc','haitangw.net','workers.dev',
-      'spotify.com','youtube.com',
+      'music.163.com',
+      'y.qq.com',
+      'c.y.qq.com',
+      'u.y.qq.com',
+      'y.gtimg.cn',
+      'kugou.com',
+      'kuwo.cn',
+      'gdstudio.xyz',
+      'vkeys.cn',
+      'qijieya.cn',
+      'bilibili.com',
+      'douyin.com',
+      'migu.cn',
+      'haitangw.cc',
+      'haitangw.net',
+      'workers.dev',
+      'spotify.com',
+      'youtube.com',
     ];
     for (final value in endpoints.values) {
       if (value is! String) continue;
@@ -932,18 +1091,16 @@ class ApiExtra {
   // ------------------------------ matching ------------------------------
 
   static String _norm(String value) => value.toLowerCase().replaceAll(
-    RegExp(
-      r'[\s\-_·•/\\()（）\[\]「」『』《》<>:：;；,，.。!！?？'
-      "'\"“”‘’&+]",
-    ),
-    '',
-  );
+        RegExp(
+          r'[\s\-_·•/\\()（）\[\]「」『』《》<>:：;；,，.。!！?？'
+          "'\"“”‘’&+]",
+        ),
+        '',
+      );
 
   static bool _artistOverlap(String a, String b) {
-    final left = a
-        .split(RegExp(r'[/、,&]'))
-        .map(_norm)
-        .where((e) => e.isNotEmpty);
+    final left =
+        a.split(RegExp(r'[/、,&]')).map(_norm).where((e) => e.isNotEmpty);
     final right = b
         .split(RegExp(r'[/、,&]'))
         .map(_norm)
