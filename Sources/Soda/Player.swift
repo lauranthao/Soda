@@ -92,6 +92,19 @@ final class Player: ObservableObject {
     static let shared = Player()
     @Published var current: Song?
     @Published var queue: [Song] = []
+    /// Unified playback context (4.0): where the current queue
+    /// came from. Every queue mutation refreshes it and the
+    /// queueChanged event carries the same value.
+    @Published private(set) var playbackContext =
+        SodaPlaybackContext(source: "player")
+    func contextSnapshot(source: String) -> SodaPlaybackContext {
+        return SodaPlaybackContext(
+            source: source, queueCount: queue.count,
+            index: current.flatMap { song in
+                queue.firstIndex { $0.id == song.id }
+            } ?? -1,
+            shuffle: shuffle, repeatOne: repeatOne)
+    }
     @Published var isPlaying = false
     @Published var isLoading = false
     @Published var lyrics = SodaLyrics()
@@ -817,17 +830,24 @@ final class Player: ObservableObject {
     /// so the event stream sees the whole queue history.
     func setQueue(_ songs: [Song], source: String) {
         queue = songs
+        playbackContext = contextSnapshot(source: source)
         SodaEventStore.shared.record(.queueChanged,
                                      detail: "\(songs.count)",
-                                     source: source)
+                                     source: source,
+                                     context: playbackContext)
         savePlaybackState()
     }
 
-    func play(_ song: Song, in list: [Song]) {
+    func play(_ song: Song, in list: [Song], source: String = "player") {
         queue = list.isEmpty ? [song] : list
-        SodaEventStore.shared.record(.queueChanged,
+        playbackContext = SodaPlaybackContext(
+            source: source, queueCount: queue.count,
+            index: queue.firstIndex { $0.id == song.id } ?? -1,
+            shuffle: shuffle, repeatOne: repeatOne)
+        SodaEventStore.shared.record(.queueChanged, song: song,
                                      detail: "\(queue.count)",
-                                     source: "player")
+                                     source: source,
+                                     context: playbackContext)
         // A manual tap clears failure memory: negative
         // entries and host cooldowns from an old outage must
         // not refuse a line that has recovered.

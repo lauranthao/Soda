@@ -651,6 +651,7 @@ struct ReportView: View {
     @EnvironmentObject var player: Player
     @State private var shareURL: URL?
     @State private var posterCover: UIImage?
+    @State private var saveMessage: String?
 
     private var maxArtistCount: Int { library.topArtists.first?.1 ?? 1 }
     private var maxSongCount: Int { library.topSongs.first?.count ?? 1 }
@@ -668,6 +669,8 @@ struct ReportView: View {
                 PageTitleHeader(title: "听歌报告")
                 heroCard
                 shareButton
+                saveButton
+                SodaReportRangeSection()
                 statGrid
                 if !library.topArtists.isEmpty { artistsSection }
                 if !library.topSongs.isEmpty { songsSection }
@@ -725,11 +728,39 @@ struct ReportView: View {
         }
     }
 
+    /// One-tap save of the generated report image to Photos,
+    /// beside the share button. The image is the same real
+    /// rendered card the share button sends.
+    @ViewBuilder
+    private var saveButton: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SodaButton(title: "保存报告图片到相册", icon: "photo.badge.plus",
+                       kind: .secondary) {
+                Task { @MainActor in
+                    await renderShareImage()
+                    guard let shareURL,
+                          let data = try? Data(contentsOf: shareURL),
+                          let image = UIImage(data: data) else {
+                        saveMessage = "图片还没生成好，再点一次。"
+                        return
+                    }
+                    saveMessage = await SodaPhotoSaver.save(image)
+                }
+            }
+            if let saveMessage {
+                Text(saveMessage).font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     @MainActor
     private func renderShareImage() async {
         posterCover = await CoverCache.shared.image(for: topCover)
+        // Only known durations count; an unknown duration
+        // contributes nothing instead of an invented minute.
         let totalMinutes = library.stats.reduce(0) {
-            $0 + $1.count * max($1.song.durationMS / 60000, 1)
+            $0 + $1.count * ($1.song.durationMS / 60000)
         }
         let poster = ReportPosterView(
             dateText: todayText,

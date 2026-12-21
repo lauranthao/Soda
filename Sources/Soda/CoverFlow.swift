@@ -691,10 +691,11 @@ private struct CoverFlowProgress: View {
 /// mode. Tapping the centred cover (or 打开) enters its detail
 /// page; 播放 starts it without leaving the flow.
 enum LibraryCoverFlowCategory: String, CaseIterable, Identifiable {
-    case albums, playlists, recent, artists
+    case smart, albums, playlists, recent, artists
     var id: String { rawValue }
     var title: String {
         switch self {
+        case .smart: return "智能分类"
         case .albums: return "收藏专辑"
         case .playlists: return "我的歌单"
         case .recent: return "最近播放"
@@ -703,6 +704,7 @@ enum LibraryCoverFlowCategory: String, CaseIterable, Identifiable {
     }
     var emptyMessage: String {
         switch self {
+        case .smart: return "收藏和最近播放里常出现的专辑与歌手会出现在这里。"
         case .albums: return "在专辑页点收藏，或先喜欢几首歌，这里就会有专辑封面。"
         case .playlists: return "新建或导入一个歌单，这里就会有歌单封面。"
         case .recent: return "播几首歌，最近播放的封面会出现在这里。"
@@ -742,6 +744,10 @@ enum LibraryCoverFlowCatalog {
                       favouriteArtists: [ArtistHit] = [])
         -> [LibraryCoverFlowItem] {
         switch category {
+        case .smart:
+            return smartItems(liked: liked, recent: recent,
+                              favouriteAlbums: favouriteAlbums,
+                              favouriteArtists: favouriteArtists)
         case .albums: return albumItems(liked: liked, favourites: favouriteAlbums)
         case .playlists: return playlistItems(liked: liked, playlists: playlists)
         case .recent: return recentItems(recent: recent, liked: liked)
@@ -749,6 +755,57 @@ enum LibraryCoverFlowCatalog {
             return artistItems(favourites: favouriteArtists,
                                liked: liked, recent: recent)
         }
+    }
+
+    /// Smart shelf: albums and artists ranked by how often
+    /// they actually appear across liked + recent, favourited
+    /// ones first. Real counts only, no invented taste.
+    private static func smartItems(liked: [Song], recent: [Song],
+                                   favouriteAlbums: [AlbumHit],
+                                   favouriteArtists: [ArtistHit])
+        -> [LibraryCoverFlowItem] {
+        var albumCounts: [String: Int] = [:]
+        var artistCounts: [String: Int] = [:]
+        for song in liked + recent {
+            if !song.album.isEmpty {
+                albumCounts[albumKey(name: song.album, artist: song.artist),
+                            default: 0] += 1
+            }
+            let artist = Soda30Logic.primaryArtist(song.artist)
+            if !artist.isEmpty {
+                artistCounts[Soda30Logic.normalize(artist), default: 0] += 1
+            }
+        }
+        let albums = albumItems(liked: liked, favourites: favouriteAlbums)
+            .sorted {
+                (albumCounts[albumKey(name: $0.title,
+                                      artist: $0.playSongs.first?.artist ?? "")] ?? 0)
+                    > (albumCounts[albumKey(name: $1.title,
+                                            artist: $1.playSongs.first?.artist ?? "")] ?? 0)
+            }
+        let artists = artistItems(favourites: favouriteArtists,
+                                  liked: liked, recent: recent)
+            .sorted {
+                (artistCounts[Soda30Logic.normalize($0.title)] ?? 0)
+                    > (artistCounts[Soda30Logic.normalize($1.title)] ?? 0)
+            }
+        // Interleave so the shelf mixes albums and artists
+        // instead of two separate blocks.
+        var out: [LibraryCoverFlowItem] = []
+        var albumIndex = 0
+        var artistIndex = 0
+        while albumIndex < albums.count || artistIndex < artists.count {
+            if albumIndex < albums.count {
+                out.append(albums[albumIndex])
+                albumIndex += 1
+            }
+            if artistIndex < artists.count {
+                out.append(artists[artistIndex])
+                artistIndex += 1
+            }
+            if out.count >= 60 { break }
+        }
+        return out
     }
 
     /// Followed (favourited) artists, in the order they were
@@ -887,9 +944,36 @@ struct LibraryCoverFlowView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @ObservedObject private var themeStore = ThemeStore.shared
 
-    @State private var category: LibraryCoverFlowCategory = .albums
+    @State private var category: LibraryCoverFlowCategory =
+        LibraryCoverFlowCategory(
+            rawValue: UserDefaults.standard
+                .string(forKey: "soda.coverflow.category") ?? "") ?? .smart
     @State private var offset: Double = 0
-    @State private var savedOffsets: [LibraryCoverFlowCategory: Double] = [:]
+    @State private var savedOffsets: [LibraryCoverFlowCategory: Double] =
+        LibraryCoverFlowView.loadSavedOffsets()
+
+    private static func loadSavedOffsets()
+        -> [LibraryCoverFlowCategory: Double] {
+        guard let raw = UserDefaults.standard
+            .dictionary(forKey: "soda.coverflow.offsets") else { return [:] }
+        var out: [LibraryCoverFlowCategory: Double] = [:]
+        for (key, value) in raw {
+            if let category = LibraryCoverFlowCategory(rawValue: key),
+               let number = value as? NSNumber {
+                out[category] = number.doubleValue
+            }
+        }
+        return out
+    }
+
+    private func persistPosition() {
+        var raw: [String: Double] = [:]
+        for (key, value) in savedOffsets { raw[key.rawValue] = value }
+        raw[category.rawValue] = offset
+        UserDefaults.standard.set(raw, forKey: "soda.coverflow.offsets")
+        UserDefaults.standard.set(category.rawValue,
+                                  forKey: "soda.coverflow.category")
+    }
     @State private var dragStartOffset: Double?
     @State private var dragging = false
     @State private var backdropColour: Color?
@@ -960,9 +1044,18 @@ struct LibraryCoverFlowView: View {
             .environmentObject(library)
             .tint(sodaColor)
         }
+        .onAppear {
+            offset = min(savedOffsets[category] ?? 0,
+                         Double(max(items.count - 1, 0)))
+        }
+        .onDisappear { persistPosition() }
         .onChange(of: category) { newValue in
             offset = min(savedOffsets[newValue] ?? 0,
                          Double(max(items.count - 1, 0)))
+            persistPosition()
+        }
+        .onChange(of: offset) { _ in
+            savedOffsets[category] = offset
         }
         .onChange(of: items.count) { _ in
             offset = min(max(offset, 0), Double(max(items.count - 1, 0)))

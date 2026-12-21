@@ -321,7 +321,18 @@ struct SodaAudioLabView: View {
                 infoRow("缓冲时长", String(format: "%.2f 秒",
                                             AVAudioSession.sharedInstance().ioBufferDuration))
                 infoRow("最近错误", player.error ?? "无")
+                infoRow("AutoMix", player.autoMix ? "已开" : "已关")
             }
+            Text(SodaAutoMixLogic.verdict(
+                enabled: player.autoMix, duration: player.duration,
+                repeatOne: player.repeatOne,
+                sleepAfterCurrent: player.sleepAfterCurrent,
+                hasNext: player.queue.count > 1))
+                .font(.caption).foregroundStyle(.tertiary)
+            Toggle("AutoMix 交叉淡化", isOn: $player.autoMix)
+                .font(.body)
+            Text("关掉后立刻回到普通切歌；开着但下一首没准备好时也普通切歌，不会停住等。")
+                .font(.caption).foregroundStyle(.tertiary)
             .padding(.horizontal, SodaSpacing.lg)
             .background(Color.primary.opacity(0.04),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
@@ -361,6 +372,9 @@ struct SodaSmartLibraryView: View {
     @State private var message: String?
     @State private var confirmDelete = false
     @State private var showPlaylistPicker = false
+    @State private var undoSnapshot: SodaReferenceSnapshot?
+    @State private var correcting: Song?
+    @State private var refreshTick = 0
 
     private let tabs = ["智能歌单", "歌手", "专辑", "来源", "整理"]
 
@@ -382,6 +396,24 @@ struct SodaSmartLibraryView: View {
                                subtitle: "共 \(allSongs.count) 首歌，按歌手、专辑、来源和规则整理。")
                 SodaSegmentedControl(titles: tabs, selection: $tab)
                 sortRow
+                HStack(spacing: SodaSpacing.sm) {
+                    SodaButton(title: "刷新整理", icon: "arrow.clockwise",
+                               kind: .ghost, expands: false) {
+                        refreshTick += 1
+                        message = "已按最新资料库重新整理（共 \(allSongs.count) 首）。"
+                    }
+                    if undoSnapshot != nil {
+                        SodaButton(title: "撤销删除", icon: "arrow.uturn.backward",
+                                   kind: .secondary, expands: false) {
+                            if let undoSnapshot {
+                                library.restoreReferences(undoSnapshot)
+                            }
+                            undoSnapshot = nil
+                            message = "已恢复删除前的收藏和歌单。"
+                        }
+                    }
+                }
+                .id(refreshTick)
                 if selecting { batchBar }
                 tabContent
                 if let message {
@@ -408,6 +440,10 @@ struct SodaSmartLibraryView: View {
             Button("删除引用", role: .destructive) { deleteSelectedReferences() }
         } message: {
             Text("会从我喜欢和歌单里移除所选 \(selectedSongs.count) 首。已下载的本地文件不会被删除，要删文件请到已下载页面。")
+        }
+        .sheet(item: $correcting) { song in
+            SodaCorrectionEditor(song: song)
+                .environmentObject(library)
         }
         .sheet(isPresented: $showPlaylistPicker) {
             NavigationStack {
@@ -513,6 +549,7 @@ struct SodaSmartLibraryView: View {
             ForEach(SodaSmartPlaylist.allCases) { kind in
                 SodaSmartPlaylistRow(kind: kind, sort: sort)
             }
+            SodaRulePlaylistsSection()
             if selecting {
                 selectableList(sort.sorted(allSongs, stats: library.stats))
             }
@@ -560,7 +597,42 @@ struct SodaSmartLibraryView: View {
     private var organizeContent: some View {
         let duplicates = SodaLibraryLogic.duplicateGroups(allSongs)
         let missing = SodaLibraryLogic.missingCover(allSongs)
+        let suggestions = SodaLibrarySuggestions.suggestions(
+            liked: library.liked, recent: library.recent,
+            downloads: library.downloads, playlists: library.playlists,
+            stats: library.stats)
+        let incomplete = SodaLibrarySuggestions.incomplete(allSongs)
         return VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
+            if !suggestions.isEmpty {
+                VStack(alignment: .leading, spacing: SodaSpacing.md) {
+                    SodaSectionHeader(title: "分类建议",
+                                      subtitle: "按歌手和专辑的真实分组")
+                    ForEach(suggestions) { suggestion in
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(suggestion.title).font(.headline)
+                                    .lineLimit(1)
+                                Text(suggestion.detail).font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("建歌单") {
+                                library.addPlaylist(
+                                    name: suggestion.title
+                                        .replacingOccurrences(of: "把「", with: "")
+                                        .replacingOccurrences(of: "」建成歌单", with: "")
+                                        .replacingOccurrences(of: "把专辑「", with: ""),
+                                    songs: suggestion.songs)
+                                message = "歌单已建好，可以在资料库里改名和调整。"
+                            }
+                            .font(.subheadline.weight(.semibold))
+                        }
+                        .padding(SodaSpacing.lg)
+                        .background(Color.primary.opacity(0.04),
+                                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+                    }
+                }
+            }
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 SodaSectionHeader(title: "重复歌曲",
                                   subtitle: duplicates.isEmpty
@@ -578,6 +650,13 @@ struct SodaSmartLibraryView: View {
                                     .font(.subheadline.weight(.semibold))
                             }
                         }
+                        Button("只留第一首，其余移出收藏和歌单") {
+                            undoSnapshot = library.referenceSnapshot()
+                            library.removeReferences(
+                                ids: Set(group.dropFirst().map(\.id)))
+                            message = "重复引用已清理，本地文件没动；点上方撤销删除可恢复。"
+                        }
+                        .font(.subheadline.weight(.semibold))
                     }
                     .padding(SodaSpacing.lg)
                     .background(Color.primary.opacity(0.04),
@@ -589,6 +668,19 @@ struct SodaSmartLibraryView: View {
                               items: missing.prefix(50).map {
                                   RoamItem(song: $0, reason: "")
                               })
+            if !incomplete.isEmpty {
+                VStack(alignment: .leading, spacing: SodaSpacing.md) {
+                    SodaSectionHeader(title: "信息不全，手动纠正",
+                                      subtitle: "\(incomplete.count) 首缺歌手、专辑或封面")
+                    ForEach(Array(incomplete.prefix(20))) { song in
+                        HStack(spacing: 8) {
+                            SongRow(song: song, list: incomplete)
+                            Button("纠正") { correcting = song }
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+            }
             if selecting {
                 selectableList(sort.sorted(allSongs, stats: library.stats))
             }
@@ -652,16 +744,10 @@ struct SodaSmartLibraryView: View {
     }
 
     private func deleteSelectedReferences() {
-        let ids = selectedIDs
-        for song in selectedSongs where library.isLiked(song) {
-            library.toggleLike(song)
-        }
-        for index in library.playlists.indices {
-            library.playlists[index].songs.removeAll { ids.contains($0.id) }
-        }
-        library.save()
+        undoSnapshot = library.referenceSnapshot()
+        library.removeReferences(ids: selectedIDs)
         selectedIDs = []
-        message = "已从我喜欢和歌单移除，本地文件没有动。"
+        message = "已从我喜欢和歌单移除，本地文件没有动；点上方撤销删除可恢复。"
     }
 }
 

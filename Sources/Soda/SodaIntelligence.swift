@@ -24,7 +24,64 @@ enum SodaEventType: String, Codable, CaseIterable {
     case recommendationAccepted
     case recommendationRejected
     case playlistCreated
+    case playlistUpdated
     case queueChanged
+    case downloadCompleted
+    case artistFollowed
+    case artistUnfollowed
+
+    /// Stable wire name from the 4.0 task book, so exported or
+    /// inspected events read the same across builds.
+    var wireName: String {
+        switch self {
+        case .trackStarted: return "track_started"
+        case .trackCompleted: return "track_completed"
+        case .trackSkipped: return "track_skipped"
+        case .trackLiked: return "track_liked"
+        case .trackUnliked: return "track_unliked"
+        case .trackDisliked: return "track_disliked"
+        case .searchPerformed: return "search"
+        case .moodSelected: return "mood"
+        case .recommendationAccepted: return "recommendation_accepted"
+        case .recommendationRejected: return "recommendation_rejected"
+        case .playlistCreated: return "playlist_created"
+        case .playlistUpdated: return "playlist_updated"
+        case .queueChanged: return "queue_changed"
+        case .downloadCompleted: return "download_completed"
+        case .artistFollowed: return "artist_followed"
+        case .artistUnfollowed: return "artist_unfollowed"
+        }
+    }
+}
+
+/// Unified playback context carried by queue / track events:
+/// where playback came from and the queue shape at that moment.
+/// One shape for every surface instead of ad-hoc detail strings.
+struct SodaPlaybackContext: Codable, Equatable {
+    var source: String
+    var queueCount: Int
+    var index: Int
+    var shuffle: Bool
+    var repeatOne: Bool
+    init(source: String, queueCount: Int = 0, index: Int = -1,
+         shuffle: Bool = false, repeatOne: Bool = false) {
+        self.source = source
+        self.queueCount = queueCount
+        self.index = index
+        self.shuffle = shuffle
+        self.repeatOne = repeatOne
+    }
+    enum CodingKeys: String, CodingKey {
+        case source, queueCount, index, shuffle, repeatOne
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        queueCount = try c.decodeIfPresent(Int.self, forKey: .queueCount) ?? 0
+        index = try c.decodeIfPresent(Int.self, forKey: .index) ?? -1
+        shuffle = try c.decodeIfPresent(Bool.self, forKey: .shuffle) ?? false
+        repeatOne = try c.decodeIfPresent(Bool.self, forKey: .repeatOne) ?? false
+    }
 }
 
 /// One thing that happened, recorded once at the place it
@@ -40,15 +97,23 @@ struct SodaEvent: Codable, Identifiable, Equatable {
     var detail: String?
     var source: String
     var version: Int
+    /// Unified song identity (title + primary artist + version
+    /// tag), so the same recording on two lines counts once
+    /// while live / cover / remaster / edit stay apart.
+    var identityKey: String?
+    var context: SodaPlaybackContext?
 
     enum CodingKeys: String, CodingKey {
         case id, type, atMS, songID, songName, artist, detail, source, version
+        case identityKey, context
     }
 
     init(id: UUID = UUID(), type: SodaEventType, atMS: Int,
          songID: String? = nil, songName: String? = nil,
          artist: String? = nil, detail: String? = nil,
-         source: String, version: Int = 1) {
+         source: String, version: Int = 2,
+         identityKey: String? = nil,
+         context: SodaPlaybackContext? = nil) {
         self.id = id
         self.type = type
         self.atMS = atMS
@@ -58,14 +123,19 @@ struct SodaEvent: Codable, Identifiable, Equatable {
         self.detail = detail
         self.source = source
         self.version = version
+        self.identityKey = identityKey
+        self.context = context
     }
 
     init(type: SodaEventType, song: Song? = nil, detail: String? = nil,
-         source: String, at date: Date = Date()) {
+         source: String, at date: Date = Date(),
+         context: SodaPlaybackContext? = nil) {
         self.init(type: type,
                   atMS: Int(date.timeIntervalSince1970 * 1000),
                   songID: song?.id, songName: song?.name,
-                  artist: song?.artist, detail: detail, source: source)
+                  artist: song?.artist, detail: detail, source: source,
+                  identityKey: song.map { SodaSongIdentity.identityKey($0) },
+                  context: context)
     }
 
     init(from decoder: Decoder) throws {
@@ -78,7 +148,11 @@ struct SodaEvent: Codable, Identifiable, Equatable {
         artist = try c.decodeIfPresent(String.self, forKey: .artist)
         detail = try c.decodeIfPresent(String.self, forKey: .detail)
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        // v1 events predate identity/context; they decode with
+        // those fields absent and keep their recorded version.
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        identityKey = try c.decodeIfPresent(String.self, forKey: .identityKey)
+        context = try c.decodeIfPresent(SodaPlaybackContext.self, forKey: .context)
     }
 }
 
@@ -124,8 +198,27 @@ final class SodaEventStore: ObservableObject {
     }
 
     func record(_ type: SodaEventType, song: Song? = nil,
-                detail: String? = nil, source: String) {
-        record(SodaEvent(type: type, song: song, detail: detail, source: source))
+                detail: String? = nil, source: String,
+                context: SodaPlaybackContext? = nil) {
+        record(SodaEvent(type: type, song: song, detail: detail,
+                         source: source, context: context))
+    }
+
+    /// Backup restore: union by event id, oldest first, capped.
+    /// Restoring the same backup twice adds nothing.
+    func mergeRestored(_ incoming: [SodaEvent]) {
+        var known = Set(events.map(\.id))
+        var added = false
+        for event in incoming where known.insert(event.id).inserted {
+            events.append(event)
+            added = true
+        }
+        guard added else { return }
+        events.sort { $0.atMS < $1.atMS }
+        if events.count > Self.cap {
+            events = Array(events.suffix(Self.cap))
+        }
+        persist()
     }
 
     func clear() {
@@ -181,6 +274,16 @@ enum SodaSongIdentity {
         }
         if lower.contains("现场") || lower.contains("live") {
             return "live"
+        }
+        if lower.contains("remaster") || lower.contains("重制") {
+            return "remaster"
+        }
+        if lower.contains("剪辑") || lower.contains("radio edit")
+            || lower.contains("(edit)") || lower.contains("（edit）") {
+            return "edit"
+        }
+        if lower.contains("acoustic") || lower.contains("不插电") {
+            return "acoustic"
         }
         return ""
     }
@@ -291,8 +394,11 @@ struct MusicProfile {
             case .trackSkipped: delta = -1
             case .trackUnliked, .recommendationRejected: delta = -2
             case .trackDisliked: delta = -6
+            case .artistFollowed: delta = 4
+            case .artistUnfollowed: delta = -4
             case .searchPerformed, .moodSelected,
-                 .playlistCreated, .queueChanged:
+                 .playlistCreated, .playlistUpdated, .queueChanged,
+                 .downloadCompleted:
                 continue
             }
             signalCount += 1

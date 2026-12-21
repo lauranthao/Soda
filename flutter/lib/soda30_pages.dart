@@ -562,7 +562,7 @@ class MemoriesPage extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 32),
             children: [
               soda30Note(
-                  context, '带时间的播放记录从 Soda 3.0 开始积累；更早的播放只有次数、没有日期，不会编造回忆时间。'),
+                  context, '带时间的播放记录从 Soda 3.0 开始积累；更早的播放只有次数、没有日期，不会编造回忆时间。点一个回忆看详情，可以分享，也可以删掉它的记录。'),
               if (shelves.isEmpty)
                 const Padding(
                   padding: EdgeInsets.only(top: 24),
@@ -577,16 +577,182 @@ class MemoriesPage extends StatelessWidget {
                 Padding(
                   padding:
                       const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
-                  child:
-                      SectionHeader(title: shelf.title, subtitle: shelf.detail),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => MemoryDetailPage(
+                            store: store, player: player, shelf: shelf),
+                      ),
+                    ),
+                    child: SectionHeader(
+                      title: shelf.title,
+                      subtitle: '${shelf.detail} · 点开看详情',
+                      trailing: const Icon(CupertinoIcons.chevron_right,
+                          size: 15),
+                    ),
+                  ),
                 ),
                 const SizedBox(height: SodaLayout.sm),
                 soda30SongRows(context,
-                    songs: shelf.songs, store: store, player: player),
+                    songs: shelf.songs,
+                    store: store,
+                    player: player,
+                    source: 'memories'),
               ],
+              const SizedBox(height: SodaLayout.xxl),
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SectionHeader(
+                        title: '隐私', subtitle: '回忆只存在这台设备上，不上传'),
+                    const SizedBox(height: SodaLayout.sm),
+                    Text(
+                      '带时间记录共 ${data.events.length} 条，只用于回忆、报告和推荐，保存在本机。清除后回忆和趋势会重新积累；我喜欢、歌单和播放次数不受影响。',
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.45,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: SodaLayout.md),
+                    OutlinedButton.icon(
+                      onPressed: data.events.isEmpty
+                          ? null
+                          : () async {
+                              final confirmed = await _extraConfirm(
+                                context,
+                                '清除全部带时间记录？',
+                                '回忆、往年今日和趋势统计会被清掉，重新积累。我喜欢、歌单和播放次数保留。',
+                                '清除',
+                              );
+                              if (!confirmed || !context.mounted) return;
+                              final removed = data.clearTimedRecords();
+                              toast(context, '已清除 $removed 条记录');
+                            },
+                      icon: const Icon(CupertinoIcons.trash, size: 16),
+                      label: const Text('清除带时间记录'),
+                    ),
+                  ],
+                ),
+              ),
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+/// One memory shelf in full: play it, share it as text, or
+/// delete the timed records behind it (privacy).
+class MemoryDetailPage extends StatelessWidget {
+  const MemoryDetailPage(
+      {super.key,
+      required this.store,
+      required this.player,
+      required this.shelf});
+  final Store store;
+  final PlayerCtl player;
+  final MemoryShelf shelf;
+
+  String get _shareText {
+    final buffer = StringBuffer()
+      ..writeln('我的 Soda 回忆 · ${shelf.title}')
+      ..writeln(shelf.detail);
+    for (var i = 0; i < shelf.songs.length; i++) {
+      buffer.writeln(
+          '${i + 1}. 《${shelf.songs[i].name}》— ${shelf.songs[i].artist}');
+    }
+    return buffer.toString().trim();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final data = Soda30Data.instance;
+    return _extraScaffold(
+      context,
+      title: shelf.title,
+      actions: [
+        IconButton(
+          icon: const Icon(CupertinoIcons.share),
+          tooltip: '分享这个回忆',
+          onPressed: () async {
+            try {
+              await Share.share(_shareText, subject: '我的 Soda 回忆');
+            } catch (_) {
+              await Clipboard.setData(ClipboardData(text: _shareText));
+              if (context.mounted) toast(context, '已复制到剪贴板');
+            }
+          },
+        ),
+      ],
+      child: AnimatedBuilder(
+        animation: Listenable.merge([store, player, data]),
+        builder: (context, _) => ListView(
+          padding: const EdgeInsets.only(bottom: 32),
+          children: [
+            Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+              child: SectionHeader(
+                  title: shelf.title,
+                  subtitle: '${shelf.detail} · ${shelf.songs.length} 首'),
+            ),
+            const SizedBox(height: SodaLayout.md),
+            Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+              child: PlayShuffleActions(
+                  songs: shelf.songs, player: player, source: 'memories'),
+            ),
+            const SizedBox(height: SodaLayout.md),
+            soda30SongRows(context,
+                songs: shelf.songs,
+                store: store,
+                player: player,
+                source: 'memories'),
+            const SizedBox(height: SodaLayout.xl),
+            Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '删除这个回忆只会清掉这些歌的带时间记录，我喜欢、歌单和播放次数都保留。',
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.45,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: SodaLayout.md),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final confirmed = await _extraConfirm(
+                        context,
+                        '删除「${shelf.title}」的记录？',
+                        '这些歌的带时间播放记录会被清掉，这个回忆就不再出现。',
+                        '删除记录',
+                      );
+                      if (!confirmed || !context.mounted) return;
+                      final removed = data.deleteTimedRecordsFor(
+                          shelf.songs.map((s) => s.id).toSet());
+                      toast(context, '已删除 $removed 条记录');
+                      Navigator.of(context).pop();
+                    },
+                    icon: const Icon(CupertinoIcons.trash, size: 16),
+                    label: const Text('删除这个回忆的记录'),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1124,6 +1290,10 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
         added++;
       }
     }
+    if (added > 0) {
+      Soda30Data.instance.recordEvent(SodaEventType.playlistUpdated, null,
+          source: 'batch-add:${target.name}:$added');
+    }
     store.save();
     if (mounted) toast(context, '已加入「${target.name}」$added 首');
     setState(() {
@@ -1176,18 +1346,19 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
     }
   }
 
-  Future<void> _createRule() async {
-    final nameController = TextEditingController();
-    final artistController = TextEditingController();
-    var minPlays = 0;
-    var liked = false;
-    var downloaded = false;
-    var missing = false;
+  Future<void> _createRule([SmartRule? existing]) async {
+    final nameController = TextEditingController(text: existing?.name ?? '');
+    final artistController =
+        TextEditingController(text: existing?.artistContains ?? '');
+    var minPlays = existing?.minPlays ?? 0;
+    var liked = existing?.likedOnly ?? false;
+    var downloaded = existing?.downloadedOnly ?? false;
+    var missing = existing?.missingCoverOnly ?? false;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setLocal) => AlertDialog(
-          title: const Text('新建智能歌单'),
+          title: Text(existing == null ? '新建智能歌单' : '编辑智能歌单'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1244,7 +1415,7 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
                 child: const Text('取消')),
             FilledButton(
                 onPressed: () => Navigator.pop(context, true),
-                child: const Text('创建')),
+                child: Text(existing == null ? '创建' : '保存')),
           ],
         ),
       ),
@@ -1254,6 +1425,7 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
     nameController.dispose();
     artistController.dispose();
     if (ok != true || name.isEmpty) return;
+    if (existing != null) data.smartRules.remove(existing);
     data.smartRules.removeWhere((r) => r.name == name);
     data.smartRules.add(SmartRule(
       name: name,
@@ -1527,6 +1699,11 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
                             onPressed: songs.isEmpty
                                 ? null
                                 : () => player.playQueue(songs, 0),
+                          ),
+                          IconButton(
+                            tooltip: '编辑规则',
+                            icon: const Icon(CupertinoIcons.pencil, size: 18),
+                            onPressed: () => _createRule(rule),
                           ),
                           IconButton(
                             tooltip: '删除规则',

@@ -257,7 +257,7 @@ class _SodaDynamicBackdropState extends State<SodaDynamicBackdrop> {
 
 enum CoverFlowMode { queue, library }
 
-enum CoverFlowLibraryCategory { albums, artists, playlists, recent }
+enum CoverFlowLibraryCategory { albums, artists, playlists, recent, smart }
 
 extension CoverFlowLibraryCategoryName on CoverFlowLibraryCategory {
   String get label => switch (this) {
@@ -265,6 +265,7 @@ extension CoverFlowLibraryCategoryName on CoverFlowLibraryCategory {
         CoverFlowLibraryCategory.artists => '关注歌手',
         CoverFlowLibraryCategory.playlists => '收藏歌单',
         CoverFlowLibraryCategory.recent => '最近',
+        CoverFlowLibraryCategory.smart => '智能歌单',
       };
 
   String get emptyTitle => switch (this) {
@@ -272,6 +273,7 @@ extension CoverFlowLibraryCategoryName on CoverFlowLibraryCategory {
         CoverFlowLibraryCategory.artists => '还没有关注歌手',
         CoverFlowLibraryCategory.playlists => '还没有歌单',
         CoverFlowLibraryCategory.recent => '还没有最近播放',
+        CoverFlowLibraryCategory.smart => '还没有智能歌单',
       };
 
   String get emptyMessage => switch (this) {
@@ -279,6 +281,7 @@ extension CoverFlowLibraryCategoryName on CoverFlowLibraryCategory {
         CoverFlowLibraryCategory.artists => '搜一位歌手，打开详情点「关注」，它就会出现在这里。',
         CoverFlowLibraryCategory.playlists => '新建或收藏一个歌单，它就会出现在这里。',
         CoverFlowLibraryCategory.recent => '播放几首歌，最近听过的专辑会出现在这里。',
+        CoverFlowLibraryCategory.smart => '在智能资料库里按规则建一个智能歌单，它就会出现在这里。',
       };
 }
 
@@ -391,6 +394,25 @@ List<CoverFlowLibraryItem> soda60LibraryItems(
             badge: '最近',
             songs: groups[key],
           ),
+      ];
+    case CoverFlowLibraryCategory.smart:
+      // Smart classification: rule playlists evaluated live
+      // against the library, same as the smart library page.
+      return [
+        for (final rule in Soda30Data.instance.smartRules)
+          () {
+            final songs = SmartLibraryEngine.evaluateRule(rule, store);
+            return CoverFlowLibraryItem(
+              title: rule.name,
+              subtitle: '${rule.summary} · ${songs.length} 首',
+              cover: songs
+                  .map((song) => song.cover)
+                  .firstWhere((c) => c != null && c.isNotEmpty,
+                      orElse: () => null),
+              badge: '智能歌单',
+              songs: songs,
+            );
+          }(),
       ];
   }
 }
@@ -770,6 +792,8 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     sodaDisposeLater(controller);
     if (name == null || name.isEmpty || name == playlist.name) return;
     setState(() => playlist.name = name);
+    Soda30Data.instance.recordEvent(SodaEventType.playlistUpdated, null,
+        source: 'rename:$name');
     await store.save();
     if (mounted) toast(context, '已改名为「$name」');
   }
@@ -780,6 +804,8 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     final at = playlist.songs.indexWhere((s) => identical(s, song));
     if (at < 0) return;
     setState(() => playlist.songs.removeAt(at));
+    Soda30Data.instance.recordEvent(SodaEventType.playlistUpdated, song,
+        source: 'remove:${playlist.name}');
     store.save();
     toast(context, '已从歌单移除「${song.name}」');
   }
@@ -792,6 +818,8 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
       final song = playlist.songs.removeAt(from);
       playlist.songs.insert(to, song);
     });
+    Soda30Data.instance.recordEvent(SodaEventType.playlistUpdated, null,
+        source: 'reorder:${playlist.name}');
     store.save();
   }
 
@@ -843,6 +871,8 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     );
     if (confirmed != true || !mounted) return;
     store.playlists.removeWhere((p) => p.id == playlist.id);
+    Soda30Data.instance.recordEvent(SodaEventType.playlistUpdated, null,
+        source: 'delete:${playlist.name}');
     // Leave at once; the save lands in the background and the
     // library rebuilds when it notifies.
     unawaited(store.save());

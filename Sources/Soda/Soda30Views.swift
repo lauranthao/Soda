@@ -94,8 +94,15 @@ struct SodaDiscoveryView: View {
     @State private var similarItems: [RoamItem] = []
     @State private var artistItems: [RoamItem] = []
     @State private var selectedArtist: String?
+    @State private var newItems: [RoamItem] = []
+    @State private var albumItems: [RoamItem] = []
+    @State private var styleItems: [RoamItem] = []
+    @State private var selectedStyle: String?
     @State private var loading = false
+    @State private var failed = false
+    @State private var fromCache = false
     @State private var batch = 0
+    private let exploreStyles = ["流行", "摇滚", "民谣", "电子", "爵士", "轻音乐"]
 
     private var hasHistory: Bool {
         return !library.stats.isEmpty || !library.liked.isEmpty || !library.recent.isEmpty
@@ -114,7 +121,17 @@ struct SodaDiscoveryView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
                 SodaPageHeader(eyebrow: "Soda 3.0", title: "智能发现",
                                subtitle: "推荐原因都写在歌下面，不喜欢就点右边的菜单告诉 Soda。")
-                if loading && roamItems.isEmpty && dailyItems.isEmpty {
+                if fromCache {
+                    Text("先显示今天缓存的推荐，正在后台刷新。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if failed && roamItems.isEmpty && dailyItems.isEmpty
+                    && newItems.isEmpty {
+                    SodaErrorState(message: "推荐没加载出来，检查网络后重试。") {
+                        batch += 1
+                        load()
+                    }
+                } else if loading && roamItems.isEmpty && dailyItems.isEmpty {
                     SodaLoadingState(text: "按你常听的歌找歌")
                 } else if !hasHistory {
                     SodaEmptyState(title: "先播放几首歌", icon: "sparkles",
@@ -134,6 +151,12 @@ struct SodaDiscoveryView: View {
                                           onFeedback: { applyFeedback() })
                     }
                     artistSection
+                    albumExploreSection
+                    styleExploreSection
+                    Soda30SongSection(title: "新歌",
+                                      subtitle: "最近的新歌，先听听看",
+                                      items: newItems, showFeedback: true,
+                                      onFeedback: { applyFeedback() })
                     Soda30SongSection(title: "冷门宝藏",
                                       subtitle: "不那么热门，但可能正合口味",
                                       items: gemItems, showFeedback: true,
@@ -168,7 +191,66 @@ struct SodaDiscoveryView: View {
                 .disabled(loading)
             }
         }
-        .onAppear { if roamItems.isEmpty && dailyItems.isEmpty { load() } }
+        .refreshable {
+            batch += 1
+            await loadAndWait()
+        }
+        .onAppear {
+            if roamItems.isEmpty && dailyItems.isEmpty {
+                if let cached = SodaDiscoveryCache.load(now: Date()) {
+                    dailyItems = cached.daily.map {
+                        RoamItem(song: $0,
+                                 reason: cached.reasons[$0.id] ?? "每日推荐")
+                    }
+                    roamItems = cached.roam.map {
+                        RoamItem(song: $0,
+                                 reason: cached.reasons[$0.id] ?? "为你漫游")
+                    }
+                    fromCache = true
+                }
+                load()
+            }
+        }
+    }
+
+    private var albumExploreSection: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: "专辑探索",
+                              subtitle: "你常听专辑之外的同歌手专辑歌")
+            if albumItems.isEmpty {
+                SodaEmptyState(title: "暂时没有专辑推荐", icon: "square.stack",
+                               message: "多播几张专辑，这里会出现探索推荐。")
+            } else {
+                Soda30SongSection(title: "专辑里的歌",
+                                  subtitle: "按你常听的专辑歌手找",
+                                  items: albumItems, showFeedback: true,
+                                  onFeedback: { applyFeedback() })
+            }
+        }
+    }
+
+    private var styleExploreSection: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: "风格探索", subtitle: "换个风格听听")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: SodaSpacing.sm) {
+                    ForEach(exploreStyles, id: \.self) { style in
+                        Button { loadStyle(style) } label: {
+                            SodaChip(title: style,
+                                     selected: selectedStyle == style)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            if selectedStyle != nil {
+                Soda30SongSection(title: selectedStyle ?? "",
+                                  subtitle: "这个风格的歌",
+                                  items: styleItems, showFeedback: true,
+                                  onFeedback: { applyFeedback() })
+            }
+        }
     }
 
     private var artistSection: some View {
@@ -202,34 +284,98 @@ struct SodaDiscoveryView: View {
         dailyItems = feedback.filterItems(dailyItems, now: now)
         similarItems = feedback.filterItems(similarItems, now: now)
         artistItems = feedback.filterItems(artistItems, now: now)
+        newItems = feedback.filterItems(newItems, now: now)
+        albumItems = feedback.filterItems(albumItems, now: now)
+        styleItems = feedback.filterItems(styleItems, now: now)
     }
 
     private func load() {
+        Task { await loadAndWait() }
+    }
+
+    @MainActor
+    private func loadAndWait() async {
         guard !loading else { return }
         loading = true
-        Task { @MainActor in
-            if hasHistory {
-                let result = await RoamService.recommend(
-                    stats: library.stats, liked: library.liked,
-                    recent: library.recent, downloads: library.downloads,
-                    batch: batch)
-                roamItems = result.items
-            }
-            await loadDaily()
-            await loadSimilar()
-            applyFeedback()
-            // Rank every discovery list with the 4.0 profile
+        failed = false
+        if hasHistory {
+            let result = await RoamService.recommend(
+                stats: library.stats, liked: library.liked,
+                recent: library.recent, downloads: library.downloads,
+                batch: batch)
+            if !result.items.isEmpty { roamItems = result.items }
+        }
+        await loadDaily()
+        await loadSimilar()
+        await loadNew()
+        await loadAlbumExplore()
+        applyFeedback()
+        // Rank every discovery list with the 4.0 profile
             // scorer (event weights + feedback + queue exclusion
             // + same-recording dedupe). Daily stays date-seeded
             // from the user's own library by design.
-            let queued = Set(player.queue.map(\.id))
-            roamItems = SodaRecommender.ranked(
-                roamItems, library: library, queueIDs: queued,
-                limit: 50, artistCap: 2)
-            similarItems = SodaRecommender.ranked(
-                similarItems, library: library, queueIDs: queued,
-                limit: 20, artistCap: 5)
-            loading = false
+        let queued = Set(player.queue.map(\.id))
+        roamItems = SodaRecommender.ranked(
+            roamItems, library: library, queueIDs: queued,
+            limit: 50, artistCap: 2)
+        similarItems = SodaRecommender.ranked(
+            similarItems, library: library, queueIDs: queued,
+            limit: 20, artistCap: 5)
+        newItems = SodaRecommender.ranked(
+            newItems, library: library, queueIDs: queued,
+            limit: 20, artistCap: 2)
+        albumItems = SodaRecommender.ranked(
+            albumItems, library: library, queueIDs: queued,
+            limit: 20, artistCap: 3)
+        failed = roamItems.isEmpty && dailyItems.isEmpty
+            && newItems.isEmpty && !fromCache
+        if !dailyItems.isEmpty || !roamItems.isEmpty {
+            SodaDiscoveryCache.save(daily: dailyItems, roam: roamItems,
+                                    now: Date())
+            fromCache = false
+        }
+        loading = false
+    }
+
+    private func loadNew() async {
+        let page = await SearchService.searchPage("新歌", page: batch % 4)
+        let known = Set(library.stats.map(\.song.id))
+        let songs = Soda30Logic.deduped(page.songs)
+            .filter { !known.contains($0.id) }
+        if !songs.isEmpty {
+            newItems = songs.prefix(20).map {
+                RoamItem(song: $0, reason: "新歌 · 还没听过")
+            }
+        }
+    }
+
+    private func loadAlbumExplore() async {
+        let dna = SodaStats.dna(stats: library.stats,
+                                playDays: library.playDays,
+                                playHours: library.playHours)
+        guard let album = dna.topAlbums.first?.0 else {
+            albumItems = []
+            return
+        }
+        let page = await SearchService.searchPage(album, page: 0)
+        let known = Set(library.stats.map(\.song.id))
+        let songs = Soda30Logic.deduped(page.songs)
+            .filter { !known.contains($0.id) }
+        albumItems = songs.prefix(20).map {
+            RoamItem(song: $0, reason: "你常听专辑《\(album)》")
+        }
+    }
+
+    private func loadStyle(_ style: String) {
+        selectedStyle = style
+        Task { @MainActor in
+            let page = await SearchService.searchPage(style + " 新歌",
+                                                      page: batch % 4)
+            let songs = Soda30Logic.deduped(page.songs)
+            styleItems = SodaRecommender.ranked(
+                songs.map { RoamItem(song: $0, reason: "\(style)风格探索") },
+                library: library, limit: 30, artistCap: 2)
+            applyFeedback()
         }
     }
 
@@ -292,6 +438,9 @@ struct SodaRadioView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @ObservedObject private var feedbackStore = SodaFeedbackStore.shared
+    @ObservedObject private var historyStore = SodaRadioHistoryStore.shared
+    @ObservedObject private var network = NetworkMonitor.shared
+    @State private var showPlayer = false
     @State private var stationName: String?
     /// Which station is running, so 重新生成 and the refill
     /// fetch more of the same station instead of silently
@@ -320,12 +469,18 @@ struct SodaRadioView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
                 SodaPageHeader(eyebrow: "Soda 3.0", title: "Soda 电台",
                                subtitle: "选一个电台，一直播下去；退出会恢复原来的队列。")
+                if network.isOffline {
+                    Label("现在离线，电台会先播队列里的歌，联网后自动补歌。",
+                          systemImage: "wifi.slash")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
                 if let stationName {
                     activeSection(stationName)
                 }
                 stationSection
                 styleSection
                 moodSection
+                historySection
                 if let message {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -338,24 +493,77 @@ struct SodaRadioView: View {
         .navigationTitle("Soda 电台")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: player.current?.id) { _ in refillIfNeeded() }
+        .onChange(of: network.isOffline) { offline in
+            // Network came back mid-station: top the queue up
+            // again instead of waiting for the next song change.
+            if !offline, stationName != nil {
+                message = "网络恢复，正在给电台补歌。"
+                refillIfNeeded(force: true)
+            }
+        }
+        .fullScreenCover(isPresented: $showPlayer) {
+            PlayerView()
+                .environmentObject(player)
+                .environmentObject(library)
+        }
+    }
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: "电台历史", subtitle: "最近开过的电台")
+            if historyStore.entries.isEmpty {
+                Text("还没有开过电台。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 10) {
+                    ForEach(historyStore.entries.prefix(8)) { entry in
+                        HStack {
+                            Text(entry.stationName).lineLimit(1)
+                            Spacer()
+                            Text(Date(timeIntervalSince1970:
+                                        Double(entry.startedAtMS) / 1000)
+                                .formatted(date: .abbreviated,
+                                           time: .shortened))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(SodaSpacing.lg)
+                .background(Color.primary.opacity(0.04),
+                            in: RoundedRectangle(cornerRadius: SodaRadius.card,
+                                                 style: .continuous))
+                SodaButton(title: "清空电台历史", icon: "trash",
+                           kind: .ghost) { historyStore.clear() }
+            }
+        }
     }
 
     private func activeSection(_ name: String) -> some View {
         VStack(alignment: .leading, spacing: SodaSpacing.md) {
             SodaSectionHeader(title: name, subtitle: "队列里还有 \(player.queue.count) 首")
             if let current = player.current {
-                HStack(spacing: SodaSpacing.lg) {
-                    CoverView(song: current, size: 64)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(current.name).font(.headline).lineLimit(1)
-                        Text(current.artist).font(.subheadline)
-                            .foregroundStyle(.secondary).lineLimit(1)
+                Button { showPlayer = true } label: {
+                    HStack(spacing: SodaSpacing.lg) {
+                        CoverView(song: current, size: 64)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(current.name).font(.headline).lineLimit(1)
+                                .foregroundStyle(.primary)
+                            Text(current.artist).font(.subheadline)
+                                .foregroundStyle(.secondary).lineLimit(1)
+                            Text("点开进播放页看详情和歌词")
+                                .font(.caption).foregroundStyle(.tertiary)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
                     }
-                    Spacer(minLength: 0)
+                    .padding(SodaSpacing.lg)
+                    .background(Color.primary.opacity(0.04),
+                                in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+                    .contentShape(Rectangle())
                 }
-                .padding(SodaSpacing.lg)
-                .background(Color.primary.opacity(0.04),
-                            in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+                .buttonStyle(.plain)
                 HStack(spacing: SodaSpacing.sm) {
                     SodaButton(title: player.isPlaying ? "暂停" : "播放",
                                icon: player.isPlaying ? "pause.fill" : "play.fill",
@@ -499,11 +707,12 @@ struct SodaRadioView: View {
             }
             stationName = name
             stationKind = kind
+            historyStore.record(stationName: name)
             SodaEventStore.shared.record(.recommendationAccepted,
                                          song: first, detail: name,
                                          source: "radio")
             let window = SodaRadioLogic.refill(queue: [], candidates: songs)
-            player.play(first, in: window)
+            player.play(first, in: window, source: "radio")
         }
     }
 
@@ -526,7 +735,7 @@ struct SodaRadioView: View {
                                          song: first, detail: name,
                                          source: "radio")
             let window = SodaRadioLogic.refill(queue: [], candidates: songs)
-            player.play(first, in: window)
+            player.play(first, in: window, source: "radio")
             message = "\(name) 已重新生成。"
         }
     }
@@ -544,12 +753,12 @@ struct SodaRadioView: View {
         savedCurrent = nil
     }
 
-    private func refillIfNeeded() {
+    private func refillIfNeeded(force: Bool = false) {
         guard stationName != nil, !loading,
               let current = player.current,
               let index = player.queue.firstIndex(where: { $0.id == current.id }),
-              SodaRadioLogic.shouldRefill(currentIndex: index,
-                                          queueCount: player.queue.count)
+              force || SodaRadioLogic.shouldRefill(
+                currentIndex: index, queueCount: player.queue.count)
         else { return }
         loading = true
         Task { @MainActor in
@@ -641,28 +850,68 @@ struct SodaRadioView: View {
 struct SodaMoodView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
+    @ObservedObject private var prefsStore = SodaMoodPrefsStore.shared
     @State private var route: SodaMood?
+    @State private var customRoute: SodaCustomMood?
+    @State private var newMoodName = ""
+    @State private var newMoodKeyword = ""
+    @State private var moodMessage: String?
+
+    private var favouriteMoods: [SodaMood] {
+        return prefsStore.prefs.favouriteRawValues
+            .compactMap { SodaMood(rawValue: $0) }
+    }
+    private var historyMoods: [SodaMood] {
+        return prefsStore.prefs.historyKeys
+            .compactMap { SodaMood(rawValue: $0) }
+    }
+
+    private func open(_ mood: SodaMood) {
+        route = mood
+        prefsStore.recordHistory(key: mood.rawValue)
+        SodaEventStore.shared.record(.moodSelected,
+                                     detail: mood.rawValue,
+                                     source: "mood")
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
                 SodaPageHeader(eyebrow: "Soda 3.0", title: "心情",
                                subtitle: "选一个现在的心情，Soda 从你的资料库和搜索里配歌。")
+                if !favouriteMoods.isEmpty {
+                    moodRowSection(title: "收藏的心情", moods: favouriteMoods)
+                }
+                if !historyMoods.isEmpty {
+                    moodRowSection(title: "最近选过", moods: historyMoods)
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: SodaSpacing.md)],
                           spacing: SodaSpacing.md) {
                     ForEach(SodaMood.allCases) { mood in
-                        Button {
-                            route = mood
-                            SodaEventStore.shared.record(.moodSelected,
-                                                         detail: mood.rawValue,
-                                                         source: "mood")
-                        } label: {
-                            SodaQuickAction(title: mood.title, detail: mood.detail,
-                                            icon: mood.icon)
-                                .contentShape(Rectangle())
+                        VStack(spacing: SodaSpacing.sm) {
+                            Button { open(mood) } label: {
+                                SodaQuickAction(title: mood.title, detail: mood.detail,
+                                                icon: mood.icon)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                prefsStore.toggleFavourite(mood)
+                            } label: {
+                                Label(prefsStore.isFavourite(mood)
+                                      ? "已收藏" : "收藏这个心情",
+                                      systemImage: prefsStore.isFavourite(mood)
+                                      ? "heart.fill" : "heart")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
+                }
+                customSection
+                if let moodMessage {
+                    Text(moodMessage).font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
                 Color.clear.frame(height: 96)
             }
@@ -682,6 +931,86 @@ struct SodaMoodView: View {
                 SodaEmptyState(title: "选个心情", icon: "face.smiling")
             }
         }
+        .navigationDestination(isPresented: Binding(
+            get: { customRoute != nil },
+            set: { if !$0 { customRoute = nil } }
+        )) {
+            if let customRoute {
+                SodaCustomMoodDetailView(mood: customRoute)
+            } else {
+                SodaEmptyState(title: "选个心情", icon: "face.smiling")
+            }
+        }
+    }
+
+    private func moodRowSection(title: String,
+                                moods: [SodaMood]) -> some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: title)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: SodaSpacing.sm) {
+                    ForEach(moods) { mood in
+                        Button { open(mood) } label: {
+                            SodaChip(title: mood.title, icon: mood.icon)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private var customSection: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: "自定义心情",
+                              subtitle: "起个名字，再给一个配歌关键词")
+            ForEach(prefsStore.prefs.customMoods) { mood in
+                HStack(spacing: 12) {
+                    Button {
+                        customRoute = mood
+                        prefsStore.recordHistory(key: "custom:" + mood.id)
+                        SodaEventStore.shared.record(
+                            .moodSelected, detail: mood.name, source: "mood")
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(mood.name).font(.headline)
+                                .foregroundStyle(.primary).lineLimit(1)
+                            Text("关键词：\(mood.keyword)")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Button(role: .destructive) {
+                        prefsStore.deleteCustom(mood)
+                    } label: { Image(systemName: "trash") }
+                    .accessibilityLabel("删除 \(mood.name)")
+                }
+                .padding(SodaSpacing.lg)
+                .background(Color.primary.opacity(0.04),
+                            in: RoundedRectangle(cornerRadius: SodaRadius.card,
+                                                 style: .continuous))
+            }
+            HStack(spacing: SodaSpacing.sm) {
+                TextField("心情名", text: $newMoodName)
+                    .textFieldStyle(.roundedBorder)
+                TextField("关键词", text: $newMoodKeyword)
+                    .textFieldStyle(.roundedBorder)
+            }
+            SodaButton(title: "添加自定义心情", icon: "plus",
+                       kind: .secondary) {
+                if prefsStore.addCustom(name: newMoodName,
+                                        keyword: newMoodKeyword) != nil {
+                    newMoodName = ""
+                    newMoodKeyword = ""
+                    moodMessage = "自定义心情已添加。"
+                } else {
+                    moodMessage = "名字和关键词都要填。"
+                }
+            }
+        }
     }
 }
 
@@ -692,17 +1021,48 @@ struct SodaMoodDetailView: View {
     @ObservedObject private var feedbackStore = SodaFeedbackStore.shared
     @State private var items: [RoamItem] = []
     @State private var loading = false
+    @State private var failed = false
     @State private var batch = 0
+    @State private var switched: SodaMood?
+
+    private var activeMood: SodaMood { return switched ?? mood }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "心情", title: mood.title,
-                               subtitle: mood.detail)
+                SodaPageHeader(eyebrow: "心情", title: activeMood.title,
+                               subtitle: activeMood.detail)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: SodaSpacing.sm) {
+                        ForEach(SodaMood.allCases) { other in
+                            Button {
+                                switched = other
+                                SodaMoodPrefsStore.shared
+                                    .recordHistory(key: other.rawValue)
+                                SodaEventStore.shared.record(
+                                    .moodSelected, detail: other.rawValue,
+                                    source: "mood")
+                                batch += 1
+                                items = []
+                                load()
+                            } label: {
+                                SodaChip(title: other.title, icon: other.icon,
+                                         selected: activeMood == other)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
                 if loading && items.isEmpty {
                     SodaLoadingState(text: "正在配歌")
+                } else if failed && items.isEmpty {
+                    SodaErrorState(message: "没配到歌，检查网络后重试。") {
+                        batch += 1
+                        load()
+                    }
                 } else {
-                    Soda30SongSection(title: "\(mood.title)的歌",
+                    Soda30SongSection(title: "\(activeMood.title)的歌",
                                       subtitle: "先是你资料库里的，再补搜索到的",
                                       items: items, showFeedback: true,
                                       onFeedback: { applyFeedback() })
@@ -713,7 +1073,7 @@ struct SodaMoodDetailView: View {
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle(mood.title)
+        .navigationTitle(activeMood.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -733,18 +1093,20 @@ struct SodaMoodDetailView: View {
     private func load() {
         guard !loading else { return }
         loading = true
+        failed = false
+        let current = activeMood
         Task { @MainActor in
             let all = SodaLibraryLogic.allSongs(
                 liked: library.liked, recent: library.recent,
                 downloads: library.downloads, playlists: library.playlists,
                 stats: library.stats)
-            var collected: [RoamItem] = mood.localMatches(in: all).map {
-                RoamItem(song: $0, reason: "你资料库里的\(mood.title)歌")
+            var collected: [RoamItem] = current.localMatches(in: all).map {
+                RoamItem(song: $0, reason: "你资料库里的\(current.title)歌")
             }
-            for term in mood.searchTerms {
+            for term in current.searchTerms {
                 let page = await SearchService.searchPage(term, page: batch % 4)
                 collected += page.songs.map {
-                    RoamItem(song: $0, reason: "按「\(mood.title)」找到")
+                    RoamItem(song: $0, reason: "按「\(current.title)」找到")
                 }
             }
             var seen = Set<String>()
@@ -754,6 +1116,7 @@ struct SodaMoodDetailView: View {
                 queueIDs: Set(player.queue.map(\.id)),
                 limit: 50, artistCap: 3)
             applyFeedback()
+            failed = items.isEmpty
             loading = false
         }
     }

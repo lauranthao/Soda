@@ -164,13 +164,18 @@ final class Library: ObservableObject {
         guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
         if !playlists[i].songs.contains(where: { $0.id == song.id }) {
             playlists[i].songs.append(song); save()
+            SodaEventStore.shared.record(.playlistUpdated, song: song,
+                                         detail: playlists[i].name, source: "library")
         }
     }
     func deletePlaylist(_ id: String) {
         if let cover = playlists.first(where: { $0.id == id })?.coverFile {
             try? FileManager.default.removeItem(at: Self.coverURL(cover))
         }
+        let removedName = playlists.first(where: { $0.id == id })?.name
         playlists.removeAll { $0.id == id }; save()
+        SodaEventStore.shared.record(.playlistUpdated, detail: removedName,
+                                     source: "library")
     }
     func isFavouriteArtist(_ id: String) -> Bool {
         favouriteArtists.contains { $0.id == id }
@@ -178,8 +183,12 @@ final class Library: ObservableObject {
     func toggleFavouriteArtist(_ artist: ArtistHit) {
         if isFavouriteArtist(artist.id) {
             favouriteArtists.removeAll { $0.id == artist.id }
+            SodaEventStore.shared.record(.artistUnfollowed, detail: artist.name,
+                                         source: "library")
         } else {
             favouriteArtists.insert(artist, at: 0)
+            SodaEventStore.shared.record(.artistFollowed, detail: artist.name,
+                                         source: "library")
         }
         save()
     }
@@ -203,14 +212,17 @@ final class Library: ObservableObject {
         guard !trimmed.isEmpty,
               let i = playlists.firstIndex(where: { $0.id == id }) else { return }
         playlists[i].name = trimmed; save()
+        SodaEventStore.shared.record(.playlistUpdated, detail: trimmed, source: "library")
     }
     func removeFromPlaylist(_ id: String, at offsets: IndexSet) {
         guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
         playlists[i].songs.remove(atOffsets: offsets); save()
+        SodaEventStore.shared.record(.playlistUpdated, detail: playlists[i].name, source: "library")
     }
     func moveInPlaylist(_ id: String, from source: IndexSet, to destination: Int) {
         guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
         playlists[i].songs.move(fromOffsets: source, toOffset: destination); save()
+        SodaEventStore.shared.record(.playlistUpdated, detail: playlists[i].name, source: "library")
     }
     func removeRecent(at offsets: IndexSet) {
         recent.remove(atOffsets: offsets); save()
@@ -230,12 +242,14 @@ final class Library: ObservableObject {
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard (try? jpeg.write(to: url, options: .atomic)) != nil else { return }
         playlists[i].coverFile = name; save()
+        SodaEventStore.shared.record(.playlistUpdated, detail: playlists[i].name, source: "library")
     }
     func clearPlaylistCover(_ id: String) {
         guard let i = playlists.firstIndex(where: { $0.id == id }),
               let cover = playlists[i].coverFile else { return }
         try? FileManager.default.removeItem(at: Self.coverURL(cover))
         playlists[i].coverFile = nil; save()
+        SodaEventStore.shared.record(.playlistUpdated, detail: playlists[i].name, source: "library")
     }
     /// Storage page cleared the download files: drop the records
     /// too and strip stale local paths everywhere, or the songs
@@ -252,13 +266,80 @@ final class Library: ObservableObject {
         for i in stats.indices { stats[i].song.localFile = nil }
         save()
     }
+    // MARK: - Reference protection, memories privacy, correction
+
+    func referenceSnapshot() -> SodaReferenceSnapshot {
+        return SodaReferenceSnapshot(liked: liked, playlists: playlists)
+    }
+
+    /// Undo a reference deletion without recording like/unlike
+    /// events for what is really a restore.
+    func restoreReferences(_ snapshot: SodaReferenceSnapshot) {
+        liked = snapshot.liked
+        likedIDs = Set(snapshot.liked.map(\.id))
+        playlists = snapshot.playlists
+        save()
+        SodaEventStore.shared.record(.playlistUpdated, detail: "恢复引用",
+                                     source: "library")
+    }
+
+    /// Remove liked/playlist references; local files untouched.
+    func removeReferences(ids: Set<String>) {
+        liked.removeAll { ids.contains($0.id) }
+        likedIDs.subtract(ids)
+        for index in playlists.indices {
+            playlists[index].songs.removeAll { ids.contains($0.id) }
+        }
+        save()
+    }
+
+    func deletePlayHistory(songID: String) {
+        playHistory.removeAll { $0.song.id == songID }
+        save()
+    }
+
+    func clearPlayHistory() {
+        playHistory = []
+        save()
+    }
+
+    /// Correct title/artist/album everywhere the library holds
+    /// the song. The id embeds the title, so likedIDs is
+    /// rebuilt after the rename.
+    func correctMetadata(oldID: String, name: String, artist: String,
+                         album: String) {
+        func fix(_ songs: inout [Song]) {
+            for index in songs.indices where songs[index].id == oldID {
+                if !name.isEmpty { songs[index].name = name }
+                if !artist.isEmpty { songs[index].artist = artist }
+                songs[index].album = album
+            }
+        }
+        fix(&liked)
+        fix(&recent)
+        fix(&downloads)
+        for index in playlists.indices { fix(&playlists[index].songs) }
+        for index in stats.indices where stats[index].song.id == oldID {
+            if !name.isEmpty { stats[index].song.name = name }
+            if !artist.isEmpty { stats[index].song.artist = artist }
+            stats[index].song.album = album
+        }
+        likedIDs = Set(liked.map(\.id))
+        save()
+    }
+
     func cancelWeeklyReport() {
         UNUserNotificationCenter.current()
             .removePendingNotificationRequests(withIdentifiers: ["soda.weeklyReport"])
     }
     func addDownload(_ song: Song) {
+        let isNew = !downloads.contains { $0.id == song.id }
         downloads.removeAll { $0.id == song.id }
         downloads.insert(song, at: 0); save()
+        if isNew {
+            SodaEventStore.shared.record(.downloadCompleted, song: song,
+                                         source: "library")
+        }
     }
     /// Replace a downloaded / local entry in place (metadata
     /// enrichment) without changing its position.
@@ -332,6 +413,14 @@ struct SodaBackup: Codable {
     var playDays: [String: Int]? = nil
     var playHours: [String: Int]? = nil
     var playHistory: [PlayHistoryEntry]? = nil
+    /// 4.0 intelligence records: event stream, recommendation
+    /// feedback, mood preferences, smart rules, radio history.
+    /// Optional so older files still decode.
+    var events: [SodaEvent]? = nil
+    var feedback: SodaFeedback? = nil
+    var moodPrefs: SodaMoodPrefs? = nil
+    var smartRules: [SodaSmartRule]? = nil
+    var radioHistory: [SodaRadioHistoryEntry]? = nil
     /// SHA-256 of the backup encoded without this field (v2+).
     /// Absent in v1 files, which still import.
     var checksum: String? = nil
@@ -339,6 +428,7 @@ struct SodaBackup: Codable {
     enum CodingKeys: String, CodingKey {
         case app, version, exportedAt, liked, playlists, recent, stats, checksum
         case favouriteArtists, favouriteAlbums, playDays, playHours, playHistory
+        case events, feedback, moodPrefs, smartRules, radioHistory
     }
     init(exportedAt: String, liked: [Song], playlists: [Playlist],
          recent: [Song], stats: [PlayStat]) {
@@ -359,6 +449,11 @@ struct SodaBackup: Codable {
         playDays = try c.decodeIfPresent([String: Int].self, forKey: .playDays)
         playHours = try c.decodeIfPresent([String: Int].self, forKey: .playHours)
         playHistory = try c.decodeIfPresent([PlayHistoryEntry].self, forKey: .playHistory)
+        events = try c.decodeIfPresent([SodaEvent].self, forKey: .events)
+        feedback = try c.decodeIfPresent(SodaFeedback.self, forKey: .feedback)
+        moodPrefs = try c.decodeIfPresent(SodaMoodPrefs.self, forKey: .moodPrefs)
+        smartRules = try c.decodeIfPresent([SodaSmartRule].self, forKey: .smartRules)
+        radioHistory = try c.decodeIfPresent([SodaRadioHistoryEntry].self, forKey: .radioHistory)
         checksum = try c.decodeIfPresent(String.self, forKey: .checksum)
     }
 
@@ -427,6 +522,11 @@ extension Library {
         backup.playHistory = playHistory.map {
             PlayHistoryEntry(song: clean([$0.song])[0], day: $0.day)
         }
+        backup.events = SodaEventStore.shared.events
+        backup.feedback = SodaFeedbackStore.shared.feedback
+        backup.moodPrefs = SodaMoodPrefsStore.shared.prefs
+        backup.smartRules = SodaSmartRuleStore.shared.rules
+        backup.radioHistory = SodaRadioHistoryStore.shared.entries
         backup.version = 2
         backup.checksum = backup.computedChecksum()
         let encoder = JSONEncoder()
@@ -600,6 +700,25 @@ extension Library {
             if playHistory.count > 3000 {
                 playHistory = Array(playHistory.suffix(3000))
             }
+        }
+
+        // Intelligence records merge idempotently: events and
+        // rules by id, feedback by union, so restoring twice
+        // never doubles anything.
+        if let incoming = backup.events {
+            SodaEventStore.shared.mergeRestored(incoming)
+        }
+        if let incoming = backup.feedback {
+            SodaFeedbackStore.shared.mergeRestored(incoming)
+        }
+        if let incoming = backup.moodPrefs {
+            SodaMoodPrefsStore.shared.mergeRestored(incoming)
+        }
+        if let incoming = backup.smartRules {
+            SodaSmartRuleStore.shared.mergeRestored(incoming)
+        }
+        if let incoming = backup.radioHistory {
+            SodaRadioHistoryStore.shared.mergeRestored(incoming)
         }
 
         save()

@@ -340,12 +340,121 @@ Future<int> _extraDirBytes(Directory dir) async {
 // grid, then ranked artist / song cards with gradient bars. Page inset
 // 20, section gap 28, bottom padding 110.
 
-class ReportPage extends StatelessWidget {
+enum ReportPeriod { day, week, month, year, all }
+
+extension ReportPeriodName on ReportPeriod {
+  String get label => switch (this) {
+        ReportPeriod.day => '今日',
+        ReportPeriod.week => '本周',
+        ReportPeriod.month => '本月',
+        ReportPeriod.year => '今年',
+        ReportPeriod.all => '累计',
+      };
+}
+
+class ReportPeriodStats {
+  const ReportPeriodStats({
+    required this.plays,
+    required this.distinctSongs,
+    required this.distinctArtists,
+    required this.completed,
+    required this.skipped,
+    required this.topSongs,
+    required this.topArtists,
+  });
+  final int plays;
+  final int distinctSongs;
+  final int distinctArtists;
+  final int completed;
+  final int skipped;
+  final List<MapEntry<Song, int>> topSongs;
+  final List<MapEntry<String, int>> topArtists;
+}
+
+/// Period stats from the timed event log only: a play counts
+/// in the day/week/month/year it actually started. Songs the
+/// library no longer knows still count toward plays, but never
+/// appear in rankings with an invented name.
+ReportPeriodStats reportPeriodStats({
+  required List<PlayEvent> events,
+  required Map<String, Song> playedSongs,
+  required ReportPeriod period,
+  required DateTime now,
+}) {
+  bool inPeriod(DateTime at) {
+    if (at.isAfter(now)) return false;
+    return switch (period) {
+      ReportPeriod.day =>
+        at.year == now.year && at.month == now.month && at.day == now.day,
+      ReportPeriod.week =>
+        now.difference(DateTime(at.year, at.month, at.day)).inDays <
+            now.weekday,
+      ReportPeriod.month => at.year == now.year && at.month == now.month,
+      ReportPeriod.year => at.year == now.year,
+      ReportPeriod.all => true,
+    };
+  }
+
+  var plays = 0;
+  var completed = 0;
+  var skipped = 0;
+  final songCounts = <String, int>{};
+  final artistCounts = <String, int>{};
+  final artists = <String>{};
+  for (final event in events) {
+    if (!inPeriod(event.at)) continue;
+    switch (event.type) {
+      case SodaEventType.trackStarted:
+        plays++;
+        songCounts[event.songId] = (songCounts[event.songId] ?? 0) + 1;
+        final song = playedSongs[event.songId];
+        if (song != null) {
+          for (final artist in Api.splitArtists(song.artist)) {
+            final name = artist.trim();
+            if (name.isEmpty) continue;
+            artists.add(name);
+            artistCounts[name] = (artistCounts[name] ?? 0) + 1;
+          }
+        }
+      case SodaEventType.trackCompleted:
+        completed++;
+      case SodaEventType.trackSkipped:
+        skipped++;
+    }
+  }
+  final topSongs = <MapEntry<Song, int>>[
+    for (final entry in songCounts.entries)
+      if (playedSongs[entry.key] case final song?)
+        MapEntry(song, entry.value),
+  ]..sort((a, b) => b.value.compareTo(a.value));
+  final topArtists = artistCounts.entries.toList()
+    ..sort((a, b) => b.value.compareTo(a.value));
+  return ReportPeriodStats(
+    plays: plays,
+    distinctSongs: songCounts.length,
+    distinctArtists: artists.length,
+    completed: completed,
+    skipped: skipped,
+    topSongs: topSongs.take(10).toList(),
+    topArtists: topArtists.take(10).toList(),
+  );
+}
+
+class ReportPage extends StatefulWidget {
   const ReportPage({super.key, required this.store, required this.player});
   final Store store;
   final PlayerCtl player;
+  @override
+  State<ReportPage> createState() => _ReportPageState();
+}
 
-  List<MapEntry<Song, int>> get _topSongs {
+class _ReportPageState extends State<ReportPage> {
+  ReportPeriod _period = ReportPeriod.all;
+  final GlobalKey _cardKey = GlobalKey();
+  Store get store => widget.store;
+  PlayerCtl get player => widget.player;
+
+  List<MapEntry<Song, int>> get _allTopSongs {
     final entries = <MapEntry<Song, int>>[];
     for (final entry in store.playCounts.entries) {
       final song = store.playedSongs[entry.key];
@@ -357,7 +466,7 @@ class ReportPage extends StatelessWidget {
     return entries.take(10).toList();
   }
 
-  List<MapEntry<String, int>> get _topArtists {
+  List<MapEntry<String, int>> get _allTopArtists {
     final counts = <String, int>{};
     for (final entry in store.playCounts.entries) {
       final song = store.playedSongs[entry.key];
@@ -370,10 +479,25 @@ class ReportPage extends StatelessWidget {
     return entries.take(10).toList();
   }
 
-  int get _totalPlays =>
+  int get _allPlays =>
       store.playCounts.values.fold<int>(0, (sum, n) => sum + n);
 
-  int get _distinctArtists => _topArtistsAll.length;
+  ReportPeriodStats get _stats => reportPeriodStats(
+        events: Soda30Data.instance.events,
+        playedSongs: store.playedSongs,
+        period: _period,
+        now: DateTime.now(),
+      );
+
+  bool get _isAll => _period == ReportPeriod.all;
+  int get _totalPlays => _isAll ? _allPlays : _stats.plays;
+  List<MapEntry<Song, int>> get _topSongs =>
+      _isAll ? _allTopSongs : _stats.topSongs;
+  List<MapEntry<String, int>> get _topArtists =>
+      _isAll ? _allTopArtists : _stats.topArtists;
+
+  int get _distinctArtists =>
+      _isAll ? _topArtistsAll.length : _stats.distinctArtists;
 
   Set<String> get _topArtistsAll {
     final artists = <String>{};
@@ -392,9 +516,10 @@ class ReportPage extends StatelessWidget {
 
   String _reportText() {
     final buffer = StringBuffer()
-      ..writeln('我的 Soda 听歌报告')
-      ..writeln('累计播放：$_totalPlays 次')
-      ..writeln('听过歌曲：${store.playedSongs.length} 首')
+      ..writeln('我的 Soda 听歌报告 · ${_period.label}')
+      ..writeln('${_period.label}播放：$_totalPlays 次')
+      ..writeln(
+          '听过歌曲：${_isAll ? store.playedSongs.length : _stats.distinctSongs} 首')
       ..writeln('我喜欢的音乐：${store.liked.length} 首');
     final songs = _topSongs;
     if (songs.isNotEmpty) {
@@ -422,6 +547,151 @@ class ReportPage extends StatelessWidget {
     } catch (_) {
       if (context.mounted) toast(context, '分享失败，请重试');
     }
+  }
+
+  /// Renders the share card below to a real PNG (3x).
+  Future<Uint8List?> _capturePng() async {
+    try {
+      final boundary =
+          _cardKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary == null) return null;
+      final image = await boundary.toImage(pixelRatio: 3);
+      final data = await image.toByteData(format: ImageByteFormat.png);
+      image.dispose();
+      return data?.buffer.asUint8List();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _saveImage(BuildContext context) async {
+    final bytes = await _capturePng();
+    if (bytes == null) {
+      if (context.mounted) toast(context, '图片生成失败，请重试');
+      return;
+    }
+    final path = await FilePicker.platform.saveFile(
+      dialogTitle: '保存报告图片',
+      fileName: 'soda-report-${_period.name}.png',
+      type: FileType.custom,
+      allowedExtensions: ['png'],
+      bytes: bytes,
+    );
+    if (path != null && context.mounted) toast(context, '报告图片已保存');
+  }
+
+  Future<void> _shareImage(BuildContext context) async {
+    final bytes = await _capturePng();
+    if (bytes == null) {
+      if (context.mounted) toast(context, '图片生成失败，请重试');
+      return;
+    }
+    try {
+      final dir = await getTemporaryDirectory();
+      final file = File('${dir.path}/soda-report-${_period.name}.png');
+      await file.writeAsBytes(bytes, flush: true);
+      await Share.shareXFiles([XFile(file.path, mimeType: 'image/png')],
+          subject: '我的 Soda 听歌报告');
+    } catch (_) {
+      if (context.mounted) toast(context, '分享失败，请重试');
+    }
+  }
+
+  /// The card that becomes the share image: real numbers for
+  /// the chosen period, nothing else.
+  Widget _shareCard(BuildContext context) {
+    final songs = _topSongs.take(3).toList();
+    final artists = _topArtists.take(3).toList();
+    return RepaintBoundary(
+      key: _cardKey,
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              context.sodaAccentLight,
+              context.sodaAccent,
+              context.sodaAccentDeep,
+            ],
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Soda 听歌报告 · ${_period.label}',
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text('$_totalPlays',
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 48,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: [FontFeature.tabularFigures()])),
+                const SizedBox(width: 6),
+                Text('${_period.label}播放',
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600)),
+              ],
+            ),
+            Text(
+              '听过 ${_isAll ? store.playedSongs.length : _stats.distinctSongs} 首歌 · '
+              '$_distinctArtists 位歌手 · 我喜欢 ${store.liked.length} 首',
+              style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.9), fontSize: 13),
+            ),
+            if (!_isAll)
+              Text('完整听完 ${_stats.completed} 首 · 跳过 ${_stats.skipped} 首',
+                  style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      fontSize: 13)),
+            if (songs.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              const Text('最常听的歌',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700)),
+              for (var i = 0; i < songs.length; i++)
+                Text(
+                    '${i + 1}. 《${songs[i].key.name}》— ${songs[i].key.artist}（${songs[i].value} 次）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontSize: 13)),
+            ],
+            if (artists.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              const Text('最常听的歌手',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700)),
+              for (var i = 0; i < artists.length; i++)
+                Text('${i + 1}. ${artists[i].key}（${artists[i].value} 次）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Colors.white, fontSize: 13)),
+            ],
+            const SizedBox(height: 14),
+            Text('数据只保存在本机',
+                style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.75),
+                    fontSize: 11)),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _hero(BuildContext context) {
@@ -522,9 +792,9 @@ class ReportPage extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      const Text(
-                        '首累计播放',
-                        style: TextStyle(
+                      Text(
+                        '首${_period.label}播放',
+                        style: const TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w600,
                           color: Colors.white,
@@ -535,8 +805,10 @@ class ReportPage extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(
                     _totalPlays == 0
-                        ? '播几首歌，这里就会有你的听歌报告'
-                        : '听过 ${store.playedSongs.length} 首歌 · '
+                        ? (_isAll
+                            ? '播几首歌，这里就会有你的听歌报告'
+                            : '${_period.label}还没有播放记录，带时间记录从现在开始积累')
+                        : '听过 ${_isAll ? store.playedSongs.length : _stats.distinctSongs} 首歌 · '
                             '$_distinctArtists 位歌手',
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
@@ -885,7 +1157,7 @@ class ReportPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([store, player]),
+      animation: Listenable.merge([store, player, Soda30Data.instance]),
       builder: (context, _) {
         final topSongs = _topSongs;
         final topArtists = _topArtists;
@@ -910,14 +1182,56 @@ class ReportPage extends StatelessWidget {
                   letterSpacing: -0.5,
                 ),
               ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 20),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final period in ReportPeriod.values)
+                  SodaChip(
+                    title: period.label,
+                    selected: _period == period,
+                    onTap: () => setState(() => _period = period),
+                  ),
+              ]),
+              if (!_isAll) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '日 / 周 / 月 / 年按带时间的播放记录统计；更早的播放只有累计次数，不会倒推日期。',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.45,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 20),
               _hero(context),
+              const SizedBox(height: 20),
+              _shareCard(context),
+              const SizedBox(height: 16),
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                SodaChip(
+                  title: '保存图片',
+                  icon: CupertinoIcons.arrow_down_circle,
+                  selected: true,
+                  onTap: () => _saveImage(context),
+                ),
+                SodaChip(
+                  title: '分享图片',
+                  icon: CupertinoIcons.photo,
+                  selected: true,
+                  onTap: () => _shareImage(context),
+                ),
+                SodaChip(
+                  title: '分享文字',
+                  icon: CupertinoIcons.text_bubble,
+                  onTap: () => _share(context),
+                ),
+              ]),
               const SizedBox(height: 28),
               _extraPrimaryButton(
                 context,
-                label: '分享报告',
+                label: '分享报告图片',
                 icon: CupertinoIcons.share,
-                onPressed: () => _share(context),
+                onPressed: () => _shareImage(context),
               ),
               const SizedBox(height: 28),
               Row(
@@ -928,9 +1242,10 @@ class ReportPage extends StatelessWidget {
                       context,
                       icon: CupertinoIcons.play_circle_fill,
                       color: context.sodaAccent,
-                      value: store.playedSongs.length,
+                      value:
+                          _isAll ? store.playedSongs.length : _stats.distinctSongs,
                       unit: '首',
-                      label: '听过歌曲',
+                      label: '${_period.label}听过歌曲',
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -987,7 +1302,7 @@ class ReportPage extends StatelessWidget {
               ],
               const SizedBox(height: 32),
               Text(
-                '数据只保存在这台手机上',
+                '数据只保存在本机',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 12,

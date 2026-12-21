@@ -413,6 +413,7 @@ struct SodaDNAView: View {
                     hourSection
                     Text("年代分布需要歌曲的发行年份，现有记录里没有这一项，所以不显示。")
                         .font(.caption).foregroundStyle(.tertiary)
+                    SodaDNAExtraSection()
                     shareButton
                 }
                 Color.clear.frame(height: 96)
@@ -619,6 +620,7 @@ struct SodaMemoriesView: View {
                     SodaEmptyState(title: "还没有回忆", icon: "clock.arrow.circlepath",
                                    message: "播几首歌、点几首喜欢，这里就会有内容。")
                 }
+                SodaMemoriesExtraSection()
                 Color.clear.frame(height: 96)
             }
             .padding(.horizontal, SodaLayout.inset)

@@ -7,6 +7,7 @@ import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -37,7 +38,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 152;
+const sodaBuild = 153;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -2689,6 +2690,12 @@ class Store extends ChangeNotifier {
     } else {
       favoriteArtists.insert(0, artist);
     }
+    Soda30Data.instance.recordEvent(
+        was
+            ? SodaEventType.artistUnfollowed
+            : SodaEventType.artistFollowed,
+        null,
+        source: artist.name);
     notifyListeners();
     save();
     return !was;
@@ -2726,11 +2733,12 @@ class Store extends ChangeNotifier {
     return !was;
   }
 
-  void recordPlay(Song song) {
+  void recordPlay(Song song, {String context = 'player'}) {
     playCounts[song.id] = (playCounts[song.id] ?? 0) + 1;
     playedSongs[song.id] = song;
-    // Timed record for memories / trends / DNA / profile.
-    Soda30Data.instance.recordPlayEvent(song, source: 'player');
+    // Timed record for memories / trends / DNA / profile,
+    // carrying the playback context it started from.
+    Soda30Data.instance.recordPlayEvent(song, source: context);
     addRecent(song);
   }
 
@@ -2888,6 +2896,11 @@ class PlayerCtl extends ChangeNotifier {
   String? _prefetchedAddress;
   Quality? _prefetchedQuality;
   Quality activeQuality = Quality.master;
+
+  /// Where the current queue came from (search / roam / radio /
+  /// mood / discovery / library / detail ...). Recorded with
+  /// every track_started event and restored with the queue.
+  String playContext = 'queue';
   int _autoMixFiredTicket = -1;
 
   double get _effectiveVolume {
@@ -2923,6 +2936,7 @@ class PlayerCtl extends ChangeNotifier {
             'speed': speed,
             'shuffle': shuffle,
             'repeat': repeat.name,
+            'playContext': playContext,
           }));
     } catch (_) {}
   }
@@ -2945,6 +2959,8 @@ class PlayerCtl extends ChangeNotifier {
       shuffle = j['shuffle'] == true;
       repeat = RepeatMode.values.firstWhere((r) => r.name == j['repeat'],
           orElse: () => RepeatMode.all);
+      playContext =
+          j['playContext'] is String ? j['playContext'] as String : 'queue';
       if (current != null) {
         duration = Duration(milliseconds: current!.durationMS);
       }
@@ -2985,13 +3001,48 @@ class PlayerCtl extends ChangeNotifier {
     }
   }
 
-  Future<void> playQueue(List<Song> songs, int start) async {
+  Future<void> playQueue(List<Song> songs, int start,
+      {String source = 'queue'}) async {
     if (songs.isEmpty || start < 0 || start >= songs.length) return;
     queue = List.of(songs);
+    playContext = source;
     Soda30Data.instance.recordEvent(SodaEventType.queueChanged, songs[start],
-        source: 'replace:${songs.length}');
+        source: 'replace:$source:${songs.length}');
     saveState();
     await _playAt(start);
+  }
+
+  /// Queue switch without replacing what is playing: the songs
+  /// go right after the current one (下一首播放).
+  void playNext(List<Song> songs, {String source = 'queue'}) {
+    if (songs.isEmpty) return;
+    if (current == null) {
+      playQueue(songs, 0, source: source);
+      return;
+    }
+    final fresh = songs.where((s) => s.id != current!.id).toList();
+    queue.insertAll(index + 1, fresh);
+    Soda30Data.instance.recordEvent(SodaEventType.queueChanged, current,
+        source: 'play-next:$source:${fresh.length}');
+    saveState();
+    _notify();
+  }
+
+  /// Append to the end of the queue, keeping playback untouched.
+  void appendQueue(List<Song> songs, {String source = 'queue'}) {
+    if (songs.isEmpty) return;
+    if (current == null) {
+      playQueue(songs, 0, source: source);
+      return;
+    }
+    final known = queue.map((s) => s.id).toSet();
+    final fresh = songs.where((s) => !known.contains(s.id)).toList();
+    if (fresh.isEmpty) return;
+    queue.addAll(fresh);
+    Soda30Data.instance.recordEvent(SodaEventType.queueChanged, current,
+        source: 'append:$source:${fresh.length}');
+    saveState();
+    _notify();
   }
 
   /// Replace the queue without restarting playback (radio
@@ -3182,7 +3233,7 @@ class PlayerCtl extends ChangeNotifier {
       // attempt and a superseded attempt never add a count.
       if (countPlay && _recordedTicket != ticket) {
         _recordedTicket = ticket;
-        store.recordPlay(song);
+        store.recordPlay(song, context: playContext);
       }
       if (crossfade) {
         unawaited(_rampVolume(0, _effectiveVolume, ticket, song));
@@ -3391,7 +3442,7 @@ class PlayerCtl extends ChangeNotifier {
           // A finished song starting over is a new play.
           if (!_disposed && ticket == _generation && song != null) {
             _completedTicket = -1;
-            store.recordPlay(song);
+            store.recordPlay(song, context: playContext);
           }
         } catch (_) {
           // The next state event surfaces any real failure.
@@ -3674,6 +3725,9 @@ class PlayerCtl extends ChangeNotifier {
           throw const ApiException(ApiErrorKind.network, '下载保存失败，请重试');
         }
         committed = true;
+        Soda30Data.instance.recordEvent(
+            SodaEventType.downloadCompleted, song,
+            source: 'local');
         return address;
       }
       final folder = debugDownloadsDirectory ??
@@ -3766,6 +3820,8 @@ class PlayerCtl extends ChangeNotifier {
         throw const ApiException(ApiErrorKind.network, '下载保存失败，请重试');
       }
       committed = true;
+      Soda30Data.instance
+          .recordEvent(SodaEventType.downloadCompleted, song, source: 'download');
       return finalFile.path;
     } finally {
       // Clean only what this attempt created: its temp file, and
@@ -4470,10 +4526,12 @@ class PlayShuffleActions extends StatelessWidget {
     required this.songs,
     required this.player,
     this.playLabel = '播放',
+    this.source = 'list',
   });
   final List<Song> songs;
   final PlayerCtl player;
   final String playLabel;
+  final String source;
 
   @override
   Widget build(BuildContext context) {
@@ -4544,7 +4602,7 @@ class PlayShuffleActions extends StatelessWidget {
               ? null
               : () {
                   player.shuffle = false;
-                  player.playQueue(songs, 0);
+                  player.playQueue(songs, 0, source: source);
                 },
         ),
         const SizedBox(width: SodaLayout.md),
@@ -4556,7 +4614,7 @@ class PlayShuffleActions extends StatelessWidget {
               ? null
               : () {
                   player.shuffle = true;
-                  player.playQueue(songs, Random().nextInt(songs.length));
+                  player.playQueue(songs, Random().nextInt(songs.length), source: source);
                 },
         ),
       ],
@@ -6946,6 +7004,8 @@ class LibraryPage extends StatelessWidget {
     );
     if (confirmed != true) return;
     store.playlists.removeWhere((p) => p.id == playlist.id);
+    Soda30Data.instance.recordEvent(SodaEventType.playlistUpdated, null,
+        source: 'delete:${playlist.name}');
     await store.save();
     if (context.mounted) toast(context, '已删除歌单「${playlist.name}」');
   }
@@ -7451,7 +7511,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                   child: Text(
-                    '导出包含我喜欢、本地歌单、最近播放和听歌记录，存成文件换手机也不丢。导入是合并去重，不覆盖现有数据。',
+                    '导出是完整备份：我喜欢、歌单、最近播放、听歌记录和智能数据，带校验码。导入先校验预览，合并去重，不覆盖现有数据；旧版备份也能导入。',
                     style:
                         TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
                   ),
@@ -7528,30 +7588,12 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// One backup format everywhere: the enhanced export with
+  /// checksum and premium state, same as the backup page.
   Future<void> _exportBackup(BuildContext context) async {
-    Map<String, dynamic> clean(Song s) => s.toJson()..remove('localPath');
-    final data = jsonEncode({
-      'app': 'Soda',
-      'version': 1,
-      'exportedAt': DateTime.now().toIso8601String(),
-      'liked': store.liked.map(clean).toList(),
-      'recent': store.recent.map(clean).toList(),
-      'playlists': store.playlists
-          .map((p) => {
-                'id': p.id,
-                'name': p.name,
-                'songs': p.songs.map(clean).toList(),
-              })
-          .toList(),
-      'playCounts': store.playCounts,
-      'playedSongs': store.playedSongs.map((k, v) => MapEntry(k, clean(v))),
-      'favoriteArtists': store.favoriteArtists.map((a) => a.toJson()).toList(),
-      'favoriteAlbums': store.favoriteAlbums.map((a) => a.toJson()).toList(),
-      'favoritePlaylists':
-          store.favoritePlaylists.map((a) => a.toJson()).toList(),
-    });
+    final data = Backup30.exportJson(store, Soda30Data.instance);
     final path = await FilePicker.platform.saveFile(
-      dialogTitle: '导出歌单备份',
+      dialogTitle: '导出完整备份',
       fileName: 'soda-backup.json',
       type: FileType.custom,
       allowedExtensions: ['json'],
@@ -7559,108 +7601,42 @@ class _SettingsPageState extends State<SettingsPage> {
     );
     store.markBackupExported();
     if (path == null) {
-      await Share.share(data, subject: 'Soda歌单备份');
+      await Share.share(data, subject: 'Soda 完整备份');
     } else if (context.mounted) {
-      toast(context, '备份已导出');
+      toast(context, '备份已导出，含校验码');
     }
   }
 
+  /// Import goes through the same preview + merge as the
+  /// backup page: checksum verified, old v1 files still merge,
+  /// premium state (events, dislikes, rules) migrates too.
   Future<void> _importBackup(BuildContext context) async {
     final result = await FilePicker.platform.pickFiles(type: FileType.any);
     final path = result?.files.single.path;
     if (path == null) return;
     try {
-      final j = Map<String, dynamic>.from(
-          jsonDecode(await File(path).readAsString()) as Map);
-      if (!j.containsKey('liked') && !j.containsKey('playlists')) {
-        throw const FormatException('not a backup');
-      }
-      List<Song> songs(dynamic v) => ((v as List?) ?? [])
-          .map((e) => Song.fromJson(Map<String, dynamic>.from(e as Map))
-            ..localPath = null)
-          .toList();
-      // Parse everything first; only merge once all of it is valid.
-      final liked = songs(j['liked']);
-      final recent = songs(j['recent']);
-      final playlists = ((j['playlists'] as List?) ?? [])
-          .map(
-              (raw) => Playlist.fromJson(Map<String, dynamic>.from(raw as Map)))
-          .toList();
-      for (final pl in playlists) {
-        for (final s in pl.songs) {
-          s.localPath = null;
+      final text = await File(path).readAsString();
+      final preview = Backup30.preview(text, store);
+      if (!preview.ok) {
+        if (context.mounted) {
+          toast(context,
+              preview.problems.isEmpty ? '这份备份有问题' : preview.problems.first);
         }
+        return;
       }
-      final counts = <String, int>{};
-      if (j['playCounts'] is Map) {
-        (j['playCounts'] as Map).forEach((k, v) {
-          if (v is num) counts['$k'] = v.toInt();
-        });
-      }
-      final played = <String, Song>{};
-      if (j['playedSongs'] is Map) {
-        (j['playedSongs'] as Map).forEach((k, v) {
-          if (v is Map) {
-            played['$k'] = Song.fromJson(Map<String, dynamic>.from(v))
-              ..localPath = null;
-          }
-        });
-      }
-      for (final song in liked) {
-        if (!store.liked.any((s) => s.id == song.id)) store.liked.add(song);
-      }
-      for (final song in recent) {
-        if (!store.recent.any((s) => s.id == song.id)) {
-          store.recent.add(song);
-        }
-      }
-      counts.forEach((k, v) {
-        if (v > (store.playCounts[k] ?? 0)) store.playCounts[k] = v;
-      });
-      played.forEach((k, v) => store.playedSongs.putIfAbsent(k, () => v));
-      List<T> catalog<T>(dynamic v, T Function(Map<String, dynamic>) parse) {
-        if (v is! List) return [];
-        return [
-          for (final e in v)
-            if (e is Map) parse(Map<String, dynamic>.from(e)),
-        ];
-      }
-
-      for (final artist in catalog(j['favoriteArtists'], ArtistItem.fromJson)) {
-        if (artist.id.isNotEmpty && !store.isFavoriteArtist(artist)) {
-          store.favoriteArtists.add(artist);
-        }
-      }
-      for (final album in catalog(j['favoriteAlbums'], AlbumItem.fromJson)) {
-        if (album.id.isNotEmpty && !store.isFavoriteAlbum(album)) {
-          store.favoriteAlbums.add(album);
-        }
-      }
-      for (final item
-          in catalog(j['favoritePlaylists'], PlaylistItem.fromJson)) {
-        if (item.id.isNotEmpty && !store.isFavoritePlaylist(item)) {
-          store.favoritePlaylists.add(item);
-        }
-      }
-      for (final pl in playlists) {
-        final existing =
-            store.playlists.where((p) => p.id == pl.id).firstOrNull;
-        if (existing == null) {
-          store.playlists.add(pl);
-        } else {
-          for (final song in pl.songs) {
-            if (!existing.songs.any((s) => s.id == song.id)) {
-              existing.songs.add(song);
-            }
-          }
-        }
-      }
-      await store.save();
-      if (context.mounted) {
-        toast(context, store.saveError == null ? '导入完成，已合并去重' : '导入后保存失败，请重试');
-      }
+      if (!context.mounted) return;
+      final confirmed = await _extraConfirm(
+        context,
+        '合并导入这份备份？',
+        '备份版本 v${preview.version}，将新增喜欢 ${preview.newLiked} 首、'
+            '新歌单 ${preview.newPlaylists} 个；原有数据不会被覆盖或删除。',
+        '合并导入',
+      );
+      if (!confirmed || !context.mounted) return;
+      final summary = Backup30.merge(text, store, Soda30Data.instance);
+      toast(context, summary);
     } catch (_) {
-      if (context.mounted) toast(context, '这个文件不是 Soda 的歌单备份，导入不了');
+      if (context.mounted) toast(context, '这个文件不是 Soda 的备份，导入不了');
     }
   }
 
@@ -8946,6 +8922,9 @@ class _PlayerPageState extends State<PlayerPage> {
               onTap: () {
                 if (!playlist.songs.any((s) => s.id == song.id)) {
                   playlist.songs.add(song);
+                  Soda30Data.instance.recordEvent(
+                      SodaEventType.playlistUpdated, song,
+                      source: playlist.name);
                   widget.store.save();
                 }
                 Navigator.pop(context);

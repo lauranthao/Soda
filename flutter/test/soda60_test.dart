@@ -366,6 +366,10 @@ void main() {
 
     setUp(() {
       SharedPreferences.setMockInitialValues({});
+      // Cover Flow remembers category/position in the shared
+      // premium state; each test starts from a clean memory.
+      Soda30Data.instance.coverFlowCategory = 0;
+      Soda30Data.instance.coverFlowPositions.clear();
       store = Store()..offline = true;
       disposed = false;
       player = PlayerCtl(store);

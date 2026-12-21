@@ -197,12 +197,36 @@ class _CoverFlowPageState extends State<CoverFlowPage>
   String? get _centreCover =>
       _isQueue ? _centreSong?.cover : _centreItem?.cover;
 
+  String get _positionKey =>
+      _isQueue ? 'queue' : 'library:${_category.name}';
+
+  void _rememberPosition() {
+    if (_count == 0) return;
+    Soda30Data.instance.rememberCoverFlow(
+      category: _isQueue ? null : _category.index,
+      key: _positionKey,
+      position: _centreIndex,
+    );
+  }
+
+  double _rememberedOffset() {
+    final saved = Soda30Data.instance.coverFlowPositions[_positionKey] ?? 0;
+    if (_count == 0) return 0;
+    return saved.clamp(0, _count - 1).toDouble();
+  }
+
   @override
   void initState() {
     super.initState();
     _mode = widget.initialMode;
-    _category = widget.initialCategory;
-    _offset = _isQueue ? _currentIndex.toDouble() : 0;
+    // Library mode reopens where browsing left off: same
+    // category, same centre cover.
+    _category = _isQueue
+        ? widget.initialCategory
+        : CoverFlowLibraryCategory.values[Soda30Data
+            .instance.coverFlowCategory
+            .clamp(0, CoverFlowLibraryCategory.values.length - 1)];
+    _offset = _isQueue ? _currentIndex.toDouble() : _rememberedOffset();
     _settle = AnimationController.unbounded(vsync: this, value: _offset)
       ..addListener(() {
         if (!_dragging) setState(() => _offset = _settle.value);
@@ -252,6 +276,10 @@ class _CoverFlowPageState extends State<CoverFlowPage>
   void _settleTo(int target) {
     if (target < 0 || target >= _count) return;
     _animateTo(target.toDouble());
+    Soda30Data.instance.rememberCoverFlow(
+        category: _isQueue ? null : _category.index,
+        key: _positionKey,
+        position: target);
     _precacheNeighbours(target);
     if (_isQueue && target != _currentIndex) {
       _settlingToPlay = true;
@@ -277,10 +305,11 @@ class _CoverFlowPageState extends State<CoverFlowPage>
 
   void _switchMode(CoverFlowMode mode) {
     if (mode == _mode) return;
+    _rememberPosition();
     _settle.stop();
     setState(() {
       _mode = mode;
-      _offset = _isQueue ? _currentIndex.toDouble() : 0;
+      _offset = _isQueue ? _currentIndex.toDouble() : _rememberedOffset();
       _settle.value = _offset;
     });
     _focus.requestFocus();
@@ -288,12 +317,14 @@ class _CoverFlowPageState extends State<CoverFlowPage>
 
   void _switchCategory(CoverFlowLibraryCategory category) {
     if (category == _category) return;
+    _rememberPosition();
     _settle.stop();
     setState(() {
       _category = category;
-      _offset = 0;
-      _settle.value = 0;
+      _offset = _rememberedOffset();
+      _settle.value = _offset;
     });
+    Soda30Data.instance.rememberCoverFlow(category: category.index);
     _focus.requestFocus();
   }
 
@@ -313,7 +344,7 @@ class _CoverFlowPageState extends State<CoverFlowPage>
       toast(context, '暂时没有拿到「${item.title}」的歌曲');
       return;
     }
-    await widget.player.playQueue(songs, 0);
+    await widget.player.playQueue(songs, 0, source: 'coverflow');
     if (mounted) _switchMode(CoverFlowMode.queue);
   }
 
@@ -483,10 +514,14 @@ class _CoverFlowPageState extends State<CoverFlowPage>
   Widget _categoryBar(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(top: 12),
-      child: Wrap(
-        alignment: WrapAlignment.center,
-        spacing: SodaLayout.sm,
-        children: [
+      // One scrolling row: five categories never wrap into a
+      // second row and squeeze the flow below.
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
           for (final category in CoverFlowLibraryCategory.values)
             SodaPressable(
               radius: 999,
@@ -517,7 +552,9 @@ class _CoverFlowPageState extends State<CoverFlowPage>
                 ),
               ),
             ),
-        ],
+            const SizedBox(width: SodaLayout.sm),
+          ],
+        ),
       ),
     );
   }

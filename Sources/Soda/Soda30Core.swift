@@ -170,6 +170,17 @@ final class SodaFeedbackStore: ObservableObject {
         persist()
     }
 
+    /// Backup restore: union, keeping the later dislike expiry.
+    func mergeRestored(_ incoming: SodaFeedback) {
+        feedback.neverIDs.formUnion(incoming.neverIDs)
+        feedback.reducedArtists.formUnion(incoming.reducedArtists)
+        for (id, until) in incoming.dislikedUntil {
+            feedback.dislikedUntil[id] = max(feedback.dislikedUntil[id] ?? 0,
+                                             until)
+        }
+        persist()
+    }
+
     var blockedCount: Int {
         return feedback.neverIDs.count + feedback.dislikedUntil.count + feedback.reducedArtists.count
     }

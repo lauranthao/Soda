@@ -1910,3 +1910,258 @@ final class Soda60DetailAndCoverFlowTests: XCTestCase {
             hit)
     }
 }
+
+final class SodaGapFillTests: XCTestCase {
+    private func song(_ name: String, _ artist: String, album: String = "",
+                      handle: String, durationMS: Int = 0,
+                      platform: Platform = .local) -> Song {
+        return Song(name: name, artist: artist, album: album,
+                    durationMS: durationMS, platform: platform,
+                    handle: handle)
+    }
+
+    private func freshDefaults() -> UserDefaults {
+        let name = "soda-gapfill-tests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    // 4.0: all sixteen event types with stable wire names.
+    func testSixteenEventTypes() {
+        XCTAssertEqual(SodaEventType.allCases.count, 16)
+        let wires = Set(SodaEventType.allCases.map(\.wireName))
+        XCTAssertEqual(wires.count, 16)
+        XCTAssertTrue(wires.contains("track_started"))
+        XCTAssertTrue(wires.contains("playlist_updated"))
+        XCTAssertTrue(wires.contains("download_completed"))
+        XCTAssertTrue(wires.contains("artist_followed"))
+        XCTAssertTrue(wires.contains("artist_unfollowed"))
+        XCTAssertTrue(wires.contains("queue_changed"))
+    }
+
+    // 4.0: identity separates live / cover / remaster / edit.
+    func testIdentitySeparatesVersions() {
+        let studio = song("歌", "歌手", handle: "1")
+        let live = song("歌 (Live)", "歌手", handle: "2")
+        let cover = song("歌 翻唱", "歌手", handle: "3")
+        let remaster = song("歌 (Remastered)", "歌手", handle: "4")
+        let edit = song("歌 (Radio Edit)", "歌手", handle: "5")
+        let sameOtherLine = song("歌", "歌手", handle: "9",
+                                 platform: .netease)
+        XCTAssertFalse(SodaSongIdentity.sameIdentity(studio, live))
+        XCTAssertFalse(SodaSongIdentity.sameIdentity(studio, cover))
+        XCTAssertFalse(SodaSongIdentity.sameIdentity(studio, remaster))
+        XCTAssertFalse(SodaSongIdentity.sameIdentity(studio, edit))
+        XCTAssertTrue(SodaSongIdentity.sameIdentity(studio, sameOtherLine))
+    }
+
+    // 4.0: v1 events decode, new events carry identity+context.
+    func testEventMigrationAndContext() throws {
+        let old = Data(#"{"type":"trackStarted","atMS":1,"source":"x","version":1}"#.utf8)
+        let decoded = try JSONDecoder().decode(SodaEvent.self, from: old)
+        XCTAssertEqual(decoded.version, 1)
+        XCTAssertNil(decoded.identityKey)
+        XCTAssertNil(decoded.context)
+        let context = SodaPlaybackContext(source: "radio", queueCount: 12,
+                                          index: 3, shuffle: true,
+                                          repeatOne: false)
+        let event = SodaEvent(type: .queueChanged,
+                              song: song("歌", "歌手", handle: "1"),
+                              source: "radio", context: context)
+        XCTAssertEqual(event.version, 2)
+        XCTAssertEqual(event.context, context)
+        XCTAssertNotNil(event.identityKey)
+        let roundTrip = try JSONDecoder().decode(
+            SodaEvent.self, from: JSONEncoder().encode(event))
+        XCTAssertEqual(roundTrip, event)
+    }
+
+    @MainActor
+    func testEventMergeRestoredIdempotent() {
+        let store = SodaEventStore(defaults: freshDefaults(), key: "events")
+        let event = SodaEvent(type: .trackStarted, atMS: 5, source: "test")
+        store.mergeRestored([event])
+        store.mergeRestored([event])
+        XCTAssertEqual(store.events.count, 1)
+    }
+
+    // 3.0 report ranges from dated history; unknown duration
+    // never becomes an invented minute.
+    func testRangeSummary() {
+        let now = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01 UTC-ish
+        let today = Soda30Logic.dayKey(now)
+        let known = song("甲", "歌手一", handle: "1", durationMS: 180_000)
+        let unknown = song("乙", "歌手二", handle: "2")
+        let history = [
+            PlayHistoryEntry(song: known, day: today),
+            PlayHistoryEntry(song: known, day: today),
+            PlayHistoryEntry(song: unknown, day: today),
+            PlayHistoryEntry(song: known, day: "2020-01-01"),
+        ]
+        let day = SodaRangeLogic.summary(history: history, range: .day,
+                                         now: now)
+        XCTAssertEqual(day.plays, 3)
+        XCTAssertEqual(day.knownMinutes, 6)
+        XCTAssertEqual(day.unknownDurationPlays, 1)
+        XCTAssertEqual(day.topArtists.first?.0, "歌手一")
+        let all = SodaRangeLogic.summary(history: history, range: .all,
+                                         now: now)
+        XCTAssertEqual(all.plays, 4)
+        let trend = SodaRangeLogic.trend(
+            playDays: [today: 3], range: .week, now: now)
+        XCTAssertEqual(trend.count, 7)
+        XCTAssertEqual(trend.last?.plays, 3)
+    }
+
+    func testCompletionAndScenePicks() {
+        let events = [
+            SodaEvent(type: .trackCompleted, atMS: 1, source: "t"),
+            SodaEvent(type: .trackCompleted, atMS: 2, source: "t"),
+            SodaEvent(type: .trackSkipped, atMS: 3, source: "t"),
+            SodaEvent(type: .moodSelected, atMS: 4, detail: "night",
+                      source: "mood"),
+            SodaEvent(type: .recommendationAccepted, atMS: 5,
+                      detail: "流行电台", source: "radio"),
+        ]
+        XCTAssertEqual(SodaDNAExtras.completionRate(events: events) ?? 0,
+                       2.0 / 3.0, accuracy: 0.001)
+        XCTAssertNil(SodaDNAExtras.completionRate(events: []))
+        let scenes = SodaDNAExtras.scenePicks(events: events)
+        XCTAssertEqual(Set(scenes.map(\.0)), ["夜晚心情", "流行电台"])
+    }
+
+    func testAutoMixVerdict() {
+        XCTAssertTrue(SodaAutoMixLogic.canMix(
+            enabled: true, duration: 200, repeatOne: false,
+            sleepAfterCurrent: false, hasNext: true))
+        XCTAssertFalse(SodaAutoMixLogic.canMix(
+            enabled: false, duration: 200, repeatOne: false,
+            sleepAfterCurrent: false, hasNext: true))
+        XCTAssertFalse(SodaAutoMixLogic.canMix(
+            enabled: true, duration: 10, repeatOne: false,
+            sleepAfterCurrent: false, hasNext: true))
+        XCTAssertTrue(SodaAutoMixLogic.verdict(
+            enabled: false, duration: 200, repeatOne: false,
+            sleepAfterCurrent: false, hasNext: true).contains("普通衔接"))
+    }
+
+    // 3.0 rule smart playlist: filters, dedupes same recording.
+    func testSmartRuleEvaluate() {
+        let liked = [song("甲", "歌手一", handle: "1"),
+                     song("甲", "歌手一", handle: "9", platform: .netease),
+                     song("乙", "歌手二", handle: "2")]
+        let stats = [PlayStat(song: liked[2], count: 5, lastMS: 1)]
+        var rule = SodaSmartRule()
+        rule.artistContains = "歌手一"
+        rule.likedOnly = true
+        let matched = rule.evaluate(liked: liked, recent: [],
+                                    downloads: [], playlists: [],
+                                    stats: stats, now: Date())
+        XCTAssertEqual(matched.count, 1)
+        var never = SodaSmartRule()
+        never.neverPlayed = true
+        XCTAssertEqual(never.evaluate(liked: liked, recent: [],
+                                      downloads: [], playlists: [],
+                                      stats: stats, now: Date()).count, 1)
+        var minPlays = SodaSmartRule()
+        minPlays.minPlays = 3
+        XCTAssertEqual(minPlays.evaluate(liked: liked, recent: [],
+                                         downloads: [], playlists: [],
+                                         stats: stats, now: Date())
+            .map(\.name), ["乙"])
+    }
+
+    @MainActor
+    func testMoodPrefsAndRadioHistory() {
+        let moods = SodaMoodPrefsStore(defaults: freshDefaults())
+        moods.toggleFavourite(.night)
+        XCTAssertTrue(moods.isFavourite(.night))
+        moods.recordHistory(key: "night")
+        moods.recordHistory(key: "happy")
+        moods.recordHistory(key: "night")
+        XCTAssertEqual(moods.prefs.historyKeys.first, "night")
+        XCTAssertEqual(moods.prefs.historyKeys.count, 2)
+        let custom = moods.addCustom(name: "开车", keyword: "公路")
+        XCTAssertNotNil(custom)
+        XCTAssertNil(moods.addCustom(name: "", keyword: "x"))
+        if let custom {
+            XCTAssertEqual(custom.localMatches(in: [
+                song("公路之歌", "歌手", handle: "1"),
+                song("别的", "歌手", handle: "2"),
+            ]).count, 1)
+        }
+        let radio = SodaRadioHistoryStore(defaults: freshDefaults())
+        radio.record(stationName: "我的电台")
+        radio.record(stationName: "流行电台")
+        XCTAssertEqual(radio.entries.first?.stationName, "流行电台")
+        radio.mergeRestored(radio.entries)
+        XCTAssertEqual(radio.entries.count, 2)
+    }
+
+    func testDiscoveryCacheFreshness() {
+        let now = Date()
+        let cached = SodaCachedDiscovery(
+            day: Soda30Logic.dayKey(now), savedAtMS: 0,
+            daily: [song("甲", "歌手", handle: "1")], roam: [],
+            reasons: [:])
+        XCTAssertTrue(cached.isFresh(now: now))
+        let stale = SodaCachedDiscovery(
+            day: "2020-01-01", savedAtMS: 0,
+            daily: [song("甲", "歌手", handle: "1")], roam: [],
+            reasons: [:])
+        XCTAssertFalse(stale.isFresh(now: now))
+    }
+
+    func testLibrarySuggestionsAndIncomplete() {
+        let liked = (1...5).map {
+            song("歌\($0)", "歌手一", album: "专辑一", handle: "\($0)")
+        } + [song("孤", "", handle: "9")]
+        let suggestions = SodaLibrarySuggestions.suggestions(
+            liked: liked, recent: [], downloads: [], playlists: [],
+            stats: [])
+        XCTAssertFalse(suggestions.isEmpty)
+        XCTAssertEqual(SodaLibrarySuggestions.incomplete(liked).count, 1)
+        let covered = SodaLibrarySuggestions.suggestions(
+            liked: liked, recent: [], downloads: [],
+            playlists: [Playlist(name: "歌手一", songs: []),
+                        Playlist(name: "专辑一", songs: [])],
+            stats: [])
+        XCTAssertTrue(covered.isEmpty)
+    }
+
+    // 6.0 smart CoverFlow shelf mixes albums and artists.
+    func testSmartCoverFlowShelf() {
+        let liked = [
+            song("甲", "歌手一", album: "专辑一", handle: "1"),
+            song("乙", "歌手一", album: "专辑一", handle: "2"),
+            song("丙", "歌手二", album: "专辑二", handle: "3"),
+        ]
+        let favourite = ArtistHit(id: "a1", name: "歌手一", cover: nil,
+                                  detail: "")
+        let items = LibraryCoverFlowCatalog.items(
+            category: .smart, liked: liked, playlists: [],
+            recent: liked, favouriteAlbums: [],
+            favouriteArtists: [favourite])
+        XCTAssertTrue(items.contains { $0.title == "专辑一" })
+        XCTAssertTrue(items.contains { $0.title == "歌手一" })
+        XCTAssertEqual(items.first?.title, "专辑一")
+    }
+
+    // Backup carries intelligence records and old files decode.
+    func testBackupIntelligenceFieldsDecode() throws {
+        let old = Data(#"{"app":"Soda","version":2,"liked":[],"playlists":[],"recent":[],"stats":[]}"#.utf8)
+        let decoded = try JSONDecoder().decode(SodaBackup.self, from: old)
+        XCTAssertNil(decoded.events)
+        XCTAssertNil(decoded.smartRules)
+        var backup = SodaBackup(exportedAt: "", liked: [], playlists: [],
+                                recent: [], stats: [])
+        backup.events = [SodaEvent(type: .downloadCompleted, atMS: 1,
+                                   source: "test")]
+        backup.smartRules = [SodaSmartRule()]
+        let roundTrip = try JSONDecoder().decode(
+            SodaBackup.self, from: JSONEncoder().encode(backup))
+        XCTAssertEqual(roundTrip.events?.count, 1)
+        XCTAssertEqual(roundTrip.smartRules?.count, 1)
+    }
+}
