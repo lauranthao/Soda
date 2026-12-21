@@ -79,7 +79,6 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 - **Animated artwork**: artwork and progress on the lock screen and Dynamic Island, with animated artwork support.
 - **Twelve themes**: every theme has light and dark palettes, following the system or fixed, plus custom accent and background colors that apply instantly.
 - **Car mode**: big artwork, big buttons, current lyric line, adapts to portrait and landscape.
-- **Cover Flow**: open it from the player menu — a 3D perspective cover flow with reflections and a dynamic backdrop, inertial snapping, always in sync with playback, on all three platforms.
 - **Sleep timer**: 15 minutes, 30 minutes, 1 hour, or stop after the current song.
 - **Headphone and lock screen controls**: play/pause, previous/next, and favorite from the lock screen, Control Center, and headphones.
 

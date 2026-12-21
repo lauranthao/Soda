@@ -706,7 +706,6 @@ class SodaSideNav extends StatelessWidget {
     required this.queueOpen,
     required this.onToggleQueue,
     required this.queueCount,
-    this.onOpenCoverFlow,
   });
 
   final int tab;
@@ -715,9 +714,6 @@ class SodaSideNav extends StatelessWidget {
   final VoidCallback onToggleQueue;
   final int queueCount;
 
-  /// Opens the music-library Cover Flow; null hides the entry
-  /// (previews and goldens keep the plain destination list).
-  final VoidCallback? onOpenCoverFlow;
 
   @override
   Widget build(BuildContext context) {
@@ -816,44 +812,6 @@ class SodaSideNav extends StatelessWidget {
             const SizedBox(height: SodaLayout.xs),
           ],
           const Spacer(),
-          if (onOpenCoverFlow != null) ...[
-            SodaPressable(
-              onTap: onOpenCoverFlow,
-              radius: 14,
-              semanticLabel: '封面流',
-              child: Container(
-                constraints:
-                    const BoxConstraints(minHeight: SodaLayout.touchTarget),
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Row(
-                  children: [
-                    Icon(
-                      CupertinoIcons.square_stack_3d_up,
-                      size: 20,
-                      color: scheme.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: SodaLayout.md),
-                    Text(
-                      '封面流',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w500,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      'Ctrl L',
-                      style: SodaType.caption(
-                        scheme.onSurfaceVariant.withValues(alpha: 0.7),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: SodaLayout.xs),
-          ],
           SodaPressable(
             onTap: onToggleQueue,
             radius: 14,

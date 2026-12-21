@@ -2112,18 +2112,6 @@ class _SodaNowPageState extends State<SodaNowPage> {
                           open(RadioPage(store: store, player: player)),
                     ),
                   ),
-                  const SizedBox(width: SodaLayout.md),
-                  Expanded(
-                    child: QuickAction(
-                      title: '封面流',
-                      detail: '关注歌手、收藏专辑、歌单与最近',
-                      icon: CupertinoIcons.square_stack_3d_up_fill,
-                      onTap: () => open(CoverFlowPage(
-                          store: store,
-                          player: player,
-                          initialMode: CoverFlowMode.library)),
-                    ),
-                  ),
                 ],
               ),
               const SizedBox(height: SodaLayout.md),

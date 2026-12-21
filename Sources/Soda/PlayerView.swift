@@ -320,6 +320,48 @@ struct DiscSpin<Content: View>: View {
     }
 }
 
+/// Average cover colour for the dynamic backdrop, cached per
+/// cover so swiping back and forth never recomputes it.
+final class CoverColourCache {
+    static let shared = CoverColourCache()
+    private let cache = NSCache<NSString, UIColor>()
+    private let context = CIContext(options: [.useSoftwareRenderer: false])
+
+    func cached(_ key: String) -> Color? {
+        cache.object(forKey: key as NSString).map { Color($0) }
+    }
+
+    func colour(for song: Song) async -> Color? {
+        await colour(key: song.cover ?? song.id, cover: song.cover)
+    }
+
+
+
+    private func colour(key: String, cover: String?) async -> Color? {
+        if let hit = cached(key) { return hit }
+        guard let image = await CoverCache.shared.image(for: cover),
+              let cg = image.cgImage else { return nil }
+        let context = self.context
+        let colour = await Task.detached(priority: .userInitiated) { () -> UIColor? in
+            let ci = CIImage(cgImage: cg)
+            guard let filter = CIFilter(name: "CIAreaAverage",
+                                        parameters: [kCIInputImageKey: ci,
+                                                     kCIInputExtentKey: CIVector(cgRect: ci.extent)]),
+                  let output = filter.outputImage else { return nil }
+            var pixel = [UInt8](repeating: 0, count: 4)
+            context.render(output, toBitmap: &pixel, rowBytes: 4,
+                           bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                           format: .RGBA8,
+                           colorSpace: CGColorSpaceCreateDeviceRGB())
+            return UIColor(red: CGFloat(pixel[0]) / 255,
+                           green: CGFloat(pixel[1]) / 255,
+                           blue: CGFloat(pixel[2]) / 255, alpha: 1)
+        }.value
+        if let colour { cache.setObject(colour, forKey: key as NSString) }
+        return colour.map { Color($0) }
+    }
+}
+
 struct PlayerView: View {
     @EnvironmentObject var player: Player
     @EnvironmentObject var library: Library
@@ -334,10 +376,9 @@ struct PlayerView: View {
     // page dismisses by swiping down, like the reference.
     private enum Panel { case lyrics, queue, comments }
     private enum ImmersiveCover: Identifiable {
-        case coverFlow, carMode
+        case carMode
         var id: String {
             switch self {
-            case .coverFlow: return "coverFlow"
             case .carMode: return "carMode"
             }
         }
@@ -433,10 +474,6 @@ struct PlayerView: View {
         // covers on the same player view (Home uses the same pattern).
         .fullScreenCover(item: $immersiveCover) { destination in
             switch destination {
-            case .coverFlow:
-                CoverFlowView()
-                    .environmentObject(player)
-                    .environmentObject(library)
             case .carMode:
                 CarModeView()
                     .environmentObject(player)
@@ -591,7 +628,7 @@ struct PlayerView: View {
         // classic backdrop that used to own this task.
         .task(id: player.current?.id) {
             guard let song = player.current else { return }
-            if let colour = await CoverFlowColourCache.shared
+            if let colour = await CoverColourCache.shared
                 .colour(for: song), player.current?.id == song.id {
                 withAnimation(reduceMotion ? nil
                               : .easeInOut(duration: 0.6)) {
@@ -630,7 +667,7 @@ struct PlayerView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.6),
                        value: song.id)
             .task(id: song.id) {
-                if let colour = await CoverFlowColourCache.shared
+                if let colour = await CoverColourCache.shared
                     .colour(for: song), player.current?.id == song.id {
                     withAnimation(reduceMotion ? nil
                                   : .easeInOut(duration: 0.6)) {
@@ -3054,9 +3091,6 @@ struct PlayerView: View {
             }
             Button { showPoster = true } label: {
                 Label("歌词海报", systemImage: "photo.on.rectangle")
-            }
-            Button { immersiveCover = .coverFlow } label: {
-                Label("Cover Flow", systemImage: "square.stack.3d.up")
             }
             Button { immersiveCover = .carMode } label: {
                 Label("车载模式", systemImage: "car.fill")

@@ -243,10 +243,6 @@ class Soda30Data extends ChangeNotifier {
   /// Past radio stations, newest first, capped at 20.
   final List<RadioHistoryEntry> radioHistory = [];
 
-  /// Cover Flow library category last browsed, and the centre
-  /// position remembered per mode/category key.
-  int coverFlowCategory = 0;
-  final Map<String, int> coverFlowPositions = {};
   bool _loaded = false;
   Future<void> _saveChain = Future.value();
 
@@ -314,14 +310,6 @@ class Soda30Data extends ChangeNotifier {
         for (final e in (j['radioHistory'] as List? ?? const []))
           if (RadioHistoryEntry.fromJson(e) case final entry?) entry,
       ]);
-    coverFlowCategory =
-        j['coverFlowCategory'] is num ? (j['coverFlowCategory'] as num).toInt() : 0;
-    coverFlowPositions.clear();
-    if (j['coverFlowPositions'] is Map) {
-      (j['coverFlowPositions'] as Map).forEach((k, v) {
-        if (v is num) coverFlowPositions['$k'] = v.toInt();
-      });
-    }
   }
 
   static List<String> _stringList(dynamic v) => v is List
@@ -345,8 +333,6 @@ class Soda30Data extends ChangeNotifier {
         'dailySongs': dailySongs.map((s) => s.toJson()).toList(),
         'favoriteMoods': favoriteMoods.toList(),
         'radioHistory': radioHistory.map((e) => e.toJson()).toList(),
-        'coverFlowCategory': coverFlowCategory,
-        'coverFlowPositions': coverFlowPositions,
       };
 
   Future<void> save() {
@@ -457,13 +443,6 @@ class Soda30Data extends ChangeNotifier {
     save();
   }
 
-  void rememberCoverFlow({int? category, String? key, int? position}) {
-    if (category != null) coverFlowCategory = category;
-    if (key != null && position != null) {
-      coverFlowPositions[key] = position;
-    }
-    save();
-  }
 
   /// Privacy: erase the timed records behind one memory shelf.
   /// Likes, playlists and play counts are untouched; only the
@@ -2095,21 +2074,6 @@ class SodaHomePage extends StatelessWidget {
         ),
         const SizedBox(height: SodaLayout.xl),
         Soda30EntrySection(store: store, player: player, title: '快速开始'),
-        const SizedBox(height: SodaLayout.lg),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
-          child: _CoverFlowHomeFeature(
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => CoverFlowPage(
-                  store: store,
-                  player: player,
-                  initialMode: CoverFlowMode.library,
-                ),
-              ),
-            ),
-          ),
-        ),
         const SizedBox(height: SodaLayout.xxl),
         const Padding(
           padding: EdgeInsets.symmetric(horizontal: SodaLayout.inset),
@@ -2128,105 +2092,6 @@ class SodaHomePage extends StatelessWidget {
         ),
         const SizedBox(height: SodaLayout.xxl),
       ],
-    );
-  }
-}
-
-/// Primary Cover Flow entry on the Soda home tab. Kept above
-/// secondary discovery tools so the signature visual browser is
-/// discoverable without scrolling through the full feature grid.
-class _CoverFlowHomeFeature extends StatelessWidget {
-  const _CoverFlowHomeFeature({required this.onTap});
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final accent = context.sodaAccent;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
-        child: Ink(
-          decoration: BoxDecoration(
-            gradient: context.sodaAccentGradient,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.20)),
-            boxShadow: [
-              BoxShadow(
-                color: accent.withValues(alpha: 0.20),
-                blurRadius: 18,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Row(
-              children: [
-                Container(
-                  width: 58,
-                  height: 58,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Icon(
-                    CupertinoIcons.square_stack_3d_up,
-                    size: 26,
-                    color: scheme.onPrimary,
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'COVER FLOW',
-                        style: TextStyle(
-                          color: scheme.onPrimary.withValues(alpha: 0.76),
-                          fontSize: 10,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.8,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        '用封面发现音乐',
-                        style: TextStyle(
-                          color: scheme.onPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '专辑、歌手与歌单，像翻唱片一样浏览',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: scheme.onPrimary.withValues(alpha: 0.82),
-                          fontSize: 12,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Icon(
-                  CupertinoIcons.arrow_up_right,
-                  color: scheme.onPrimary.withValues(alpha: 0.84),
-                  size: 18,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

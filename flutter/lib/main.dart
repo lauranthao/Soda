@@ -5,7 +5,6 @@ import 'dart:math';
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:http/http.dart' as http;
@@ -29,7 +28,6 @@ part 'lyrics_styles.dart';
 part 'extra_pages.dart';
 part 'ui30.dart';
 part 'themes.dart';
-part 'cover_flow.dart';
 part 'soda30.dart';
 part 'soda30_pages.dart';
 part 'soda60.dart';
@@ -38,7 +36,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 157;
+const sodaBuild = 158;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -5005,7 +5003,7 @@ class _ShellState extends State<Shell> {
                 player.next(),
             const SingleActivator(LogicalKeyboardKey.mediaTrackPrevious):
                 player.previous,
-            // Windows keyboard: queue, library Cover Flow,
+            // Windows keyboard: queue,
             // transport and volume without leaving the keys.
             // Everything is Ctrl-chorded so text fields keep
             // their plain keys and cursor movement.
@@ -5020,13 +5018,6 @@ class _ShellState extends State<Shell> {
                     store: widget.store, player: player);
               }
             },
-            const SingleActivator(LogicalKeyboardKey.keyL, control: true): () =>
-                Navigator.of(context).push(MaterialPageRoute(
-                    fullscreenDialog: true,
-                    builder: (_) => CoverFlowPage(
-                        store: widget.store,
-                        player: player,
-                        initialMode: CoverFlowMode.library))),
             const SingleActivator(LogicalKeyboardKey.space, control: true):
                 player.toggle,
             const SingleActivator(LogicalKeyboardKey.arrowRight, control: true):
@@ -5088,14 +5079,6 @@ class _ShellState extends State<Shell> {
                                 queueCount: player.queue.length,
                                 onToggleQueue: () =>
                                     setState(() => queueOpen = !queueOpen),
-                                onOpenCoverFlow: () => Navigator.of(context)
-                                    .push(MaterialPageRoute(
-                                        fullscreenDialog: true,
-                                        builder: (_) => CoverFlowPage(
-                                            store: widget.store,
-                                            player: player,
-                                            initialMode:
-                                                CoverFlowMode.library))),
                               ),
                             ),
                           ),
@@ -6627,69 +6610,6 @@ class LibraryPage extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: SodaLayout.md),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
-              child: SodaPressable(
-                radius: SodaLayout.cardRadius,
-                semanticLabel: '封面流，音乐库',
-                onTap: () => Navigator.of(context).push(MaterialPageRoute(
-                    fullscreenDialog: true,
-                    builder: (_) => CoverFlowPage(
-                        store: store,
-                        player: player,
-                        initialMode: CoverFlowMode.library))),
-                child: SodaSurface(
-                  hoverLift: true,
-                  accented: true,
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 72),
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: SodaLayout.lg, vertical: SodaLayout.md),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 44,
-                          height: 44,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(13),
-                            gradient: context.sodaAccentGradient,
-                          ),
-                          child: const Icon(
-                            CupertinoIcons.square_stack_3d_up_fill,
-                            size: 21,
-                            color: Colors.white,
-                          ),
-                        ),
-                        const SizedBox(width: SodaLayout.md),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Text(
-                                '封面流 · 音乐库',
-                                style: TextStyle(
-                                    fontSize: 17, fontWeight: FontWeight.w600),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '关注歌手、收藏专辑、收藏歌单和最近，翻着封面挑',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: scheme.onSurfaceVariant),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Icon(CupertinoIcons.chevron_right,
-                            size: 14, color: scheme.onSurfaceVariant),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
             if (store.favoriteArtists.isNotEmpty ||
                 store.favoriteAlbums.isNotEmpty ||
                 store.favoritePlaylists.isNotEmpty) ...[
@@ -7844,17 +7764,6 @@ void sodaShowQueueSheet(
                   ),
                   const SizedBox(width: SodaLayout.sm),
                 ],
-                SodaChip(
-                  title: 'Cover Flow',
-                  icon: CupertinoIcons.square_stack_3d_up,
-                  onTap: () {
-                    Navigator.pop(context);
-                    Navigator.of(context).push(MaterialPageRoute(
-                        fullscreenDialog: true,
-                        builder: (_) =>
-                            CoverFlowPage(store: store, player: player)));
-                  },
-                ),
               ],
             ),
           ),
@@ -7989,8 +7898,8 @@ class _PlayerPageState extends State<PlayerPage> {
         }
         return CallbackShortcuts(
           // Windows keyboard for the player: space toggles,
-          // arrows seek / set volume, L lyrics, Q queue,
-          // F Cover Flow. Focused sliders and buttons keep
+          // arrows seek / set volume, L lyrics, Q queue.
+          // Focused sliders and buttons keep
           // their own closer shortcuts first.
           bindings: {
             const SingleActivator(LogicalKeyboardKey.escape): () {
@@ -8013,11 +7922,6 @@ class _PlayerPageState extends State<PlayerPage> {
                 setState(() => showLyrics = !showLyrics),
             const SingleActivator(LogicalKeyboardKey.keyQ): () =>
                 _queue(context),
-            const SingleActivator(LogicalKeyboardKey.keyF): () =>
-                Navigator.of(context).push(MaterialPageRoute(
-                    fullscreenDialog: true,
-                    builder: (_) =>
-                        CoverFlowPage(store: widget.store, player: player))),
             const SingleActivator(LogicalKeyboardKey.mediaPlayPause):
                 player.toggle,
             const SingleActivator(LogicalKeyboardKey.mediaTrackNext): () =>
@@ -8632,15 +8536,6 @@ class _PlayerPageState extends State<PlayerPage> {
                 if (context.mounted) toast(context, '$e');
               }
             },
-          ),
-          const SizedBox(width: SodaLayout.xs),
-          utility(
-            CupertinoIcons.square_stack_3d_up,
-            'Cover Flow',
-            () => Navigator.of(context).push(MaterialPageRoute(
-                fullscreenDialog: true,
-                builder: (_) =>
-                    CoverFlowPage(store: widget.store, player: player))),
           ),
           const SizedBox(width: SodaLayout.xs),
           PopupMenuButton<PlayerStyle>(

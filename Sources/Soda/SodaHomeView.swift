@@ -14,11 +14,10 @@ struct SodaHomeView: View {
     // fullScreenCover modifiers on one view can swallow each
     // other's presentation, the same trap SongRow avoids.
     private enum HomeCover: Identifiable {
-        case visualizer, coverFlow
+        case visualizer
         var id: String {
             switch self {
             case .visualizer: return "visualizer"
-            case .coverFlow: return "coverFlow"
             }
         }
     }
@@ -32,7 +31,6 @@ struct SodaHomeView: View {
                                    title: "发现属于你的音乐",
                                    subtitle: "从最近播放开始，也可以探索新的声音与灵感。")
                     SodaHomeDynamicStrip()
-                    coverFlowFeature
                     discoverySection
                     sceneSection
                     profileSection
@@ -54,10 +52,6 @@ struct SodaHomeView: View {
                 SodaVisualizerView()
                     .environmentObject(player)
                     .environmentObject(library)
-            case .coverFlow:
-                CoverFlowView()
-                    .environmentObject(player)
-                    .environmentObject(library)
             }
         }
     }
@@ -70,60 +64,6 @@ struct SodaHomeView: View {
             spacing: SodaSpacing.md) {
             content()
         }
-    }
-
-    // Cover Flow is a signature browsing mode, not a utility
-    // buried among secondary scene shortcuts. Keep it directly
-    // below the dynamic strip so it is visible without scrolling
-    // through the rest of the hub.
-    private var coverFlowFeature: some View {
-        Button { cover = .coverFlow } label: {
-            HStack(spacing: 16) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.white.opacity(0.16))
-                        .frame(width: 58, height: 58)
-                    Image(systemName: "rectangle.stack.fill")
-                        .font(.system(size: 25, weight: .medium))
-                        .foregroundStyle(sodaOnAccent)
-                        .symbolRenderingMode(.hierarchical)
-                }
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("COVER FLOW")
-                        .font(.caption2.weight(.bold))
-                        .tracking(1.8)
-                        .foregroundStyle(sodaOnAccent.opacity(0.76))
-                    Text("用封面发现音乐")
-                        .font(.title3.weight(.bold))
-                        .tracking(-0.35)
-                        .foregroundStyle(sodaOnAccent)
-                    Text("专辑、歌手与歌单，像翻唱片一样浏览")
-                        .font(.caption)
-                        .foregroundStyle(sodaOnAccent.opacity(0.82))
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.up.right")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(sodaOnAccent.opacity(0.82))
-            }
-            .padding(18)
-            .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
-            .background(
-                LinearGradient(
-                    colors: [sodaDeep, sodaColor, sodaColor.opacity(0.78)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.7)
-            }
-            .shadow(color: sodaDeep.opacity(0.22), radius: 18, x: 0, y: 9)
-            .contentShape(RoundedRectangle(
-                cornerRadius: 22, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("打开 Cover Flow，用封面浏览专辑、歌手与歌单")
     }
 
     private var discoverySection: some View {

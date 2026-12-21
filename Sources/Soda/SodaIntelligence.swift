@@ -760,11 +760,6 @@ struct SodaNowView: View {
                                     emphasized: true)
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                NavigationLink { CoverFlowView() } label: {
-                    SodaQuickAction(title: "Cover Flow", detail: "翻封面找歌",
-                                    icon: "rectangle.stack.fill")
-                        .contentShape(Rectangle())
-                }.buttonStyle(.plain)
                 NavigationLink { SodaDNAView() } label: {
                     SodaQuickAction(title: "音乐基因", detail: "你的听歌画像",
                                     icon: "waveform.path.ecg")

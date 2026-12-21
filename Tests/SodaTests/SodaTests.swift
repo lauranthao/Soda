@@ -383,40 +383,6 @@ final class DiagnosticsSanitizerTests: XCTestCase {
     }
 }
 
-final class SodaOrientationLeaseTests: XCTestCase {
-    func testDuplicateAppearDoesNotAcquireMultipleLeases() {
-        var state = SodaOrientationLeaseState()
-        let token = UUID()
-        XCTAssertTrue(state.acquire(token))
-        XCTAssertFalse(state.acquire(token))
-        XCTAssertFalse(state.isEmpty)
-    }
-
-    func testNestedCoverFlowsKeepLandscapeUntilLastLeaseLeaves() {
-        var state = SodaOrientationLeaseState()
-        let library = UUID()
-        let queue = UUID()
-        XCTAssertTrue(state.acquire(library))
-        XCTAssertFalse(state.acquire(queue))
-        XCTAssertFalse(state.release(library))
-        XCTAssertFalse(state.isEmpty)
-        XCTAssertTrue(state.release(queue))
-        XCTAssertTrue(state.isEmpty)
-    }
-
-    func testDuplicateDisappearCannotReleaseAnotherCoverFlow() {
-        var state = SodaOrientationLeaseState()
-        let first = UUID()
-        let second = UUID()
-        state.acquire(first)
-        state.acquire(second)
-        XCTAssertFalse(state.release(first))
-        XCTAssertFalse(state.release(first))
-        XCTAssertFalse(state.isEmpty)
-        XCTAssertTrue(state.release(second))
-    }
-}
-
 final class LyricsPresentationTests: XCTestCase {
     func testSixStylesMapToSixLayouts() {
         let mapped = PlayerStyle.allCases.map(\.lyricsPresentation)
@@ -1318,136 +1284,6 @@ final class StreamCacheRetryTests: XCTestCase {
     }
 }
 
-final class CoverFlowMathTests: XCTestCase {
-    func testCentreIsFlatAndFullSize() {
-        let t = CoverFlowMath.transform(distance: 0)
-        XCTAssertEqual(t.rotationDegrees, 0, accuracy: 0.001)
-        XCTAssertEqual(t.scale, 1, accuracy: 0.001)
-        XCTAssertEqual(t.xFactor, 0, accuracy: 0.001)
-        XCTAssertEqual(t.dimming, 0, accuracy: 0.001)
-    }
-    func testSidesMirrorEachOther() {
-        let left = CoverFlowMath.transform(distance: -2)
-        let right = CoverFlowMath.transform(distance: 2)
-        XCTAssertEqual(left.rotationDegrees, -right.rotationDegrees, accuracy: 0.001)
-        XCTAssertEqual(left.xFactor, -right.xFactor, accuracy: 0.001)
-        XCTAssertEqual(left.scale, right.scale, accuracy: 0.001)
-        XCTAssertEqual(left.dimming, right.dimming, accuracy: 0.001)
-    }
-    func testSideCoversTurnSixtySixAndStackTightly() {
-        // First neighbour: turned fully, shrunk to 0.9, centre
-        // 0.62 cover-widths out. Each cover after that steps
-        // only 0.25, so the row overlaps like sleeves.
-        let first = CoverFlowMath.transform(distance: 1)
-        XCTAssertEqual(first.rotationDegrees, -66, accuracy: 0.001)
-        XCTAssertEqual(first.scale, 0.9, accuracy: 0.001)
-        XCTAssertEqual(first.xFactor, 0.62, accuracy: 0.001)
-        XCTAssertEqual(first.dimming, 0.16, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.transform(distance: 2).xFactor,
-                       0.87, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.transform(distance: 5).xFactor,
-                       1.62, accuracy: 0.001)
-        // Halfway out is halfway turned.
-        XCTAssertEqual(CoverFlowMath.transform(distance: 0.5)
-                        .rotationDegrees, -33, accuracy: 0.001)
-    }
-    func testFartherIsDarkerAndBehind() {
-        var previous = CoverFlowMath.transform(distance: 0)
-        for d in [0.5, 1.0, 2.0, 3.0, 4.0] {
-            let t = CoverFlowMath.transform(distance: d)
-            XCTAssertLessThanOrEqual(t.scale, previous.scale)
-            XCTAssertGreaterThan(t.dimming, previous.dimming)
-            XCTAssertLessThan(t.zIndex, previous.zIndex)
-            previous = t
-        }
-        XCTAssertEqual(CoverFlowMath.transform(distance: 20).dimming,
-                       0.6, accuracy: 0.001)
-    }
-    func testTransformIsContinuous() {
-        // No stepped positions: a small drag moves every value a
-        // small amount, never a jump.
-        for base in stride(from: -3.0, through: 3.0, by: 0.25) {
-            let a = CoverFlowMath.transform(distance: base)
-            let b = CoverFlowMath.transform(distance: base + 0.01)
-            XCTAssertLessThan(abs(b.rotationDegrees - a.rotationDegrees), 1)
-            XCTAssertLessThan(abs(b.xFactor - a.xFactor), 0.05)
-            XCTAssertLessThan(abs(b.scale - a.scale), 0.01)
-        }
-    }
-    func testSnapCoastsWithReleaseVelocityAndClamps() {
-        // Velocity is covers per second; the coast is 0.22s of
-        // it, then the row snaps to the cover that reaches.
-        XCTAssertEqual(CoverFlowMath.snapTarget(
-            offset: 5, velocity: 0, count: 100), 5)
-        XCTAssertEqual(CoverFlowMath.snapTarget(
-            offset: 5, velocity: 10, count: 100), 7)
-        XCTAssertEqual(CoverFlowMath.snapTarget(
-            offset: 5, velocity: -10, count: 100), 3)
-        XCTAssertEqual(CoverFlowMath.snapTarget(
-            offset: 1, velocity: -100, count: 100), 0)
-        XCTAssertEqual(CoverFlowMath.snapTarget(
-            offset: 98, velocity: 100, count: 100), 99)
-        XCTAssertEqual(CoverFlowMath.snapTarget(
-            offset: 0, velocity: 0, count: 1), 0)
-        XCTAssertEqual(CoverFlowMath.snapTarget(
-            offset: 0, velocity: 0, count: 0), 0)
-    }
-    func testVisibleWindowIsBoundedAtAnyQueueSize() {
-        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 0, count: 1), [0])
-        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 0.4, count: 2), [0, 1])
-        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 500, count: 1000).count, 13)
-        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 999, count: 1000).last, 999)
-        XCTAssertTrue(CoverFlowMath.visibleRange(offset: 0, count: 0).isEmpty)
-    }
-    func testTapPicksNearestRenderedCover() {
-        // Tap exactly on the third cover's rendered centre.
-        let third = CoverFlowMath.transform(distance: 3).xFactor
-        XCTAssertEqual(CoverFlowMath.tappedIndex(
-            offset: 10, tapXFactor: third, count: 100), 13)
-        XCTAssertEqual(CoverFlowMath.tappedIndex(
-            offset: 10, tapXFactor: 0, count: 100), 10)
-        XCTAssertEqual(CoverFlowMath.tappedIndex(
-            offset: 0, tapXFactor: -2, count: 5), 0)
-        XCTAssertEqual(CoverFlowMath.tappedIndex(
-            offset: 0, tapXFactor: 0, count: 0), 0)
-    }
-    func testRubberBandPastEnds() {
-        XCTAssertEqual(CoverFlowMath.rubberBanded(5, count: 10), 5)
-        XCTAssertEqual(CoverFlowMath.rubberBanded(-2, count: 10),
-                       -0.5, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.rubberBanded(11, count: 10),
-                       9.5, accuracy: 0.001)
-    }
-    func testFlipSpreadsNeighboursAndLiftsCentre() {
-        XCTAssertEqual(CoverFlowMath.flipSpread(distance: 1, flip: 2),
-                       1.4, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.flipSpread(distance: -3, flip: 1),
-                       -0.7, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.flipSpread(distance: 0, flip: 2),
-                       0, accuracy: 0.001)
-        // Edge-on (flip 1) the centred cover is 12% closer;
-        // at rest on either face it is not.
-        XCTAssertEqual(CoverFlowMath.flipLift(distance: 0, flip: 1),
-                       1.12, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.flipLift(distance: 0, flip: 0),
-                       1, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.flipLift(distance: 0, flip: 2),
-                       1, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.flipLift(distance: 1, flip: 1),
-                       1, accuracy: 0.001)
-    }
-    func testLandscapeSideProportions() {
-        // Height-bound on a phone turned sideways, width-bound
-        // on a narrow window, capped on a large canvas.
-        XCTAssertEqual(CoverFlowMath.landscapeSide(width: 844, height: 390),
-                       390 * 0.66, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.landscapeSide(width: 500, height: 390),
-                       500 * 0.46, accuracy: 0.001)
-        XCTAssertEqual(CoverFlowMath.landscapeSide(width: 1600, height: 1000),
-                       400, accuracy: 0.001)
-    }
-}
-
 final class Soda30Tests: XCTestCase {
     private func song(_ name: String, _ artist: String,
                       platform: Platform = .netease,
@@ -1855,48 +1691,18 @@ final class SodaIntelligenceTests: XCTestCase {
     }
 }
 
-final class Soda60DetailAndCoverFlowTests: XCTestCase {
+final class Soda60DetailTests: XCTestCase {
     private func song(_ name: String, _ artist: String, album: String = "",
                       handle: String, durationMS: Int = 0) -> Song {
         Song(name: name, artist: artist, album: album,
              durationMS: durationMS, platform: .local, handle: handle)
     }
 
-    func testLibraryCoverFlowAlbumsFavouriteFirstThenLikedGroups() {
-        let liked = [
-            song("甲", "歌手一", album: "专辑一", handle: "1"),
-            song("乙", "歌手一", album: "专辑一", handle: "2"),
-            song("丙", "歌手二", album: "专辑二", handle: "3"),
-            song("丁", "歌手二", handle: "4"),
-        ]
-        let favourite = AlbumHit(id: "9", name: "专辑二", artist: "歌手二",
-                                 cover: nil, detail: "10 首")
-        let items = LibraryCoverFlowCatalog.items(
-            category: .albums, liked: liked, playlists: [], recent: [],
-            favouriteAlbums: [favourite])
-        XCTAssertEqual(items.map(\.title), ["专辑二", "专辑一"])
-        // The favourited album plays the liked copies already owned.
-        XCTAssertEqual(items.first?.playSongs.map(\.name), ["丙"])
-        XCTAssertEqual(items.last?.playSongs.count, 2)
-    }
 
-    func testLibraryCoverFlowPlaylistsLeadWithLiked() {
-        let liked = [song("甲", "歌手一", handle: "1")]
-        let playlist = Playlist(name: "我的", songs: liked)
-        let items = LibraryCoverFlowCatalog.items(
-            category: .playlists, liked: liked, playlists: [playlist],
-            recent: [], favouriteAlbums: [])
-        XCTAssertEqual(items.map(\.title), ["我喜欢的音乐", "我的"])
-    }
 
-    func testLibraryCoverFlowRecentDeduplicates() {
-        let a = song("甲", "歌手一", album: "专辑一", handle: "1")
-        let b = song("乙", "歌手一", album: "专辑一", handle: "2")
-        let items = LibraryCoverFlowCatalog.items(
-            category: .recent, liked: [], playlists: [],
-            recent: [a, b, a], favouriteAlbums: [])
-        XCTAssertEqual(items.map(\.title), ["甲", "乙"])
-    }
+
+
+
 
     func testSongListFilterSearchKeepsOriginalIndex() {
         let songs = [
@@ -2240,24 +2046,6 @@ final class SodaGapFillTests: XCTestCase {
                         Playlist(name: "专辑一", songs: [])],
             stats: [])
         XCTAssertTrue(covered.isEmpty)
-    }
-
-    // 6.0 smart CoverFlow shelf mixes albums and artists.
-    func testSmartCoverFlowShelf() {
-        let liked = [
-            song("甲", "歌手一", album: "专辑一", handle: "1"),
-            song("乙", "歌手一", album: "专辑一", handle: "2"),
-            song("丙", "歌手二", album: "专辑二", handle: "3"),
-        ]
-        let favourite = ArtistHit(id: "a1", name: "歌手一", cover: nil,
-                                  detail: "")
-        let items = LibraryCoverFlowCatalog.items(
-            category: .smart, liked: liked, playlists: [],
-            recent: liked, favouriteAlbums: [],
-            favouriteArtists: [favourite])
-        XCTAssertTrue(items.contains { $0.title == "专辑一" })
-        XCTAssertTrue(items.contains { $0.title == "歌手一" })
-        XCTAssertEqual(items.first?.title, "专辑一")
     }
 
     // Backup carries intelligence records and old files decode.

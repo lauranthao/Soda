@@ -64,47 +64,6 @@ void main() {
     });
   });
 
-  group('library cover flow items', () {
-    test('categories read favourites, playlists and recent albums', () {
-      final store = Store()
-        ..favoriteAlbums.add(AlbumItem(
-            id: 'a1', name: '收藏的专辑', artist: '歌手一', line: Line.one))
-        ..favoritePlaylists.add(PlaylistItem(
-            id: 'p1', name: '收藏的歌单', count: 9, line: Line.one))
-        ..playlists.add(Playlist(
-            id: 'local1', name: '我的歌单', songs: [song('1', album: '专辑甲')]))
-        ..recent.addAll([
-          song('1', album: '专辑甲'),
-          song('2', album: '专辑甲'),
-          song('3', album: '专辑乙'),
-        ]);
-
-      final albums =
-          soda60LibraryItems(store, CoverFlowLibraryCategory.albums);
-      expect(albums.single.title, '收藏的专辑');
-      expect(albums.single.album!.id, 'a1');
-
-      final playlists =
-          soda60LibraryItems(store, CoverFlowLibraryCategory.playlists);
-      expect(playlists.map((i) => i.title), ['收藏的歌单', '我的歌单']);
-      expect(playlists.last.localPlaylist!.id, 'local1');
-
-      final recent =
-          soda60LibraryItems(store, CoverFlowLibraryCategory.recent);
-      expect(recent.map((i) => i.title), ['专辑甲', '专辑乙']);
-      expect(recent.first.songs!.length, 2);
-      expect(recent.first.subtitle, contains('最近听过 2 首'));
-    });
-
-    test('empty categories stay empty, nothing is invented', () {
-      final store = Store();
-      for (final category in CoverFlowLibraryCategory.values) {
-        expect(soda60LibraryItems(store, category), isEmpty);
-        expect(category.emptyTitle, isNotEmpty);
-      }
-    });
-  });
-
   group('favourites persistence', () {
     setUp(() => SharedPreferences.setMockInitialValues({}));
 
@@ -390,119 +349,6 @@ void main() {
     });
   });
 
-  group('cover flow library mode', () {
-    late Store store;
-    late PlayerCtl player;
-    var disposed = false;
-
-    setUp(() {
-      SharedPreferences.setMockInitialValues({});
-      // Cover Flow remembers category/position in the shared
-      // premium state; each test starts from a clean memory.
-      Soda30Data.instance.coverFlowCategory = 0;
-      Soda30Data.instance.coverFlowPositions.clear();
-      store = Store()..offline = true;
-      disposed = false;
-      player = PlayerCtl(store);
-      PlayerCtl.debugResolve = (s, _) async =>
-          'https://example.invalid/${s.handle}.mp3';
-      PlayerCtl.debugPlayerStage = (_, __) async {};
-    });
-
-    tearDown(() {
-      if (!disposed) player.dispose();
-      PlayerCtl.debugResolve = null;
-      PlayerCtl.debugPlayerStage = null;
-    });
-
-    Future<void> finish(WidgetTester tester) async {
-      await tester.pumpWidget(const SizedBox());
-      player.dispose();
-      disposed = true;
-    }
-
-    testWidgets('categories switch and centre opens the detail',
-        (tester) async {
-      store.favoriteAlbums.addAll([
-        AlbumItem(id: 'a1', name: '专辑甲', artist: '歌手一', line: Line.one),
-        AlbumItem(id: 'a2', name: '专辑乙', artist: '歌手二', line: Line.one),
-      ]);
-      store.playlists.add(
-          Playlist(id: 'p1', name: '本地歌单', songs: [song('1')]));
-      store.recent.add(song('9', album: '最近专辑'));
-      await tester.pumpWidget(MaterialApp(
-        home: CoverFlowPage(
-          store: store,
-          player: player,
-          initialMode: CoverFlowMode.library,
-        ),
-      ));
-      await tester.pump();
-      expect(find.text('队列'), findsOneWidget);
-      expect(find.text('音乐库'), findsOneWidget);
-      expect(find.text('收藏专辑'), findsOneWidget);
-      expect(find.text('专辑甲'), findsOneWidget);
-      expect(find.text('打开详情'), findsOneWidget);
-
-      await tester.tap(find.text('收藏歌单'));
-      await tester.pumpAndSettle();
-      expect(find.text('本地歌单'), findsOneWidget);
-
-      await tester.tap(find.text('打开详情'));
-      await tester.pumpAndSettle();
-      expect(find.byType(SodaDetailPage), findsOneWidget);
-      expect(find.text('播放全部'), findsOneWidget);
-
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('最近'));
-      await tester.pumpAndSettle();
-      expect(find.text('最近专辑'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await finish(tester);
-    });
-
-    testWidgets('empty library category explains how to fill it',
-        (tester) async {
-      await tester.pumpWidget(MaterialApp(
-        home: CoverFlowPage(
-          store: store,
-          player: player,
-          initialMode: CoverFlowMode.library,
-        ),
-      ));
-      await tester.pump();
-      expect(find.text('还没有收藏专辑'), findsOneWidget);
-      expect(find.textContaining('打开详情点「收藏」'), findsOneWidget);
-      // Queue segment still reachable from the empty library.
-      await tester.tap(find.text('队列'));
-      await tester.pump();
-      expect(find.text('队列里还没有歌曲'), findsOneWidget);
-      await finish(tester);
-    });
-
-    testWidgets('library browsing never starts playback by itself',
-        (tester) async {
-      store.favoriteAlbums.addAll([
-        for (var i = 0; i < 3; i++)
-          AlbumItem(id: 'a$i', name: '专辑$i', artist: '歌手', line: Line.one),
-      ]);
-      await tester.pumpWidget(MaterialApp(
-        home: CoverFlowPage(
-          store: store,
-          player: player,
-          initialMode: CoverFlowMode.library,
-        ),
-      ));
-      await tester.pump();
-      await tester.drag(find.byType(CoverFlowPage), const Offset(-260, 0));
-      await tester.pumpAndSettle();
-      expect(player.current, isNull);
-      expect(find.text('专辑0'), findsNothing);
-      await finish(tester);
-    });
-  });
-
   group('player, mini player and shell keys', () {
     late Store store;
     late PlayerCtl player;
@@ -593,26 +439,5 @@ void main() {
       await finish(tester);
     });
 
-    testWidgets('shell Ctrl+L opens library cover flow on desktop',
-        (tester) async {
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(1440, 900);
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
-      await tester.pumpWidget(
-          MaterialApp(home: Shell(store: store, player: player)));
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(find.text('封面流'), findsOneWidget);
-
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyL);
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await tester.pumpAndSettle();
-      expect(find.byType(CoverFlowPage), findsOneWidget);
-      expect(find.text('收藏专辑'), findsOneWidget);
-      await finish(tester);
-    });
   });
 }

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -76,15 +75,6 @@ void main() {
     expect(full.map((a) => a.id), ['a2']);
     expect(eps.map((a) => a.id), ['a1']);
     expect(soda60SplitAlbums([plain]).$2, isEmpty);
-  });
-
-  test('library cover flow has a followed-artists category', () {
-    store.favoriteArtists
-        .add(ArtistItem(id: 'ar1', name: '歌手一', line: Line.one));
-    final items = soda60LibraryItems(store, CoverFlowLibraryCategory.artists);
-    expect(items.single.title, '歌手一');
-    expect(items.single.artist!.id, 'ar1');
-    expect(CoverFlowLibraryCategory.artists.label, '关注歌手');
   });
 
   testWidgets('artist detail follows with follow wording and shares',
@@ -298,29 +288,6 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
     expect(find.text('播放队列'), findsOneWidget);
-    await finish(tester);
-  });
-
-  testWidgets('cover flow mouse wheel flips and snaps to next cover',
-      (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1000, 800);
-    addTearDown(() {
-      tester.view.resetPhysicalSize();
-      tester.view.resetDevicePixelRatio();
-    });
-    await player.playQueue([song('1'), song('2'), song('3')], 0);
-    await tester.pumpWidget(MaterialApp(
-      home: CoverFlowPage(store: store, player: player),
-    ));
-    await tester.pumpAndSettle();
-    expect(player.current!.handle, '1');
-    await tester.sendEventToBinding(const PointerScrollEvent(
-      position: Offset(500, 400),
-      scrollDelta: Offset(0, 120),
-    ));
-    await tester.pumpAndSettle();
-    expect(player.current!.handle, '2');
     await finish(tester);
   });
 

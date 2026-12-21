@@ -2,7 +2,7 @@ part of 'main.dart';
 
 // ---------------------------------------------------------------------------
 // Soda 6.0 (Android + Windows): detail pages and the
-// music-library Cover Flow. Design language — large hero
+// Design language — large hero
 // artwork over a cover-tinted wash, pill play/shuffle actions,
 // horizontal shelves, quiet metadata capsules — written against
 // Soda's own tokens and widgets. Nothing here touches the
@@ -80,7 +80,7 @@ String soda60SongsMeta(List<Song> songs) {
 /// Albums grouped out of a song list (artist page fallback shelf
 /// when the catalog shelf is empty or offline). Each group keeps
 /// its songs, so tapping one opens exactly those tracks.
-List<CoverFlowLibraryItem> soda60AlbumGroups(List<Song> songs) {
+List<SodaShelfItem> soda60AlbumGroups(List<Song> songs) {
   final groups = <String, List<Song>>{};
   final order = <String>[];
   for (final song in songs) {
@@ -95,7 +95,7 @@ List<CoverFlowLibraryItem> soda60AlbumGroups(List<Song> songs) {
   }
   return [
     for (final key in order)
-      CoverFlowLibraryItem(
+      SodaShelfItem(
         title: groups[key]!.first.album,
         subtitle: groups[key]!.first.artist,
         cover: groups[key]!
@@ -122,9 +122,69 @@ List<CoverFlowLibraryItem> soda60AlbumGroups(List<Song> songs) {
 
 // ------------------------- dynamic backdrop -------------------------------
 
+/// Average cover colour for the dynamic backdrop, cached per
+/// cover URL so swiping back and forth never refetches it.
+abstract final class CoverColour {
+  static final Map<String, Color> _cache = {};
+  static final Map<String, Future<Color?>> _inFlight = {};
+
+  static Color? cached(String? url) => url == null ? null : _cache[url];
+
+  static Future<Color?> of(String? url) {
+    if (url == null || url.isEmpty) return Future.value(null);
+    final hit = _cache[url];
+    if (hit != null) return Future.value(hit);
+    // Backdrop and hero can ask for the same cover in the same
+    // frame; share one fetch instead of racing duplicates.
+    return _inFlight.putIfAbsent(url, () async {
+      try {
+        return await _load(url);
+      } finally {
+        _inFlight.remove(url);
+      }
+    });
+  }
+
+  static Future<Color?> _load(String url) async {
+    try {
+      final Uint8List bytes;
+      if (url.startsWith('http')) {
+        final response = await http.get(Uri.parse(url), headers: const {
+          'User-Agent':
+              'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+        }).timeout(const Duration(seconds: 10));
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          return null;
+        }
+        bytes = response.bodyBytes;
+      } else {
+        bytes = await File(url).readAsBytes();
+      }
+      // Decode straight to 1x1: the codec averages the frame.
+      final codec =
+          await instantiateImageCodec(bytes, targetWidth: 1, targetHeight: 1);
+      final frame = await codec.getNextFrame();
+      final data =
+          await frame.image.toByteData(format: ImageByteFormat.rawRgba);
+      frame.image.dispose();
+      codec.dispose();
+      if (data == null || data.lengthInBytes < 3) return null;
+      final colour = Color.fromARGB(
+          255, data.getUint8(0), data.getUint8(1), data.getUint8(2));
+      // Bounded: a long browsing session must not keep every
+      // cover colour it ever saw.
+      if (_cache.length >= 96) _cache.remove(_cache.keys.first);
+      _cache[url] = colour;
+      return colour;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 /// Cover-tinted backdrop shared by the player and detail heroes:
 /// the artwork blurred wide under a theme-aware wash, with the
-/// average cover colour (cached by CoverFlowColour) driving the
+/// average cover colour (cached by CoverColour) driving the
 /// gradient. Reduced motion snaps instead of cross-fading.
 class SodaDynamicBackdrop extends StatefulWidget {
   const SodaDynamicBackdrop({
@@ -136,7 +196,7 @@ class SodaDynamicBackdrop extends StatefulWidget {
 
   final String? cover;
 
-  /// Dark wash for the full-screen Cover Flow; otherwise the
+  /// Dark wash for immersive surfaces; otherwise the
   /// wash follows the theme so text stays readable in both.
   final bool dark;
 
@@ -164,12 +224,12 @@ class _SodaDynamicBackdropState extends State<SodaDynamicBackdrop> {
 
   Future<void> _load() async {
     final cover = widget.cover;
-    final cached = CoverFlowColour.cached(cover);
+    final cached = CoverColour.cached(cover);
     if (cached != null) {
       if (mounted && _colour != cached) setState(() => _colour = cached);
       return;
     }
-    final colour = await CoverFlowColour.of(cover);
+    final colour = await CoverColour.of(cover);
     if (!mounted || colour == null || widget.cover != cover) return;
     setState(() => _colour = colour);
   }
@@ -253,44 +313,11 @@ class _SodaDynamicBackdropState extends State<SodaDynamicBackdrop> {
   }
 }
 
-// ----------------------- cover flow library mode --------------------------
-
-enum CoverFlowMode { queue, library }
-
-enum CoverFlowLibraryCategory { albums, artists, playlists, recent, smart }
-
-extension CoverFlowLibraryCategoryName on CoverFlowLibraryCategory {
-  String get label => switch (this) {
-        CoverFlowLibraryCategory.albums => '收藏专辑',
-        CoverFlowLibraryCategory.artists => '关注歌手',
-        CoverFlowLibraryCategory.playlists => '收藏歌单',
-        CoverFlowLibraryCategory.recent => '最近',
-        CoverFlowLibraryCategory.smart => '智能歌单',
-      };
-
-  String get emptyTitle => switch (this) {
-        CoverFlowLibraryCategory.albums => '还没有收藏专辑',
-        CoverFlowLibraryCategory.artists => '还没有关注歌手',
-        CoverFlowLibraryCategory.playlists => '还没有歌单',
-        CoverFlowLibraryCategory.recent => '还没有最近播放',
-        CoverFlowLibraryCategory.smart => '还没有智能歌单',
-      };
-
-  String get emptyMessage => switch (this) {
-        CoverFlowLibraryCategory.albums => '搜一张专辑，打开详情点「收藏」，它就会出现在这里。',
-        CoverFlowLibraryCategory.artists => '搜一位歌手，打开详情点「关注」，它就会出现在这里。',
-        CoverFlowLibraryCategory.playlists => '新建或收藏一个歌单，它就会出现在这里。',
-        CoverFlowLibraryCategory.recent => '播放几首歌，最近听过的专辑会出现在这里。',
-        CoverFlowLibraryCategory.smart => '在智能资料库里按规则建一个智能歌单，它就会出现在这里。',
-      };
-}
-
-/// One cover in the library Cover Flow (also reused for the
-/// artist page album shelf). Exactly one payload is set: a
-/// catalog album / playlist, a local playlist, or a ready song
-/// group (recent albums, grouped artist tracks).
-class CoverFlowLibraryItem {
-  const CoverFlowLibraryItem({
+/// One cover on a detail-page shelf. Exactly one payload is
+/// set: a catalog album / playlist, a local playlist, or a
+/// ready song group (grouped artist tracks).
+class SodaShelfItem {
+  const SodaShelfItem({
     required this.title,
     required this.subtitle,
     this.cover,
@@ -316,112 +343,12 @@ class CoverFlowLibraryItem {
       '${album?.id ?? artist?.id ?? playlistItem?.id ?? localPlaylist?.id ?? title}|$subtitle';
 }
 
-/// Library Cover Flow contents per category, straight from the
-/// store — favourites the user actually saved, their own
-/// playlists, and recent listening grouped by album.
-List<CoverFlowLibraryItem> soda60LibraryItems(
-  Store store,
-  CoverFlowLibraryCategory category,
-) {
-  switch (category) {
-    case CoverFlowLibraryCategory.albums:
-      return [
-        for (final album in store.favoriteAlbums)
-          CoverFlowLibraryItem(
-            title: album.name,
-            subtitle: album.artist.isEmpty ? '专辑' : album.artist,
-            cover: album.cover,
-            badge: '专辑',
-            album: album,
-          ),
-      ];
-    case CoverFlowLibraryCategory.artists:
-      return [
-        for (final artist in store.favoriteArtists)
-          CoverFlowLibraryItem(
-            title: artist.name,
-            subtitle: '已关注的歌手',
-            cover: artist.cover,
-            badge: '歌手',
-            artist: artist,
-          ),
-      ];
-    case CoverFlowLibraryCategory.playlists:
-      return [
-        for (final item in store.favoritePlaylists)
-          CoverFlowLibraryItem(
-            title: item.name,
-            subtitle: item.count > 0 ? '收藏歌单 · ${item.count} 首' : '收藏歌单',
-            cover: item.cover,
-            badge: '歌单',
-            playlistItem: item,
-          ),
-        for (final playlist in store.playlists)
-          CoverFlowLibraryItem(
-            title: playlist.name,
-            subtitle: '我的歌单 · ${playlist.songs.length} 首',
-            cover: playlist.songs.map((s) => s.cover).firstWhere(
-                (c) => c != null && c.isNotEmpty,
-                orElse: () => null),
-            badge: '歌单',
-            localPlaylist: playlist,
-            songs: playlist.songs,
-          ),
-      ];
-    case CoverFlowLibraryCategory.recent:
-      final groups = <String, List<Song>>{};
-      final order = <String>[];
-      for (final song in store.recent) {
-        final title = song.album.trim().isEmpty ? song.name : song.album;
-        final key = '${title.toLowerCase()}|${song.artist.toLowerCase()}';
-        if (!groups.containsKey(key)) {
-          groups[key] = [];
-          order.add(key);
-        }
-        groups[key]!.add(song);
-      }
-      return [
-        for (final key in order)
-          CoverFlowLibraryItem(
-            title: groups[key]!.first.album.trim().isEmpty
-                ? groups[key]!.first.name
-                : groups[key]!.first.album,
-            subtitle:
-                '${groups[key]!.first.artist} · 最近听过 ${groups[key]!.length} 首',
-            cover: groups[key]!.map((s) => s.cover).firstWhere(
-                (c) => c != null && c.isNotEmpty,
-                orElse: () => null),
-            badge: '最近',
-            songs: groups[key],
-          ),
-      ];
-    case CoverFlowLibraryCategory.smart:
-      // Smart classification: rule playlists evaluated live
-      // against the library, same as the smart library page.
-      return [
-        for (final rule in Soda30Data.instance.smartRules)
-          () {
-            final songs = SmartLibraryEngine.evaluateRule(rule, store);
-            return CoverFlowLibraryItem(
-              title: rule.name,
-              subtitle: '${rule.summary} · ${songs.length} 首',
-              cover: songs.map((song) => song.cover).firstWhere(
-                  (c) => c != null && c.isNotEmpty,
-                  orElse: () => null),
-              badge: '智能歌单',
-              songs: songs,
-            );
-          }(),
-      ];
-  }
-}
-
-/// Opens the detail page for a library Cover Flow item.
-void soda60OpenLibraryItem(
+/// Opens the detail page for a shelf item.
+void soda60OpenShelfItem(
   BuildContext context, {
   required Store store,
   required PlayerCtl player,
-  required CoverFlowLibraryItem item,
+  required SodaShelfItem item,
 }) {
   final Widget page;
   if (item.album != null) {
@@ -489,18 +416,6 @@ void soda60OpenLibraryItem(
       );
     },
   ));
-}
-
-/// Loads a library item's songs for "play all" without opening
-/// its detail page first.
-Future<List<Song>> soda60LibraryItemSongs(CoverFlowLibraryItem item) async {
-  if (item.songs != null) return item.songs!;
-  if (item.album != null) return ApiExtra.albumSongs(item.album!);
-  if (item.artist != null) return ApiExtra.artistSongs(item.artist!);
-  if (item.playlistItem != null) {
-    return ApiExtra.playlistSongs(item.playlistItem!);
-  }
-  return const [];
 }
 
 // ------------------------------ detail page -------------------------------
@@ -1763,7 +1678,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     );
   }
 
-  CoverFlowLibraryItem _albumItem(AlbumItem album) => CoverFlowLibraryItem(
+  SodaShelfItem _albumItem(AlbumItem album) => SodaShelfItem(
         title: album.name,
         subtitle: [
           if (album.artist.isNotEmpty) album.artist,
@@ -1856,7 +1771,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           final item = _related.playlists[i];
           return _albumCard(
             context,
-            CoverFlowLibraryItem(
+            SodaShelfItem(
               title: item.name,
               subtitle: item.count > 0 ? '歌单 · ${item.count} 首' : '歌单',
               cover: item.cover,
@@ -1917,14 +1832,14 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     );
   }
 
-  Widget _albumCard(BuildContext context, CoverFlowLibraryItem item) {
+  Widget _albumCard(BuildContext context, SodaShelfItem item) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(right: SodaLayout.md),
       child: SodaPressable(
         radius: SodaLayout.cardRadius,
         semanticLabel: '${item.title}，${item.subtitle}',
-        onTap: () => soda60OpenLibraryItem(context,
+        onTap: () => soda60OpenShelfItem(context,
             store: store, player: player, item: item),
         child: SizedBox(
           width: 136,

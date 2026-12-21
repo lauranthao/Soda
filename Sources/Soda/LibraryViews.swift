@@ -41,7 +41,6 @@ struct LibraryView: View {
         var id: String { rawValue }
     }
     @State private var route: LibraryRoute?
-    @State private var showCoverFlow = false
     /// Playlist awaiting the delete confirmation; swipe and the
     /// context menu both land here instead of deleting at once.
     @State private var pendingDeletePlaylist: Playlist?
@@ -203,19 +202,6 @@ struct LibraryView: View {
             }
             .navigationTitle("资料库")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showCoverFlow = true } label: {
-                        Image(systemName: "rectangle.stack")
-                    }
-                    .accessibilityLabel("Cover Flow 浏览音乐库")
-                }
-            }
-            .fullScreenCover(isPresented: $showCoverFlow) {
-                LibraryCoverFlowView()
-                    .environmentObject(player)
-                    .environmentObject(library)
-            }
             .confirmationDialog(
                 "删除歌单「\(pendingDeletePlaylist?.name ?? "")」？",
                 isPresented: Binding(
