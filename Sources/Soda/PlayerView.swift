@@ -333,7 +333,17 @@ struct PlayerView: View {
     // leave only the utility bar at the bottom. No top chrome: the
     // page dismisses by swiping down, like the reference.
     private enum Panel { case lyrics, queue, comments }
+    private enum ImmersiveCover: Identifiable {
+        case coverFlow, carMode
+        var id: String {
+            switch self {
+            case .coverFlow: return "coverFlow"
+            case .carMode: return "carMode"
+            }
+        }
+    }
     @State private var panel: Panel = .lyrics
+    @State private var immersiveCover: ImmersiveCover?
     @State private var showLyrics = false
     @State private var controlsCollapsed = false
     @State private var controlsGeneration = 0
@@ -347,8 +357,6 @@ struct PlayerView: View {
     @State private var bounceScale: CGFloat = 1
     @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
-    @State private var showCarMode = false
-    @State private var showCoverFlow = false
     @State private var showPoster = false
     @State private var showRingtone = false
     @State private var editingQueue = false
@@ -420,11 +428,19 @@ struct PlayerView: View {
         // whatever the theme's own text colour is.
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
-        .fullScreenCover(isPresented: $showCoverFlow) {
-            CoverFlowView().environmentObject(player).environmentObject(library)
-        }
-        .fullScreenCover(isPresented: $showCarMode) {
-            CarModeView().environmentObject(player).environmentObject(library)
+        // A single presentation slot avoids competing full-screen
+        // covers on the same player view (Home uses the same pattern).
+        .fullScreenCover(item: $immersiveCover) { destination in
+            switch destination {
+            case .coverFlow:
+                CoverFlowView()
+                    .environmentObject(player)
+                    .environmentObject(library)
+            case .carMode:
+                CarModeView()
+                    .environmentObject(player)
+                    .environmentObject(library)
+            }
         }
         .sheet(isPresented: $showPoster) {
             LyricPosterView().environmentObject(player)
@@ -3027,10 +3043,10 @@ struct PlayerView: View {
             Button { showPoster = true } label: {
                 Label("歌词海报", systemImage: "photo.on.rectangle")
             }
-            Button { showCoverFlow = true } label: {
+            Button { immersiveCover = .coverFlow } label: {
                 Label("Cover Flow", systemImage: "square.stack.3d.up")
             }
-            Button { showCarMode = true } label: {
+            Button { immersiveCover = .carMode } label: {
                 Label("车载模式", systemImage: "car.fill")
             }
             Button { showRingtone = true } label: {
