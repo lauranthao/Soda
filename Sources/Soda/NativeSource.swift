@@ -101,9 +101,18 @@ enum LineConfigSignature {
 /// the published configuration, so a fresh install works before
 /// the first update check.
 struct NativeSourceConfig: Codable, Sendable {
-    var version: Int = 10
+    var version: Int = 12
     var matchTier1Seconds: Int = 5
     var matchTier2Seconds: Int = 8
+    /// Third match tier: exact title + exact artist + same
+    /// version words may differ in length by this much
+    /// (catalogs round and pad differently; 8 s rejected
+    /// genuine same recordings).
+    var matchTier3Seconds: Int = 18
+    /// Hard ceiling for one whole resolve, all lines and
+    /// hedges included, so a dead route can never leave the
+    /// listener waiting through serial timeouts.
+    var resolveBudgetMS: Int = 15000
     var artistMode: String = "exact"
     var hedgeFastMS: Int = 350
     var hedgeNormalMS: Int = 700
@@ -112,11 +121,15 @@ struct NativeSourceConfig: Codable, Sendable {
     var crossHedgeMS: Int = 400
     var tierHoldMS: Int = 800
     var preresolveLeadSeconds: Int = 90
-    var cacheMinutes: Int = 30
+    /// Signed stream addresses die young; eight minutes
+    /// keeps a repeat play instant without handing back a
+    /// corpse. Failures also evict their entry at once.
+    var cacheMinutes: Int = 8
     /// Endpoint base addresses by key. Values may carry {host},
     /// {id} or {mid} placeholders filled in at request time.
     var endpoints: [String: String] = [
         "mirror": "https://music-api.gdstudio.xyz/api.php",
+        "meting": "https://api.qijieya.cn/meting/",
         "parserWy": "https://{host}/music/wy.php",
         "parserKg": "https://{host}/music/kg_song_kw.php",
         "parserKw": "https://{host}/music/kw.php",
@@ -162,6 +175,9 @@ struct NativeSourceConfig: Codable, Sendable {
         "kw": ["Referer": "https://www.kuwo.cn/"],
         "mg": ["Referer": "https://music.migu.cn/", "channel": "0146921"],
         "bili": ["Referer": "https://www.bilibili.com/"],
+        "qs": ["Referer": "https://www.douyin.com/"],
+        "parser": ["Referer": "https://music.haitangw.cc/"],
+        "meting": ["Referer": "https://api.qijieya.cn/"],
     ]
     /// Quality tier names per line group, keyed by the app token.
     var tiers: [String: [String: String]] = [
@@ -182,8 +198,8 @@ struct NativeSourceConfig: Codable, Sendable {
         "importedOrder": ["wy", "tx", "kg", "kw"],
         "searchOrder": ["tx", "wy", "kg"],
         "qqOrder": ["public", "vkey"],
-        "wyLosslessOrder": ["parser", "mirror"],
-        "wyNormalOrder": ["mirror", "parser"],
+        "wyLosslessOrder": ["parser", "meting", "mirror"],
+        "wyNormalOrder": ["parser", "meting", "mirror"],
         "qqPublicLadder": ["14", "10", "8", "6"],
         "qqVkeyLadder": ["F000", "M800", "M500", "C400"],
         "shortLinks": ["163cn.tv", "c6.y.qq.com", "t.cn", "url.cn", "spotify.link", "v.douyin.com"],
@@ -193,16 +209,17 @@ struct NativeSourceConfig: Codable, Sendable {
         "wy": true, "tx": true, "kg": true, "kw": true,
         "qs": true, "bd": true, "mg": true,
         "cross": true, "imported": true, "bili": true,
-        "public": true, "vkey": true, "mirror": true, "parser": true,
+        "public": true, "vkey": true, "mirror": true, "parser": true, "meting": true,
         "searchWy": true, "searchTx": true, "searchKg": true,
         "legacySearch": true, "hot": true,
         "lyricsWy": true, "lyricsTx": true, "relay": true,
     ]
     /// Per-endpoint request timeouts, milliseconds.
     var timeouts: [String: Int] = [
-        "mirror": 8000, "parser": 6000, "qqPublic": 5000,
-        "qqDetail": 3000, "musicu": 3000, "qishui": 4500,
-        "migu": 3000, "wySearch": 4000, "kwSearch": 4000,
+        "mirror": 3000, "parser": 6000, "qqPublic": 5000,
+        "meting": 6000,
+        "qqDetail": 6000, "musicu": 4000, "qishui": 4500,
+        "migu": 5000, "wySearch": 5000, "kwSearch": 5000,
         "bili": 6000, "hot": 5000, "search": 5000,
         "qqLite": 6000, "playlist": 8000, "lyric": 8000,
         "relay": 15000, "config": 6000,
@@ -211,7 +228,9 @@ struct NativeSourceConfig: Codable, Sendable {
     var numbers: [String: Int] = [
         "retryDelayMS": 300, "probeRetryDelayMS": 400,
         "parserMinBitrate": 96000, "masterMinBitrate": 400000,
-        "previewKbps": 48, "searchPageSize": 30,
+        "previewKbps": 40, "searchPageSize": 30,
+        "hostConcurrency": 3, "strictHedgeMS": 1200,
+        "probeTimeoutMS": 3000,
         "searchCacheSeconds": 300, "artistCacheSeconds": 1800,
         "crossCandidateLimit": 5, "importedCandidateLimit": 4,
         "biliMinScore": 85,
@@ -236,6 +255,13 @@ struct NativeSourceConfig: Codable, Sendable {
         guard let data = UserDefaults.standard.data(forKey: key),
               let decoded = try? JSONDecoder().decode(NativeSourceConfig.self, from: data)
         else { return .defaults }
+        // An app update ships a newer built-in configuration
+        // than the stored one: the built-in wins whole, or the
+        // repaired routes would wait for a config update the
+        // listener may never tap.
+        if decoded.version < NativeSourceConfig.defaults.version {
+            return .defaults
+        }
         // A stored older configuration keeps its values, but the
         // built-in defaults fill any route it predates.
         return decoded.mergedOverDefaults.clamped
@@ -270,7 +296,7 @@ struct NativeSourceConfig: Codable, Sendable {
         "music.163.com", "y.qq.com", "u.y.qq.com", "y.gtimg.cn",
         "qq.com", "kugou.com", "kuwo.cn", "douyin.com",
         "migu.cn", "bilibili.com", "spotify.com", "youtube.com",
-        "music-api.gdstudio.xyz", "api.vkeys.cn",
+        "music-api.gdstudio.xyz", "api.vkeys.cn", "api.qijieya.cn",
         "haitangw.cc", "haitangw.net",
         "hao-music-source.hao030610.workers.dev",
     ]
@@ -320,6 +346,8 @@ struct NativeSourceConfig: Codable, Sendable {
         copy.version = max(0, version)
         copy.matchTier1Seconds = min(30, max(0, matchTier1Seconds))
         copy.matchTier2Seconds = min(60, max(copy.matchTier1Seconds, matchTier2Seconds))
+        copy.matchTier3Seconds = min(30, max(copy.matchTier2Seconds, matchTier3Seconds))
+        copy.resolveBudgetMS = min(60_000, max(3_000, resolveBudgetMS))
         if artistMode != "any", artistMode != "exact" { copy.artistMode = "exact" }
         copy.hedgeFastMS = min(5000, max(0, hedgeFastMS))
         copy.hedgeNormalMS = min(5000, max(0, hedgeNormalMS))
@@ -444,7 +472,8 @@ struct NativeSourceConfig: Codable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case version, matchTier1Seconds, matchTier2Seconds, artistMode
+        case version, matchTier1Seconds, matchTier2Seconds, matchTier3Seconds
+        case resolveBudgetMS, artistMode
         case hedgeFastMS, hedgeNormalMS, wyLosslessHedgeMS
         case wyMirrorHedgeMS, crossHedgeMS, tierHoldMS
         case preresolveLeadSeconds, cacheMinutes
@@ -463,6 +492,8 @@ struct NativeSourceConfig: Codable, Sendable {
         version = try box.decodeIfPresent(Int.self, forKey: .version) ?? base.version
         matchTier1Seconds = try box.decodeIfPresent(Int.self, forKey: .matchTier1Seconds) ?? base.matchTier1Seconds
         matchTier2Seconds = try box.decodeIfPresent(Int.self, forKey: .matchTier2Seconds) ?? base.matchTier2Seconds
+        matchTier3Seconds = try box.decodeIfPresent(Int.self, forKey: .matchTier3Seconds) ?? base.matchTier3Seconds
+        resolveBudgetMS = try box.decodeIfPresent(Int.self, forKey: .resolveBudgetMS) ?? base.resolveBudgetMS
         artistMode = try box.decodeIfPresent(String.self, forKey: .artistMode) ?? base.artistMode
         hedgeFastMS = try box.decodeIfPresent(Int.self, forKey: .hedgeFastMS) ?? base.hedgeFastMS
         hedgeNormalMS = try box.decodeIfPresent(Int.self, forKey: .hedgeNormalMS) ?? base.hedgeNormalMS
@@ -498,44 +529,212 @@ struct NativeSourceConfig: Codable, Sendable {
 /// without giving up the better tier to a slow server. A native miss
 /// (or a native line that is merely slow) falls back to the same-song
 /// search. Resolved addresses are kept in memory for 15 minutes.
+/// A resolved stream with what it actually is: which route
+/// produced it, the tier it really carries, and its bitrate
+/// when the route reports one. The badge and the cache key
+/// on the actual tier, never the requested one, so a 320k
+/// backup is never dressed up as lossless.
+struct ResolvedStream: Sendable {
+    let url: URL
+    let source: String
+    let actualToken: String
+    var kbps: Int? = nil
+}
+
 struct NativeSourceProvider {
 
-    private typealias Attempt = @Sendable () async throws -> URL
+    private typealias Attempt = @Sendable () async throws -> ResolvedStream
+
+    /// Why a route failed, classified so policy can differ:
+    /// deterministic song problems (not carried, preview
+    /// only) are negative-cached and never retried or counted
+    /// against the line; upstream faults and rate limits feed
+    /// the per-host circuit breaker instead.
+    enum FailureKind: Sendable {
+        case timeout, rateLimited, upstream, notFound, preview, busy, unknown
+        var isDeterministic: Bool { self == .notFound || self == .preview }
+        var countsAgainstLine: Bool {
+            self == .upstream || self == .rateLimited || self == .timeout
+        }
+    }
 
     struct Failure: LocalizedError {
         let message: String
+        var kind: FailureKind = .unknown
+        var deterministic: Bool { kind.isDeterministic }
         var errorDescription: String? { message }
     }
 
-    private static func miss(_ message: String) -> Failure {
-        Failure(message: message)
+    private static func miss(
+        _ message: String, kind: FailureKind = .unknown
+    ) -> Failure {
+        Failure(message: message, kind: kind)
+    }
+
+    static func isDeterministic(_ error: Error) -> Bool {
+        (error as? Failure)?.deterministic ?? false
+    }
+
+    static func failureKind(_ error: Error) -> FailureKind {
+        (error as? Failure)?.kind ?? .unknown
+    }
+
+    /// One resolve, one deadline: whichever line is still
+    /// hanging when the budget runs out is cancelled and the
+    /// failure surfaces, instead of serial timeouts stacking
+    /// into half a minute of silence.
+    private static func withBudget(
+        _ attempt: @escaping Attempt
+    ) async throws -> ResolvedStream {
+        let budgetMS = NativeSourceConfig.current.resolveBudgetMS
+        return try await withThrowingTaskGroup(of: ResolvedStream.self) { group in
+            group.addTask { try await attempt() }
+            group.addTask {
+                try await Task.sleep(
+                    nanoseconds: UInt64(max(budgetMS, 1)) * 1_000_000)
+                throw miss("解析超时，换条线路试试", kind: .timeout)
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else {
+                throw miss("解析失败")
+            }
+            return first
+        }
     }
 
     // MARK: - Provider entry
 
     func resolve(song: Song, token: String = "flac24bit", fresh: Bool = false) async throws -> URL {
+        try await resolveDetailed(song: song, token: token, fresh: fresh).url
+    }
+
+    /// Concurrent resolves of the same song at the same tier
+    /// share one in-flight task: prefetch, recovery and a
+    /// manual tap landing together must not triple the
+    /// requests against the same upstreams.
+    private actor ResolveGate {
+        static let shared = ResolveGate()
+        private var inFlight: [String: Task<ResolvedStream, Error>] = [:]
+        func run(
+            key: String,
+            work: @escaping @Sendable () async throws -> ResolvedStream
+        ) async throws -> ResolvedStream {
+            if let existing = inFlight[key] {
+                return try await existing.value
+            }
+            let task = Task { try await work() }
+            inFlight[key] = task
+            defer { inFlight[key] = nil }
+            return try await task.value
+        }
+    }
+
+    private static func cacheKey(
+        target: Target, token: String, song: Song
+    ) -> String {
+        [target.line?.rawValue ?? "cross", target.id ?? "", token,
+         song.name, song.artist, String(song.durationMS / 1000)]
+            .joined(separator: "|")
+    }
+
+    func resolveDetailed(
+        song: Song, token: String = "flac24bit", fresh: Bool = false
+    ) async throws -> ResolvedStream {
         if song.hasLocalFile, let local = song.localFileURL {
-            return local
+            return ResolvedStream(
+                url: local, source: "local", actualToken: token)
         }
         let target = Self.target(for: song)
-        let cacheKey = [target.line?.rawValue ?? "cross", target.id ?? "", token, song.name, song.artist, String(song.durationMS / 1000)].joined(separator: "|")
+        let cacheKey = Self.cacheKey(target: target, token: token, song: song)
         // Recovery after a mid-song drop must not reuse the same
         // address that just died (expired token / dead CDN node):
         // fresh skips the cache read and overwrites the entry.
-        if !fresh, let cached = await NativeSourceCache.shared.value(for: cacheKey) { return cached }
-        // resolveURL already races / falls back to the same-song
-        // search internally; repeating it here doubled the wait on
-        // failure and kept searching after the listener skipped.
-        let url = try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: nil, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube)
-        await NativeSourceCache.shared.store(url, for: cacheKey)
-        return url
+        if !fresh, let cached = await NativeSourceCache.shared.value(for: cacheKey) {
+            return cached
+        }
+        // A deterministic refusal (no line carries it, preview
+        // only at this tier) is remembered briefly so repeat
+        // taps and prefetch do not re-ask every upstream.
+        if !fresh,
+           let negative = await NativeSourceCache.shared.negative(for: cacheKey) {
+            throw Self.miss(negative, kind: .notFound)
+        }
+        return try await ResolveGate.shared.run(
+            key: cacheKey + (fresh ? "|fresh" : "")
+        ) {
+            do {
+                let stream = try await Self.withBudget {
+                    try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: target.contentID, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube)
+                }
+                await NativeSourceCache.shared.store(stream, for: cacheKey)
+                // Cache under the actual tier too: a later
+                // request at the tier this stream really is
+                // should hit it instead of resolving again.
+                if stream.actualToken != token {
+                    let actualKey = Self.cacheKey(
+                        target: target, token: stream.actualToken, song: song)
+                    await NativeSourceCache.shared.store(stream, for: actualKey)
+                }
+                return stream
+            } catch {
+                // A failed fresh resolve must not leave the old
+                // dead address cached for the next attempt.
+                await NativeSourceCache.shared.remove(for: cacheKey)
+                if Self.isDeterministic(error) {
+                    await NativeSourceCache.shared.storeNegative(
+                        error.localizedDescription, for: cacheKey)
+                }
+                throw error
+            }
+        }
     }
 
-    /// Same-song search only, skipping the track's own line.
+    /// Same-song search only, skipping the track's own line
+    /// and its own handle, so a source switch or a recovery
+    /// really lands on a different stream.
     func resolveCross(song: Song, token: String) async throws -> URL {
-        try await Self.crossResolve(name: song.name, artist: song.artist,
-                                    durationMS: song.durationMS, token: token,
-                                    imported: song.platform == .spotify || song.platform == .youtube)
+        try await resolveCrossDetailed(song: song, token: token).url
+    }
+
+    func resolveCrossDetailed(
+        song: Song, token: String
+    ) async throws -> ResolvedStream {
+        let target = Self.target(for: song)
+        let key = "cross|" + Self.cacheKey(
+            target: target, token: token, song: song)
+        return try await ResolveGate.shared.run(key: key) {
+            try await Self.withBudget {
+                try await Self.crossResolve(
+                    name: song.name, artist: song.artist,
+                    durationMS: song.durationMS, token: token,
+                    imported: song.platform == .spotify || song.platform == .youtube,
+                    excludeLine: target.line, excludeHandle: target.id)
+            }
+        }
+    }
+
+    /// The playing item died (403 / expired address): every
+    /// cached address for this song is suspect, drop them so
+    /// the recovery resolve cannot hand the corpse back.
+    func invalidateCache(song: Song) {
+        let target = Self.target(for: song)
+        Task {
+            await NativeSourceCache.shared.removeMatching(
+                line: target.line?.rawValue, id: target.id,
+                name: song.name, artist: song.artist,
+                durationSeconds: song.durationMS / 1000)
+        }
+    }
+
+    /// A manual tap is the listener saying "try again now":
+    /// failure memory (negative entries, host cooldowns)
+    /// clears so a line that recovered gets its turn at once
+    /// instead of serving out a cooldown from an old outage.
+    func clearFailureMemory() {
+        Task {
+            await NativeSourceCache.shared.clearNegative()
+            await HostGate.shared.clearCooldowns()
+        }
     }
 
     /// Which line serves this track, and the handle it is asked with.
@@ -545,6 +744,7 @@ struct NativeSourceProvider {
         let id: String?
         let mediaMid: String?
         let numericID: String?
+        var contentID: String? = nil
     }
 
     private static func target(for song: Song) -> Target {
@@ -554,7 +754,7 @@ struct NativeSourceProvider {
         case .qishui: return Target(line: .qs, id: song.handle, mediaMid: nil, numericID: nil)
         case .bodian: return Target(line: .bd, id: song.handle, mediaMid: nil, numericID: nil)
         case .kuwo: return Target(line: .kw, id: song.handle, mediaMid: nil, numericID: nil)
-        case .migu: return Target(line: .mg, id: song.handle, mediaMid: nil, numericID: nil)
+        case .migu: return Target(line: .mg, id: song.handle, mediaMid: nil, numericID: nil, contentID: song.contentID)
         case .spotify, .youtube: return Target(line: nil, id: nil, mediaMid: nil, numericID: nil)
         case .netease: return Target(line: .wy, id: song.handle, mediaMid: nil, numericID: nil)
         case .local: return Target(line: nil, id: nil, mediaMid: nil, numericID: nil)
@@ -566,8 +766,9 @@ struct NativeSourceProvider {
     private static func resolveURL(
         line: NativeLine?, id: String?, token: String,
         mediaMid: String?, numericID: String?, contentID: String?,
-        name: String, artist: String, durationMS: Int, imported: Bool = false
-    ) async throws -> URL {
+        name: String, artist: String, durationMS: Int, imported: Bool = false,
+        nativeOnly: Bool = false
+    ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         guard let line, let id, !id.isEmpty, config.isEnabled(line.rawValue) else {
             guard config.isEnabled("cross") else { throw miss("解析线路暂时停用") }
@@ -584,131 +785,183 @@ struct NativeSourceProvider {
             NativeLineStats.record(line: line, milliseconds: Date().timeIntervalSince(started) * 1000)
             return url
         }
-        // A slow or missing native answer must not leave the listener
-        // waiting on a timeout: the same-song search starts behind a
-        // hedge and whichever full stream lands first wins. NetEase
-        // is the search's own home, so it never hedges against itself.
-        if !name.isEmpty, line != .wy, config.isEnabled("cross") {
-            // True race: native line and same-song lines start
-            // together, first playable address wins, rest cancel.
+        // Native and same-song lines race in parallel for
+        // every platform, NetEase included: when its own
+        // routes are down or preview-only, the same recording
+        // on another catalog is already resolving instead of
+        // starting only after the native line fully dies.
+        // The track's own handle is excluded from the search
+        // so the race never duplicates the native request.
+        if !nativeOnly, !name.isEmpty, config.isEnabled("cross") {
             return try await raceFirst([
                 native,
                 { try await crossResolve(
-                    name: name, artist: artist, durationMS: durationMS, token: token) },
+                    name: name, artist: artist, durationMS: durationMS,
+                    token: token, excludeLine: line, excludeHandle: id) },
             ])
         }
-        do {
-            return try await native()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            if !name.isEmpty, config.isEnabled("cross") {
-                return try await crossResolve(
-                    name: name, artist: artist, durationMS: durationMS, token: token)
-            }
-            throw error
+        return try await native()
+    }
+
+    /// What a route can actually serve. A route that cannot
+    /// reach the picked tier never leads the race as if it
+    /// could; it hedges behind as an explicit downgrade
+    /// backup, and its result reports its real tier.
+    private static func routeMaxToken(_ route: String) -> String {
+        switch route {
+        case "meting": return "320k"
+        default: return "master"
         }
+    }
+
+    private static func tokenRank(_ token: String) -> Int {
+        ["128k": 0, "320k": 1, "flac": 2, "flac24bit": 3, "master": 4][token] ?? 1
+    }
+
+    static func routeCanServe(_ route: String, token: String) -> Bool {
+        tokenRank(routeMaxToken(route)) >= tokenRank(token)
+    }
+
+    /// NetEase routes in configured order, capability-sorted:
+    /// routes that can serve the picked tier lead, the rest
+    /// hedge behind as downgrade backups.
+    private static func wyAttempts(
+        id: String, token: String, durationMS: Int
+    ) -> [(route: String, attempt: Attempt)] {
+        let config = NativeSourceConfig.current
+        let lossless = tokenRank(token) >= tokenRank("flac")
+        let order = config.list(
+            lossless ? "wyLosslessOrder" : "wyNormalOrder",
+            ["parser", "meting", "mirror"])
+            .filter { config.isEnabled($0) }
+        let routes: [String: Attempt] = [
+            "parser": {
+                try await parserResolve(
+                    platform: "wy", id: id,
+                    level: config.tier("parser", token, "lossless"),
+                    expectedDurationMS: durationMS)
+            },
+            "meting": {
+                try await metingWy(id: id, durationMS: durationMS)
+            },
+            "mirror": {
+                try await mirrorWy(id: id, token: token, durationMS: durationMS)
+            },
+        ]
+        let capable = order.filter { routeCanServe($0, token: token) }
+        let backup = order.filter { !routeCanServe($0, token: token) }
+        return (capable + backup).compactMap { route in
+            routes[route].map { (route, $0) }
+        }
+    }
+
+    private static func wyResolve(
+        id: String, token: String, durationMS: Int
+    ) async throws -> ResolvedStream {
+        let config = NativeSourceConfig.current
+        let attempts = wyAttempts(id: id, token: token, durationMS: durationMS)
+        guard !attempts.isEmpty else { throw miss("解析线路暂时停用") }
+        if token == "master" {
+            // Master first; lossless routes hedge behind it.
+            // For many paid songs the parser only returns a
+            // preview at every level, while a backup route
+            // still gives the full stream.
+            let master: Attempt = {
+                try await parserResolve(
+                    platform: "wy", id: id, level: "jymaster",
+                    expectedDurationMS: durationMS)
+            }
+            let rest = attempts.filter { $0.route != "parser" }
+                .map { $0.attempt }
+            let losslessParser: Attempt = {
+                try await parserResolve(
+                    platform: "wy", id: id, level: "lossless",
+                    expectedDurationMS: durationMS)
+            }
+            return try await hedged(
+                first: master,
+                second: { try await raceFirst([losslessParser] + rest) },
+                delayMS: config.wyLosslessHedgeMS)
+        }
+        let lossless = tokenRank(token) >= tokenRank("flac")
+        return try await hedgedChain(
+            attempts.map { $0.attempt },
+            delayMS: lossless
+                ? config.wyLosslessHedgeMS : config.wyMirrorHedgeMS)
     }
 
     private static func nativeURL(
         line: NativeLine, id: String, token: String,
         mediaMid: String?, numericID: String?, contentID: String?,
         name: String, artist: String, durationMS: Int
-    ) async throws -> URL {
+    ) async throws -> ResolvedStream {
         switch line {
         case .wy:
-            let config = NativeSourceConfig.current
-            let lossless = token == "flac" || token == "flac24bit" || token == "master"
-            let parserLevel = config.tier("parser", token, "lossless")
-            let parserAttempt: Attempt = {
-                try await parserResolve(platform: "wy", id: id, level: parserLevel)
-            }
-            let mirrorAttempt: Attempt = {
-                try await mirrorWy(id: id, token: token, durationMS: durationMS)
-            }
-            func attempt(_ name: String) -> Attempt {
-                name == "mirror" ? mirrorAttempt : parserAttempt
-            }
-            if token == "master" {
-                // Master first; lossless parser and the mirror
-                // ladder hedge behind it. The mirror is essential:
-                // for many paid songs the parser only returns a
-                // preview at every level, while the mirror still
-                // gives the full stream.
-                return try await hedged(
-                    first: parserAttempt,
-                    second: {
-                        try await raceFirst([
-                            { try await parserResolve(platform: "wy", id: id) },
-                            mirrorAttempt,
-                        ])
-                    },
-                    delayMS: config.wyLosslessHedgeMS)
-            }
-            let order = config.list(
-                lossless ? "wyLosslessOrder" : "wyNormalOrder",
-                lossless ? ["parser", "mirror"] : ["mirror", "parser"])
-                .filter { config.isEnabled($0) }
-            guard let first = order.first else { throw miss("解析线路暂时停用") }
-            if order.count == 1 { return try await attempt(first)() }
-            return try await hedged(
-                first: attempt(first),
-                second: attempt(order[1]),
-                delayMS: lossless ? config.wyLosslessHedgeMS : config.wyMirrorHedgeMS)
+            return try await wyResolve(id: id, token: token, durationMS: durationMS)
         case .tx:
             return try await qqResolve(
-                songmid: id, mediaMid: mediaMid, numericID: numericID, token: token)
+                songmid: id, mediaMid: mediaMid, numericID: numericID,
+                token: token, durationMS: durationMS)
         case .kg:
             let config = NativeSourceConfig.current
             guard config.isEnabled("parser") else { throw miss("解析线路暂时停用") }
             if token == "master" {
                 return try await hedged(
-                    first: { try await parserResolve(platform: "kg", id: id.uppercased(), level: config.tier("parser", token, "jymaster")) },
+                    first: { try await parserResolve(platform: "kg", id: id.uppercased(), level: config.tier("parser", token, "jymaster"), expectedDurationMS: durationMS) },
                     second: {
-                        try await hedged(
-                            first: { try await parserResolve(platform: "kg", id: id.uppercased()) },
-                            second: { try await parserResolve(platform: "kg", id: id.uppercased(), level: "exhigh") },
-                            delayMS: config.wyLosslessHedgeMS)
+                        try await hedgedChain([
+                            { try await parserResolve(platform: "kg", id: id.uppercased(), expectedDurationMS: durationMS) },
+                            { try await parserResolve(platform: "kg", id: id.uppercased(), level: "exhigh", expectedDurationMS: durationMS) },
+                            { try await parserResolve(platform: "kg", id: id.uppercased(), level: "standard", expectedDurationMS: durationMS) },
+                        ], delayMS: config.wyLosslessHedgeMS)
                     },
                     delayMS: config.wyLosslessHedgeMS)
             }
             // A lossless answer can be a preview stub; lower
             // tiers behind it are full streams and must get a
             // turn instead of failing the song. Some songs only
-            // answer at standard tier.
-            do {
-                return try await hedged(
-                    first: { try await parserResolve(platform: "kg", id: id.uppercased()) },
-                    second: { try await parserResolve(platform: "kg", id: id.uppercased(), level: "exhigh") },
-                    delayMS: config.wyLosslessHedgeMS)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                return try await raceFirst([
-                    { try await parserResolve(platform: "kg", id: id.uppercased(), level: "hq") },
-                    { try await parserResolve(platform: "kg", id: id.uppercased(), level: "standard") },
-                ])
-            }
+            // answer at standard tier. All tiers hedge in
+            // parallel instead of serially stepping down.
+            let levels = token == "128k"
+                ? ["standard"]
+                : token == "320k"
+                    ? ["exhigh", "hq", "standard"]
+                    : ["lossless", "exhigh", "hq", "standard"]
+            return try await hedgedChain(
+                levels.map { level in
+                    { try await parserResolve(
+                        platform: "kg", id: id.uppercased(),
+                        level: level, expectedDurationMS: durationMS) }
+                },
+                delayMS: config.wyLosslessHedgeMS)
         case .kw, .bd:
             // Bodian shares the KuWo catalog and its ids, so both
             // lines ask the same resolver.
-            return try await kuwoResolve(rid: id, token: token)
+            return try await kuwoResolve(
+                rid: id, token: token, durationMS: durationMS)
         case .qs:
             return try await qishuiResolve(
                 trackID: id, token: token,
                 name: name, artist: artist, durationMS: durationMS)
         case .mg:
             return try await miguResolve(
-                copyrightID: id, token: token, contentID: contentID)
+                copyrightID: id, token: token, contentID: contentID,
+                durationMS: durationMS)
         }
     }
 
     // MARK: - Racing
 
     /// Parallel race: the first success wins, the rest are cancelled.
-    private static func raceFirst(_ attempts: [Attempt]) async throws -> URL {
+    private static func raceFirst(_ attempts: [Attempt]) async throws -> ResolvedStream {
+        try await raceFirstValue(attempts)
+    }
+
+    private static func raceFirstValue<T: Sendable>(
+        _ attempts: [@Sendable () async throws -> T]
+    ) async throws -> T {
         guard !attempts.isEmpty else { throw miss("没有可用的解析线路") }
-        return try await withThrowingTaskGroup(of: Result<URL, Error>.self) { group in
+        return try await withThrowingTaskGroup(of: Result<T, Error>.self) { group in
             for attempt in attempts {
                 group.addTask {
                     do { return .success(try await attempt()) }
@@ -745,10 +998,10 @@ struct NativeSourceProvider {
     /// tier; a higher tier that fails outright releases the held
     /// address at once. Highest quality wins without waiting out
     /// a dead tier.
-    private static func raceTiered(_ attempts: [Attempt]) async throws -> URL {
+    private static func raceTiered(_ attempts: [Attempt]) async throws -> ResolvedStream {
         guard !attempts.isEmpty else { throw miss("没有可用的解析线路") }
         return try await withThrowingTaskGroup(
-            of: (Int, Result<URL, Error>).self
+            of: (Int, Result<ResolvedStream, Error>).self
         ) { group in
             for (index, attempt) in attempts.enumerated() {
                 group.addTask {
@@ -763,7 +1016,7 @@ struct NativeSourceProvider {
                 try? await Task.sleep(nanoseconds: UInt64(max(NativeSourceConfig.current.tierHoldMS, 0)) * 1_000_000)
                 return (-1, .failure(CancellationError()))
             }
-            var held: (Int, URL)?
+            var held: (Int, ResolvedStream)?
             var pending = Set(attempts.indices)
             var lastError: Error = miss("解析失败")
             let deadline = Date().addingTimeInterval(Double(NativeSourceConfig.current.tierHoldMS) / 1000)
@@ -809,7 +1062,7 @@ struct NativeSourceProvider {
     /// is kept without waiting out a slow server.
     private static func hedged(
         first: @escaping Attempt, second: @escaping Attempt, delayMS: Int
-    ) async throws -> URL {
+    ) async throws -> ResolvedStream {
         try await raceFirst([
             first,
             {
@@ -819,70 +1072,245 @@ struct NativeSourceProvider {
         ])
     }
 
+    /// Ordered attempts staggered by the hedge delay: the
+    /// preferred route leads, each next route joins when the
+    /// hedge expires or a route ahead of it fails — a fast
+    /// deterministic refusal (preview-only parser) hands
+    /// over to the backup at once instead of waiting out
+    /// the stagger. First verified full stream wins.
+    private static func hedgedChain(
+        _ attempts: [Attempt], delayMS: Int
+    ) async throws -> ResolvedStream {
+        guard !attempts.isEmpty else { throw miss("没有可用的解析线路") }
+        if attempts.count == 1 { return try await attempts[0]() }
+        return try await withThrowingTaskGroup(
+            of: (Int, Result<ResolvedStream, Error>).self
+        ) { group in
+            var started = 0
+            var finished = 0
+            var lastError: Error = miss("解析失败")
+            // First attempt starts now.
+            do {
+                let index = started
+                started += 1
+                let attempt = attempts[index]
+                group.addTask {
+                    do { return (index, .success(try await attempt())) }
+                    catch { return (index, .failure(error)) }
+                }
+            }
+            for index in 1..<attempts.count {
+                group.addTask {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(delayMS * index) * 1_000_000)
+                    return (-index, .failure(miss("hedge", kind: .busy)))
+                }
+            }
+            while finished < attempts.count {
+                guard let (index, result) = try await group.next()
+                else { break }
+                if index < 0 {
+                    // Hedge timer: start that attempt if a
+                    // failure has not already started it.
+                    if started == -index, started < attempts.count {
+                        let next = started
+                        started += 1
+                        let attempt = attempts[next]
+                        group.addTask {
+                            do {
+                                return (next, .success(try await attempt()))
+                            } catch {
+                                return (next, .failure(error))
+                            }
+                        }
+                    }
+                    continue
+                }
+                finished += 1
+                switch result {
+                case .success(let stream):
+                    group.cancelAll()
+                    return stream
+                case .failure(let error):
+                    if error is CancellationError, Task.isCancelled {
+                        group.cancelAll()
+                        throw CancellationError()
+                    }
+                    lastError = error
+                    // A fast refusal hands over to the next
+                    // route at once, not at the hedge timer.
+                    if started < attempts.count {
+                        let next = started
+                        started += 1
+                        let attempt = attempts[next]
+                        group.addTask {
+                            do {
+                                return (next, .success(try await attempt()))
+                            } catch {
+                                return (next, .failure(error))
+                            }
+                        }
+                    }
+                }
+            }
+            throw lastError
+        }
+    }
+
+    // MARK: - Preview judgement
+
+    /// One preview rule for every line, by playable-length
+    /// ratio first: a stream whose own length, or whose size
+    /// at its declared bitrate, covers only part of the song
+    /// is a preview. A low-bitrate full song passes — its
+    /// ratio is whole even though its bitrate is small.
+    static func isPreview(
+        bytes: Double?, streamDurationMS: Int?,
+        expectedDurationMS: Int, declaredKbps: Double?
+    ) -> Bool {
+        guard expectedDurationMS > 0 else { return false }
+        if let streamDurationMS, streamDurationMS > 0,
+           Double(streamDurationMS) < Double(expectedDurationMS) * 0.8 {
+            return true
+        }
+        guard let bytes, bytes > 0 else { return false }
+        let impliedKbps = bytes * 8 / Double(expectedDurationMS)
+        if let declaredKbps, declaredKbps > 0, declaredKbps <= 320 {
+            // Playable seconds at the declared rate, as a
+            // share of the song. Declared rates above 320 are
+            // tier caps, not actual rates, and are not used.
+            return impliedKbps / declaredKbps < 0.75
+        }
+        return impliedKbps < 40
+    }
+
+    /// Size-based floor per requested level. Some routes
+    /// carry no duration field, so the playable-ratio check
+    /// cannot see a preview stub; its size against the song
+    /// length still can. A lossless answer implying under
+    /// 256 kbps, or a high-tier answer under 96 kbps, is a
+    /// preview or a mislabelled low-rate stream, whatever
+    /// the route claims.
+    static func belowLevelFloor(
+        bytes: Double?, streamDurationMS: Int?,
+        expectedDurationMS: Int, level: String
+    ) -> Bool {
+        let floor: Double
+        switch level {
+        case "lossless", "jymaster": floor = 256
+        case "exhigh", "hq": floor = 96
+        default: return false
+        }
+        guard let bytes, bytes > 0 else { return false }
+        let referenceMS = expectedDurationMS > 0
+            ? expectedDurationMS : (streamDurationMS ?? 0)
+        guard referenceMS > 0 else { return false }
+        return bytes * 8 / Double(referenceMS) < floor
+    }
+
+    static func token(forKbps kbps: Double) -> String {
+        if kbps >= 900 { return "flac" }
+        if kbps >= 256 { return "320k" }
+        return "128k"
+    }
+
     // MARK: - NetEase lines
 
-    /// Mirror line by NetEase song id. Lossless tiers ask for the
-    /// full-rate stream first, then step down 320k / 128k; every
-    /// tier retries once because this host drops connections
-    /// transiently under load. A preview-sized answer is refused
-    /// when the song length is known.
+    /// Backup line by NetEase song id: answers with a redirect
+    /// straight to the official CDN (verified 2026-12-21:
+    /// 302 to a full 320k stream). It cannot serve lossless,
+    /// so capability ordering only ever hedges it behind the
+    /// parser as a playable downgrade, never as the lead.
+    private static func metingWy(
+        id: String, durationMS: Int = 0
+    ) async throws -> ResolvedStream {
+        let config = NativeSourceConfig.current
+        let url = try makeURL(
+            config.endpoint("meting", "https://api.qijieya.cn/meting/"),
+            [("server", "netease"), ("type", "url"), ("id", id)]
+                + config.extraQuery("meting"))
+        let location = try await fetchRedirect(
+            url,
+            headers: config.mergedHeaders("meting", [
+                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+            ]),
+            timeout: config.timeout("meting", 6))
+        guard let resolved = httpsURL(location) else {
+            throw miss("解析线路没有给出播放地址", kind: .notFound)
+        }
+        let total = try await verified(
+            resolved, expectedDurationMS: durationMS)
+        let kbps = durationMS > 0 && (total ?? 0) > 0
+            ? Int((total ?? 0) * 8 / Double(durationMS)) : 320
+        return ResolvedStream(
+            url: resolved, source: "meting",
+            actualToken: token(forKbps: Double(max(kbps, 1))),
+            kbps: kbps > 0 ? kbps : nil)
+    }
+
+    /// Mirror line by NetEase song id. The tier ladder races
+    /// in parallel with a hold for the higher tier instead of
+    /// serially retrying each rung; a deterministic refusal
+    /// (preview, no address, dead host) is never retried.
+    /// This host is unreachable from the mainland and sits
+    /// last in the order; it only wins when the mainland
+    /// routes have already missed.
     private static func mirrorWy(
         id: String, token: String = "320k", durationMS: Int = 0
-    ) async throws -> URL {
+    ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         let wanted = config.tier("mirror", token, "320")
         var ladder: [String] = []
         for br in [wanted, "999", "320", "128"]
         where !ladder.contains(br) {
-            // Never ask above the picked tier on the way down.
             if let value = Int(br), let cap = Int(wanted), value > cap {
                 continue
             }
             ladder.append(br)
         }
-        var lastError: Error = miss("解析线路没有给出播放地址")
-        for br in ladder {
-            for attempt in 0..<2 {
-                do {
-                    let url = try makeURL(
-                        config.endpoint("mirror", "https://music-api.gdstudio.xyz/api.php"),
-                        [("types", "url"), ("source", "netease"), ("id", id),
-                         ("br", br)]
-                            + config.extraQuery("mirror"))
-                    let data = try await fetchJSON(
-                        url, headers: config.mergedHeaders("mirror", ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"]),
-                        timeout: config.timeout("mirror", 8))
-                    guard let address = text(data["url"]),
-                          let rate = number(data["br"]), rate >= 96,
-                          let resolved = httpsURL(address)
-                    else { throw miss("解析线路没有给出播放地址") }
-                    if durationMS > 0, let size = number(data["size"]), size > 0 {
-                        let impliedKbps = size * 8 / Double(durationMS)
-                        if impliedKbps < 80 {
-                            throw miss("解析线路只给了试听片段")
-                        }
-                    }
-                    return resolved
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    lastError = error
-                    if attempt == 0 {
-                        try await Task.sleep(
-                            nanoseconds: UInt64(config.number("retryDelayMS", 300)) * 1_000_000)
-                    }
+        let attempts: [Attempt] = ladder.map { br in
+            {
+                let url = try makeURL(
+                    config.endpoint("mirror", "https://music-api.gdstudio.xyz/api.php"),
+                    [("types", "url"), ("source", "netease"), ("id", id),
+                     ("br", br)]
+                        + config.extraQuery("mirror"))
+                let data = try await fetchJSON(
+                    url, headers: config.mergedHeaders("mirror", ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"]),
+                    timeout: config.timeout("mirror", 3))
+                guard let address = text(data["url"]),
+                      let rate = number(data["br"]), rate >= 96,
+                      let resolved = httpsURL(address)
+                else {
+                    throw miss("解析线路没有给出播放地址", kind: .notFound)
                 }
+                if isPreview(
+                    bytes: number(data["size"]), streamDurationMS: nil,
+                    expectedDurationMS: durationMS, declaredKbps: rate) {
+                    throw miss("解析线路只给了试听片段", kind: .preview)
+                }
+                _ = try await verified(
+                    resolved, expectedDurationMS: durationMS,
+                    declaredKbps: rate)
+                return ResolvedStream(
+                    url: resolved, source: "mirror",
+                    actualToken: Self.token(forKbps: rate),
+                    kbps: Int(rate))
             }
         }
-        throw lastError
+        return try await raceTiered(attempts)
     }
 
-
-    /// Parser line: a lossless address by NetEase id or KuGou hash.
-    /// A stream whose size and length imply a preview-grade bitrate
-    /// is refused, never passed off as the full song. Both hosts race;
-    /// one short retry covers a transient miss on both.
-    private static func parserResolve(platform: String, id: String, level: String = "lossless") async throws -> URL {
+    /// Parser line: a lossless address by NetEase id or KuGou
+    /// hash, from the mainland hosts, both racing. A preview
+    /// answer is refused by playable-length ratio, never
+    /// passed off as the full song. One short retry covers a
+    /// transient miss on both hosts; a deterministic refusal
+    /// is not retried.
+    private static func parserResolve(
+        platform: String, id: String, level: String = "lossless",
+        expectedDurationMS: Int = 0
+    ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         let endpointKey = platform == "kg" ? "parserKg" : "parserWy"
         let template = config.endpoint(
@@ -896,14 +1324,18 @@ struct NativeSourceProvider {
                     [("type", "json"), ("id", id), ("level", level)]
                         + config.extraQuery(endpointKey))
                 let data = try await fetchJSON(
-                    url, headers: config.mergedHeaders("parser"),
-                    timeout: config.timeout("parser", 4))
+                    url, headers: config.mergedHeaders("parser", [
+                        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                    ]),
+                    timeout: config.timeout("parser", 6))
                 guard number(data["code"]) == 200,
                       let payload = dict(data["data"]),
                       let address = text(payload["url"]),
                       let resolved = httpsURL(address)
-                else { throw miss("解析线路没有给出播放地址") }
-                let durationMS = parseDurationMS(text(payload["duration"]))
+                else {
+                    throw miss("解析线路没有给出播放地址", kind: .notFound)
+                }
+                let streamMS = parseDurationMS(text(payload["duration"]))
                 let bytes = parseByteCount(text(payload["size"]))
                 if level == "jymaster" {
                     // A master answer is only trusted when it says so
@@ -911,16 +1343,45 @@ struct NativeSourceProvider {
                     // some songs answer master with a tiny preview.
                     let quality = text(payload["quality"]) ?? ""
                     guard quality.contains("母带"),
-                          let durationMS, let bytes, durationMS > 0,
-                          bytes * 8 / (Double(durationMS) / 1000) >= Double(config.number("masterMinBitrate", 400_000))
-                    else { throw miss("这首歌没有母带档") }
-                } else if let durationMS, let bytes, durationMS > 0 {
-                    let bitrate = bytes * 8 / (Double(durationMS) / 1000)
-                    if bitrate < Double(config.number("parserMinBitrate", 96_000)) {
-                        throw miss("解析线路只给了试听片段")
+                          let streamMS, let bytes, streamMS > 0,
+                          bytes * 8 / (Double(streamMS) / 1000)
+                            >= Double(config.number("masterMinBitrate", 400_000)),
+                          !isPreview(
+                            bytes: bytes, streamDurationMS: streamMS,
+                            expectedDurationMS: expectedDurationMS,
+                            declaredKbps: nil)
+                    else {
+                        throw miss("这首歌没有母带档", kind: .notFound)
                     }
+                } else if isPreview(
+                    bytes: bytes, streamDurationMS: streamMS,
+                    expectedDurationMS: expectedDurationMS,
+                    declaredKbps: nil)
+                    || Self.belowLevelFloor(
+                        bytes: bytes,
+                        streamDurationMS: streamMS,
+                        expectedDurationMS: expectedDurationMS,
+                        level: level) {
+                    throw miss("解析线路只给了试听片段", kind: .preview)
                 }
-                return resolved
+                let total = try await verified(
+                    resolved, expectedDurationMS: expectedDurationMS)
+                let actualBytes = bytes ?? total
+                let kbps: Int? = {
+                    guard let actualBytes, let streamMS, streamMS > 0
+                    else { return nil }
+                    return Int(actualBytes * 8 / Double(streamMS))
+                }()
+                let actualToken: String
+                switch level {
+                case "jymaster": actualToken = "master"
+                case "lossless": actualToken = "flac"
+                case "exhigh", "hq": actualToken = "320k"
+                default: actualToken = "128k"
+                }
+                return ResolvedStream(
+                    url: resolved, source: "parser-\(platform)",
+                    actualToken: actualToken, kbps: kbps)
             }
         }
         do {
@@ -928,32 +1389,47 @@ struct NativeSourceProvider {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // Both parser hosts miss transiently; one short retry
-            // keeps KuGou/NetEase lines from flapping 不通.
+            if isDeterministic(error) { throw error }
             try await Task.sleep(nanoseconds: UInt64(config.number("retryDelayMS", 300)) * 1_000_000)
             return try await raceFirst(attempts)
         }
     }
 
-    private static func parseDurationMS(_ text: String?) -> Int? {
+    /// Durations arrive as "5分19秒", "05:19" or plain seconds
+    /// depending on the route; all three parse.
+    static func parseDurationMS(_ text: String?) -> Int? {
         guard let text else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed.contains(":") {
+            let parts = trimmed.split(separator: ":")
+                .compactMap { Double($0) }
+            guard parts.count == 2 || parts.count == 3 else { return nil }
+            let seconds = parts.reduce(0) { $0 * 60 + $1 }
+            return seconds > 0 ? Int(seconds * 1000) : nil
+        }
         var seconds = 0
         var found = false
         let pattern = "(\\d+)\\s*(时|分|秒)"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(text.startIndex..., in: text)
-        for match in regex.matches(in: text, range: range) {
-            guard let valueRange = Range(match.range(at: 1), in: text),
-                  let unitRange = Range(match.range(at: 2), in: text),
-                  let value = Int(text[valueRange]) else { continue }
-            switch text[unitRange] {
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        for match in regex.matches(in: trimmed, range: range) {
+            guard let valueRange = Range(match.range(at: 1), in: trimmed),
+                  let unitRange = Range(match.range(at: 2), in: trimmed),
+                  let value = Int(trimmed[valueRange]) else { continue }
+            switch trimmed[unitRange] {
             case "时": seconds += value * 3600
             case "分": seconds += value * 60
             default: seconds += value
             }
             found = true
         }
-        return found && seconds > 0 ? seconds * 1000 : nil
+        if found { return seconds > 0 ? seconds * 1000 : nil }
+        if let plain = Double(trimmed), plain > 0 {
+            // Plain numbers above an hour in milliseconds are
+            // already milliseconds; smaller ones are seconds.
+            return plain > 3600 ? Int(plain) : Int(plain * 1000)
+        }
+        return nil
     }
 
     private static func parseByteCount(_ text: String?) -> Double? {
@@ -979,19 +1455,20 @@ struct NativeSourceProvider {
     /// QQ: the public line first (it answers for paid songs too), the
     /// official vkey flow hedged behind it as the fallback.
     private static func qqResolve(
-        songmid: String, mediaMid: String?, numericID: String?, token: String
-    ) async throws -> URL {
+        songmid: String, mediaMid: String?, numericID: String?,
+        token: String, durationMS: Int = 0
+    ) async throws -> ResolvedStream {
         let publicLine: Attempt = {
             if let numericID, !numericID.isEmpty {
-                return try await qqPublicResolve(songID: numericID, token: token)
+                return try await qqPublicResolve(songID: numericID, token: token, durationMS: durationMS)
             }
             if songmid.allSatisfy(\.isNumber) {
-                return try await qqPublicResolve(songID: songmid, token: token)
+                return try await qqPublicResolve(songID: songmid, token: token, durationMS: durationMS)
             }
             guard let detail = try await qqSongDetail(songmid: songmid),
                   !detail.id.isEmpty
             else { throw miss("歌曲信息查询失败") }
-            return try await qqPublicResolve(songID: detail.id, token: token)
+            return try await qqPublicResolve(songID: detail.id, token: token, durationMS: durationMS)
         }
         let vkeyLine: Attempt = {
             let guid = String(Int.random(in: 100_000_000...999_999_999))
@@ -1008,8 +1485,20 @@ struct NativeSourceProvider {
                 {
                     guard let url = try await qqVkey(
                         songmid: songmid, mediaMid: media, br: br, guid: guid)
-                    else { throw miss("解析线路没有给出播放地址") }
-                    return url
+                    else {
+                        throw miss("解析线路没有给出播放地址", kind: .notFound)
+                    }
+                    _ = try await verified(
+                        url, expectedDurationMS: durationMS)
+                    let actual: String
+                    switch br {
+                    case "RS01": actual = "flac24bit"
+                    case "F000": actual = "flac"
+                    case "M800": actual = "320k"
+                    default: actual = "128k"
+                    }
+                    return ResolvedStream(
+                        url: url, source: "qq-vkey", actualToken: actual)
                 }
             }
             return try await raceTiered(attempts)
@@ -1027,7 +1516,7 @@ struct NativeSourceProvider {
         return try await raceFirst(attempts)
     }
 
-    private static func qqPublicResolve(songID: String, token: String) async throws -> URL {
+    private static func qqPublicResolve(songID: String, token: String, durationMS: Int = 0) async throws -> ResolvedStream {
         // Ask for the tier the listener picked, then step down.
         // Tiers race with a hold for the higher tier: serial
         // stepping cost seconds per downgrade, and the upstream
@@ -1043,25 +1532,68 @@ struct NativeSourceProvider {
         }
         let attempts: [Attempt] = qualities.map { quality in
             {
-                let url = try makeURL(
-                    config.endpoint("qqPublic", "https://api.vkeys.cn/music/tencent/song/link"),
-                    [("id", songID), ("quality", String(quality))]
-                        + config.extraQuery("qqPublic"))
-                let data = try await fetchJSON(
-                    url,
-                    headers: config.mergedHeaders(
-                        "qqPublic", ["User-Agent": "Mozilla/5.0"]),
-                    timeout: config.timeout("qqPublic", 5))
-                guard number(data["code"]) == 0,
-                      let payload = dict(data["data"]),
-                      let address = text(payload["url"]),
-                      let resolved = httpsURL(address)
-                else { throw miss("解析线路没有给出播放地址") }
-                if let kbps = text(payload["kbps"]),
-                   let value = Int(kbps.filter(\.isNumber)), value > 0, value < config.number("previewKbps", 48) {
-                    throw miss("解析线路没有给出播放地址")
+                // Risk control here is intermittent per song
+                // and per tier: the same request refused now
+                // succeeds seconds later. Spaced retries are
+                // part of the route, not an afterthought; a
+                // preview answer is the one refusal that is
+                // never retried.
+                var lastError: Error = miss(
+                    "解析线路没有给出播放地址", kind: .notFound)
+                for retry in 0..<3 {
+                    if retry > 0 {
+                        try await Task.sleep(
+                            nanoseconds: UInt64(retry) * 900_000_000)
+                    }
+                    do {
+                        let url = try makeURL(
+                            config.endpoint("qqPublic", "https://api.vkeys.cn/music/tencent/song/link"),
+                            [("id", songID), ("quality", String(quality))]
+                                + config.extraQuery("qqPublic"))
+                        let data = try await fetchJSON(
+                            url,
+                            headers: config.mergedHeaders(
+                                "qqPublic", ["User-Agent": "Mozilla/5.0"]),
+                            timeout: config.timeout("qqPublic", 5))
+                        guard number(data["code"]) == 0,
+                              let payload = dict(data["data"]),
+                              let address = text(payload["url"]),
+                              let resolved = httpsURL(address)
+                        else {
+                            throw miss(
+                                "解析线路没有给出播放地址",
+                                kind: .notFound)
+                        }
+                        let kbps = text(payload["kbps"])
+                            .flatMap { Int($0.filter(\.isNumber)) }
+                        if let kbps, kbps > 0,
+                           kbps < config.number("previewKbps", 40) {
+                            throw miss(
+                                "解析线路只给了试听片段", kind: .preview)
+                        }
+                        _ = try await verified(
+                            resolved, expectedDurationMS: durationMS,
+                            declaredKbps: kbps.map(Double.init))
+                        let actual: String
+                        switch quality {
+                        case 14: actual = "flac24bit"
+                        case 10: actual = "flac"
+                        case 8: actual = "320k"
+                        default: actual = "128k"
+                        }
+                        return ResolvedStream(
+                            url: resolved, source: "qq-public",
+                            actualToken: actual, kbps: kbps)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        if failureKind(error) == .preview {
+                            throw error
+                        }
+                        lastError = error
+                    }
                 }
-                return resolved
+                throw lastError
             }
         }
         return try await raceTiered(attempts)
@@ -1073,7 +1605,7 @@ struct NativeSourceProvider {
         // Two detail routes race: the lightweight single-song GET and
         // the musicu POST. Either answering first unblocks the public
         // line instead of serialising behind the slower one.
-        let light: Attempt = {
+        let light: @Sendable () async throws -> URL = {
             let config = NativeSourceConfig.current
             let url = try makeURL(
                 config.endpoint("qqDetail", "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg"),
@@ -1091,13 +1623,13 @@ struct NativeSourceProvider {
             // Pack id and media mid into the URL slot the race returns.
             return URL(string: "https://qq-detail.local/\(songID)/\(media)")!
         }
-        let heavy: Attempt = {
+        let heavy: @Sendable () async throws -> URL = {
             guard let detail = try await qqSongDetailMusicu(songmid: songmid),
                   !detail.id.isEmpty
             else { throw miss("歌曲信息查询失败") }
             return URL(string: "https://qq-detail.local/\(detail.id)/\(detail.mediaMid)")!
         }
-        let packed = try await raceFirst([light, heavy])
+        let packed = try await raceFirstValue([light, heavy])
         let parts = packed.pathComponents.filter { $0 != "/" }
         guard let songID = parts.first else { return nil }
         return (songID, parts.count > 1 ? parts[1] : "")
@@ -1209,7 +1741,9 @@ struct NativeSourceProvider {
 
     // MARK: - KuWo / Bodian line
 
-    private static func kuwoResolve(rid: String, token: String) async throws -> URL {
+    private static func kuwoResolve(
+        rid: String, token: String, durationMS: Int = 0
+    ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         guard config.isEnabled("parser") else { throw miss("解析线路暂时停用") }
         let level = config.tier("kuwo", token, "hq")
@@ -1230,32 +1764,58 @@ struct NativeSourceProvider {
                             [("type", "json"), ("id", cleanID), ("level", level)]
                                 + config.extraQuery("parserKw"))
                         let data = try await fetchJSON(
-                            url, headers: config.mergedHeaders("parser"),
+                            url, headers: config.mergedHeaders("parser", [
+                                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                            ]),
                             timeout: config.timeout("parser", 6))
                         guard number(data["code"]) == 200,
                               let payload = dict(data["data"]),
                               let address = text(payload["url"]),
                               let resolved = httpsURL(address)
-                        else { throw miss("解析线路没有给出播放地址") }
-                        return resolved
+                        else {
+                            throw miss("解析线路没有给出播放地址", kind: .notFound)
+                        }
+                        // Preview check by playable-length
+                        // ratio, same rule as every other line.
+                        if isPreview(
+                            bytes: parseByteCount(text(payload["size"])),
+                            streamDurationMS: parseDurationMS(
+                                text(payload["duration"])),
+                            expectedDurationMS: durationMS,
+                            declaredKbps: nil)
+                            || Self.belowLevelFloor(
+                                bytes: parseByteCount(text(payload["size"])),
+                                streamDurationMS: parseDurationMS(
+                                    text(payload["duration"])),
+                                expectedDurationMS: durationMS,
+                                level: level) {
+                            throw miss("解析线路只给了试听片段", kind: .preview)
+                        }
+                        _ = try await verified(
+                            resolved, expectedDurationMS: durationMS)
+                        let actual: String
+                        switch level {
+                        case "lossless": actual = "flac"
+                        case "hq": actual = "320k"
+                        default: actual = "128k"
+                        }
+                        return ResolvedStream(
+                            url: resolved, source: "parser-kw",
+                            actualToken: actual)
                     }
                 }
                 return try await raceFirst(attempts)
             }
         }
-        // Step down instead of failing: a tier this song does not
-        // carry must not strand it when a lower tier plays.
+        // Tiers hedge in parallel: a tier this song does not
+        // carry must not strand it while a lower tier plays.
         var levels: [String] = []
         for one in [level, "hq", "standard"] where !levels.contains(one) {
             levels.append(one)
         }
-        var lastError: Error = miss("解析线路没有给出播放地址")
-        for one in levels {
-            do { return try await attempt(level: one)() }
-            catch is CancellationError { throw CancellationError() }
-            catch { lastError = error }
-        }
-        throw lastError
+        return try await hedgedChain(
+            levels.map { attempt(level: $0) },
+            delayMS: config.wyLosslessHedgeMS)
     }
 
     // MARK: - Qishui line
@@ -1266,7 +1826,7 @@ struct NativeSourceProvider {
     private static func qishuiResolve(
         trackID: String, token: String,
         name: String, artist: String, durationMS: Int
-    ) async throws -> URL {
+    ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         let url = try makeURL(
             config.endpoint("qishui", "https://beta-luna.douyin.com/luna/h5/seo_track"),
@@ -1282,8 +1842,10 @@ struct NativeSourceProvider {
         let range = dict(track["playable_range"]) ?? [:]
         let playableMS = number(range["duration"]) ?? 0
         let rangeStart = number(range["start"]) ?? -1
+        // Playable-length ratio is the preview rule here too:
+        // a range covering under 80% of the song is a preview.
         if fullMS <= 0 || rangeStart != 0
-            || (playableMS > 0 && playableMS < fullMS - 1000) {
+            || (playableMS > 0 && playableMS < fullMS * 0.8) {
             let metaName = name.isEmpty ? (text(track["name"]) ?? "") : name
             var metaArtist = artist
             if metaArtist.isEmpty,
@@ -1293,7 +1855,7 @@ struct NativeSourceProvider {
             return try await crossResolve(
                 name: metaName, artist: metaArtist,
                 durationMS: durationMS > 0 ? durationMS : Int(fullMS),
-                token: token)
+                token: token, excludeLine: .qs, excludeHandle: trackID)
         }
         var model: Any? = dict(data["track_player"])?["video_model"]
         for _ in 0..<3 {
@@ -1310,23 +1872,45 @@ struct NativeSourceProvider {
             let rightRate = number(dict(rhs["video_meta"])?["bitrate"]) ?? 0
             return wantHigh ? rightRate < leftRate : leftRate < rightRate
         }
+        var lastError: Error = miss("解析线路没有给出播放地址", kind: .notFound)
         for entry in sorted {
-            if let address = text(entry["main_url"]) ?? text(entry["backup_url"]),
-               address.hasPrefix("https://"),
-               let resolved = URL(string: address) {
-                return resolved
+            guard let address = text(entry["main_url"]) ?? text(entry["backup_url"]),
+                  address.hasPrefix("https://"),
+                  let resolved = URL(string: address)
+            else { continue }
+            let rate = number(dict(entry["video_meta"])?["bitrate"]) ?? 0
+            do {
+                _ = try await verified(
+                    resolved,
+                    expectedDurationMS: durationMS > 0
+                        ? durationMS : Int(fullMS),
+                    declaredKbps: rate > 0 ? rate / 1000 : nil)
+                let kbps = rate > 0 ? Int(rate / 1000) : nil
+                return ResolvedStream(
+                    url: resolved, source: "qishui",
+                    actualToken: token(forKbps: Double(kbps ?? 320)),
+                    kbps: kbps)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Dead candidate: the next address in the list
+                // gets its turn instead of failing the song.
+                lastError = error
             }
         }
-        throw miss("解析线路没有给出播放地址")
+        throw lastError
     }
 
     // MARK: - Migu line
 
     /// Official listen-url, asked from the wanted tier down: a high
     /// tier that refuses steps down instead of failing the song.
+    /// Both ids travel together; the content id used to be
+    /// dropped on the floor before this call.
     private static func miguResolve(
-        copyrightID: String, token: String, contentID: String?
-    ) async throws -> URL {
+        copyrightID: String, token: String, contentID: String?,
+        durationMS: Int = 0
+    ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         let ladder: [(String, String)] = config.tier(
             "migu", token, "HQ:2,PQ:2"
@@ -1354,221 +1938,304 @@ struct NativeSourceProvider {
                     headers: config.mergedHeaders("mg", [
                         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 9_1 like Mac OS X) AppleWebKit/601.1.46",
                     ]),
-                    timeout: config.timeout("migu", 3),
+                    timeout: config.timeout("migu", 5),
                     allowErrorStatus: true)
                 let payload = dict(data["data"]) ?? [:]
                 let address = text(payload["url"]) ?? text(payload["playUrl"])
                     ?? text(payload["listenUrl"]) ?? text(data["url"])
                 if let address, let resolved = httpsURL(address) {
-                    return resolved
+                    _ = try await verified(
+                        resolved, expectedDurationMS: durationMS)
+                    let actual: String
+                    switch toneFlag {
+                    case "SQ": actual = "flac"
+                    case "HQ": actual = "320k"
+                    default: actual = "128k"
+                    }
+                    return ResolvedStream(
+                        url: resolved, source: "migu",
+                        actualToken: actual)
                 }
                 let reason = text(dict(payload["dialogInfo"])?["text"])
                     ?? text(data["info"]) ?? "解析线路没有给出播放地址"
-                throw miss(reason)
+                throw miss(reason, kind: .notFound)
             }
         }
-        if attempts.count == 1 { return try await attempts[0]() }
-        return try await hedged(
-            first: attempts[0],
-            second: { try await raceFirst(Array(attempts.dropFirst())) },
-            delayMS: NativeSourceConfig.current.crossHedgeMS)
+        return try await hedgedChain(
+            attempts, delayMS: config.crossHedgeMS)
     }
 
     // MARK: - Same-song search
 
-    /// The same recording on another catalog: NetEase and KuWo are
-    /// searched in parallel, the title must match exactly after
-    /// normalising, the artist must agree, and the length must be
-    /// within five seconds. No match is an honest miss — a different
-    /// song is never substituted.
+    /// Which match tier a candidate earns, or nil for a
+    /// different recording. Tier 1: title + artist agree,
+    /// length within tier1. Tier 2: artist exact, length
+    /// within tier2. Tier 3: title exact + artist exact +
+    /// version words equal, length within tier3 (catalogs
+    /// pad and round differently; the old 8 s ceiling
+    /// rejected genuine same recordings). Version words must
+    /// always agree; identity is never loosened beyond that.
+    static func matchTier(
+        titleMatches: Bool, artistAgrees: Bool, artistExact: Bool,
+        versionMatches: Bool, diffMS: Int?,
+        tier1MS: Int, tier2MS: Int, tier3MS: Int
+    ) -> Int? {
+        guard titleMatches, versionMatches else { return nil }
+        guard let diffMS else {
+            return artistAgrees ? 1 : nil
+        }
+        if artistAgrees, diffMS <= tier1MS { return 1 }
+        if artistExact, diffMS <= tier2MS { return 2 }
+        if artistExact, diffMS <= tier3MS { return 3 }
+        return nil
+    }
+
+    /// Route keys the same-song search actually runs, in
+    /// configured order. All four catalogs are wired; a key
+    /// with no route behind it is dropped loudly here rather
+    /// than silently never searching that catalog.
+    static func crossRouteKeys(
+        order: [String], isEnabled: (String) -> Bool
+    ) -> [String] {
+        let known: Set<String> = ["wy", "tx", "kg", "kw"]
+        var seen = Set<String>()
+        return order.filter {
+            known.contains($0) && isEnabled($0) && seen.insert($0).inserted
+        }
+    }
+
+    /// Artist names with aliases expanded both ways, so an
+    /// English stage name matches the Chinese filing and
+    /// the other way round, inside the same-song search too
+    /// (it used to apply only to imported playlists).
+    private static func expandedArtistNames(_ artist: String) -> [String] {
+        var names = splitArtists(artist)
+        for one in names {
+            if let alias = mergedAliases[one.lowercased()] {
+                names.append(alias)
+            }
+            for (english, chinese) in mergedAliases
+            where chinese == one {
+                names.append(english)
+            }
+        }
+        var seen = Set<String>()
+        return names.filter { seen.insert(normalizedTitle($0)).inserted }
+    }
+
+    /// The same recording on another catalog: four catalogs
+    /// searched in parallel, strict identity rules, three
+    /// length tiers. Known identity mappings (song -> each
+    /// catalog's handle, remembered for days) race ahead of
+    /// the search, and the wider strict net hedges in early
+    /// instead of waiting for the first wave to fully die.
     private static func crossResolve(
         name: String, artist: String, durationMS: Int, token: String,
-        imported: Bool = false
-    ) async throws -> URL {
-        guard !name.isEmpty else { throw miss("没有找到同一首歌") }
+        imported: Bool = false,
+        excludeLine: NativeLine? = nil, excludeHandle: String? = nil
+    ) async throws -> ResolvedStream {
+        guard !name.isEmpty else {
+            throw miss("没有找到同一首歌", kind: .notFound)
+        }
         if imported {
             return try await importedResolve(
                 name: name, artist: artist, durationMS: durationMS, token: token)
         }
-        let keyword = artist.isEmpty ? name : "\(name) \(artist)"
-        let wantTitle = normalizedTitle(name)
-        let wantArtist = normalizedTitle(artist)
-        // Credited names arrive joined ("A / B"); exact matching
-        // must compare name by name or every duet misses.
-        let wantArtists = splitArtists(artist)
-            .map(normalizedTitle).filter { !$0.isEmpty }
         let config = NativeSourceConfig.current
+        let keyword = artist.isEmpty ? name : "\(name) \(artist)"
+        let wantMarkers = versionMarkerSet(name)
         let tier1MS = config.matchTier1Seconds * 1000
         let tier2MS = config.matchTier2Seconds * 1000
-        // Any one credited name agreeing counts; exact mode asks
-        // for a full-name equality instead.
+        let tier3MS = config.matchTier3Seconds * 1000
+        let wantNames = expandedArtistNames(artist)
+            .map(normalizedTitle).filter { !$0.isEmpty }
         func artistAgrees(_ names: [String]) -> Bool {
-            if wantArtist.isEmpty { return true }
+            if wantNames.isEmpty { return true }
             let clean = names.flatMap(splitArtists)
                 .map(normalizedTitle).filter { !$0.isEmpty }
             if config.artistMode == "exact" {
-                return clean.contains(wantArtist)
-                    || clean.contains { wantArtists.contains($0) }
+                return clean.contains { wantNames.contains($0) }
             }
-            return clean.contains { $0.contains(wantArtist) || wantArtist.contains($0) }
+            return clean.contains { got in
+                wantNames.contains { got.contains($0) || $0.contains(got) }
+            }
         }
         func artistExact(_ names: [String]) -> Bool {
-            guard !wantArtist.isEmpty else { return false }
-            let clean = names.flatMap(splitArtists).map(normalizedTitle)
-            return clean.contains(wantArtist)
-                || clean.contains { wantArtists.contains($0) }
+            guard !wantNames.isEmpty else { return false }
+            let clean = names.flatMap(splitArtists)
+                .map(normalizedTitle).filter { !$0.isEmpty }
+            return clean.contains { wantNames.contains($0) }
         }
-        // Version words must agree: a live / cover / backing /
-        // remix take is a different recording, never a substitute
-        // for the studio version (or the other way round).
-        func versionMarkers(_ title: String) -> Set<String> {
-            versionMarkerSet(title)
+        func tier(
+            title: String, names: [String], lengthMS: Int
+        ) -> (tier: Int, diff: Int)? {
+            let diff: Int? = durationMS > 0 && lengthMS > 0
+                ? abs(lengthMS - durationMS) : nil
+            guard let earned = matchTier(
+                titleMatches: sameRecordingTitle(
+                    candidate: title, want: name, artist: artist),
+                artistAgrees: artistAgrees(names),
+                artistExact: artistExact(names),
+                versionMatches: versionMarkerSet(title) == wantMarkers,
+                diffMS: diff,
+                tier1MS: tier1MS, tier2MS: tier2MS, tier3MS: tier3MS)
+            else { return nil }
+            return (earned, diff ?? 999_999)
         }
-        let wantMarkers = versionMarkers(name)
-
-        let neteaseSearch: Attempt = {
-            let url = try makeURL(
-                config.endpoint("wySearch", "https://music.163.com/api/cloudsearch/pc"),
-                [("s", keyword), ("type", "1"), ("offset", "0"), ("limit", "30")]
-                    + config.extraQuery("wySearch"))
-            let data = try await fetchJSON(
-                url,
-                headers: config.mergedHeaders("wy", [
-                    "User-Agent": "Mozilla/5.0",
-                ]),
-                timeout: config.timeout("wySearch", 4))
-            let songs = array(dict(data["result"])?["songs"]).compactMap { dict($0) }
-            var candidates: [(id: Int, score: Int)] = []
-            var tier2: [(id: Int, score: Int)] = []
-            for song in songs {
-                guard sameRecordingTitle(
-                        candidate: text(song["name"]) ?? "",
-                        want: name, artist: artist),
-                      versionMarkers(text(song["name"]) ?? "") == wantMarkers else { continue }
-                let artistList = array(song["ar"]).isEmpty
-                    ? array(song["artists"]) : array(song["ar"])
-                let names = artistList
-                    .compactMap { dict($0) }
-                    .map { text($0["name"]) ?? "" }
-                guard artistAgrees(names) else { continue }
-                let length = Int(min(max(number(song["dt"]) ?? number(song["duration"]) ?? 0, 0), 3_600_000))
-                guard let songID = number(song["id"]) else { continue }
-                let score = durationMS > 0 && length > 0
-                    ? abs(length - durationMS) : 999_999
-                guard songID > 0, songID < 9_000_000_000_000_000 else { continue }
-                if durationMS > 0, length > 0, score > tier1MS {
-                    if score <= tier2MS, artistExact(names) {
-                        tier2.append((Int(songID), score))
-                    }
-                    continue
-                }
-                candidates.append((Int(songID), score))
-            }
-            if candidates.isEmpty { candidates = tier2 }
-            guard !candidates.isEmpty else { throw miss("没有找到同一首歌") }
-            candidates.sort { $0.score < $1.score }
-            let lossless = token == "flac" || token == "flac24bit" || token == "master"
-            let attempts: [Attempt] = candidates.prefix(config.number("crossCandidateLimit", 5)).map { candidate in
-                {
-                    let id = String(candidate.id)
-                    if token == "master" {
-                        return try await hedged(
-                            first: { try await parserResolve(platform: "wy", id: id, level: config.tier("parser", "master", "jymaster")) },
-                            second: {
-                                try await raceFirst([
-                                    { try await parserResolve(platform: "wy", id: id) },
-                                    { try await mirrorWy(id: id, token: token, durationMS: durationMS) },
-                                ])
-                            },
-                            delayMS: NativeSourceConfig.current.crossHedgeMS)
-                    }
-                    if lossless {
-                        return try await hedged(
-                            first: { try await parserResolve(platform: "wy", id: id) },
-                            second: { try await mirrorWy(id: id, token: token, durationMS: durationMS) },
-                            delayMS: NativeSourceConfig.current.crossHedgeMS)
-                    }
-                    return try await hedged(
-                        first: { try await mirrorWy(id: id, token: token, durationMS: durationMS) },
-                        second: { try await parserResolve(platform: "wy", id: id) },
-                        delayMS: NativeSourceConfig.current.crossHedgeMS)
-                }
-            }
-            return try await raceFirst(attempts)
+        func excluded(_ line: NativeLine, _ handle: String) -> Bool {
+            line == excludeLine
+                && handle.lowercased() == (excludeHandle ?? "").lowercased()
         }
-
-        let kuwoSearch: Attempt = {
-            let url = try makeURL(
-                config.endpoint("kwSearch", "https://search.kuwo.cn/r.s"),
-                [("all", keyword), ("ft", "music"), ("itemset", "web_2013"),
-                 ("client", "kt"), ("pn", "0"), ("rn", "30"),
-                 ("rformat", "json"), ("encoding", "utf8")]
-                    + config.extraQuery("kwSearch"))
-            let body = try await fetchText(
-                url,
-                headers: config.mergedHeaders("kw", ["User-Agent": "Mozilla/5.0"]),
-                timeout: config.timeout("kwSearch", 4))
-            let pattern = "'SONGNAME':'([^']*)'[\\s\\S]*?'ARTIST':'([^']*)'"
-                + "[\\s\\S]*?'DURATION':'([^']*)'[\\s\\S]*?'MUSICRID':'MUSIC_(\\d+)'"
-            guard let regex = try? NSRegularExpression(pattern: pattern) else {
-                throw miss("没有找到同一首歌")
+        // Candidates from one catalog, best tier first, raced
+        // to a verified stream. Discoveries feed the identity
+        // cache so the next play skips the search entirely.
+        func raceCandidates(
+            _ candidates: [(song: Song, tier: Int, diff: Int)]
+        ) async throws -> ResolvedStream {
+            guard !candidates.isEmpty else {
+                throw miss("没有找到同一首歌", kind: .notFound)
             }
-            var candidates: [(rid: String, score: Int)] = []
-            var tier2: [(rid: String, score: Int)] = []
-            let range = NSRange(body.startIndex..., in: body)
-            for match in regex.matches(in: body, range: range) {
-                func group(_ index: Int) -> String {
-                    guard let groupRange = Range(match.range(at: index), in: body)
-                    else { return "" }
-                    return String(body[groupRange])
-                }
-                let title = group(1).replacingOccurrences(of: "&nbsp;", with: " ")
-                guard sameRecordingTitle(candidate: title, want: name, artist: artist),
-                      versionMarkers(title) == wantMarkers else { continue }
-                let names = splitArtists(group(2))
-                guard artistAgrees(names) else { continue }
-                let length = (Int(group(3)) ?? 0) * 1000
-                let score = durationMS > 0 && length > 0
-                    ? abs(length - durationMS) : 999_999
-                if durationMS > 0, length > 0, score > tier1MS {
-                    if score <= tier2MS, artistExact(names) {
-                        tier2.append((group(4), score))
-                    }
-                    continue
-                }
-                candidates.append((group(4), score))
+            let sorted = candidates.sorted {
+                ($0.tier, $0.diff) < ($1.tier, $1.diff)
             }
-            if candidates.isEmpty { candidates = tier2 }
-            guard !candidates.isEmpty else { throw miss("没有找到同一首歌") }
-            candidates.sort { $0.score < $1.score }
-            let attempts: [Attempt] = candidates
+            await IdentityCache.shared.remember(
+                name: name, artist: artist, durationMS: durationMS,
+                songs: sorted.map { $0.song })
+            let attempts: [Attempt] = sorted
                 .prefix(config.number("crossCandidateLimit", 5))
                 .map { candidate in
-                    { try await kuwoResolve(rid: candidate.rid, token: token) }
+                    {
+                        let target = target(for: candidate.song)
+                        guard let line = target.line, let id = target.id,
+                              !id.isEmpty
+                        else {
+                            throw miss("没有找到同一首歌", kind: .notFound)
+                        }
+                        return try await nativeURL(
+                            line: line, id: id, token: token,
+                            mediaMid: target.mediaMid,
+                            numericID: target.numericID,
+                            contentID: target.contentID,
+                            name: candidate.song.name,
+                            artist: candidate.song.artist,
+                            durationMS: candidate.song.durationMS)
+                    }
                 }
             return try await raceFirst(attempts)
         }
 
-        let routes: [String: Attempt] = ["wy": neteaseSearch, "kw": kuwoSearch]
-        let attempts = config.list("crossOrder", ["wy", "kw"])
-            .filter { config.isEnabled($0) }
-            .compactMap { routes[$0] }
-        do {
-            guard !attempts.isEmpty else { throw miss("没有找到同一首歌") }
+        let neteaseSearch: Attempt = {
+            let songs = try await SearchService.netease(keyword)
+            let candidates = songs.compactMap {
+                song -> (song: Song, tier: Int, diff: Int)? in
+                guard !excluded(.wy, song.handle),
+                      let earned = tier(
+                        title: song.name,
+                        names: splitArtists(song.artist),
+                        lengthMS: song.durationMS)
+                else { return nil }
+                return (song, earned.tier, earned.diff)
+            }
+            return try await raceCandidates(candidates)
+        }
+        let qqSearch: Attempt = {
+            let songs = try await SearchService.qq(keyword)
+            let candidates = songs.compactMap {
+                song -> (song: Song, tier: Int, diff: Int)? in
+                guard !excluded(.tx, song.handle),
+                      let earned = tier(
+                        title: song.name,
+                        names: splitArtists(song.artist),
+                        lengthMS: song.durationMS)
+                else { return nil }
+                return (song, earned.tier, earned.diff)
+            }
+            return try await raceCandidates(candidates)
+        }
+        let kugouSearch: Attempt = {
+            let songs = try await SearchService.kugou(keyword)
+            let candidates = songs.compactMap {
+                song -> (song: Song, tier: Int, diff: Int)? in
+                guard !excluded(.kg, song.handle),
+                      let earned = tier(
+                        title: song.name,
+                        names: splitArtists(song.artist),
+                        lengthMS: song.durationMS)
+                else { return nil }
+                return (song, earned.tier, earned.diff)
+            }
+            return try await raceCandidates(candidates)
+        }
+        let kuwoSearchAttempt: Attempt = {
+            let songs = await kuwoSearch(keyword)
+            let candidates = songs.compactMap {
+                song -> (song: Song, tier: Int, diff: Int)? in
+                guard !excluded(.kw, song.handle),
+                      let earned = tier(
+                        title: song.name,
+                        names: splitArtists(song.artist),
+                        lengthMS: song.durationMS)
+                else { return nil }
+                return (song, earned.tier, earned.diff)
+            }
+            return try await raceCandidates(candidates)
+        }
+
+        let routes: [String: Attempt] = [
+            "wy": neteaseSearch, "tx": qqSearch,
+            "kg": kugouSearch, "kw": kuwoSearchAttempt,
+        ]
+        let attempts = crossRouteKeys(
+            order: config.list("crossOrder", ["wy", "tx", "kg", "kw"]),
+            isEnabled: { config.isEnabled($0) }
+        ).compactMap { routes[$0] }
+        let firstWave: Attempt = {
+            guard !attempts.isEmpty else {
+                throw miss("没有找到同一首歌", kind: .notFound)
+            }
             return try await raceFirst(attempts)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            // Wider net, same identity rules: the other catalogs
-            // and finally Bilibili uploads. A song that exists on
-            // any line must not die because the first two
-            // catalogs missed it.
+        }
+        // Identity cache first: handles learned from earlier
+        // matches resolve directly, hedged against the search
+        // in case a remembered handle went stale.
+        let known = await IdentityCache.shared.lookup(
+            name: name, artist: artist, durationMS: durationMS)
+            .filter { song in
+                let target = target(for: song)
+                guard let line = target.line, let id = target.id
+                else { return false }
+                return !excluded(line, id)
+            }
+        var waves: [Attempt] = []
+        if !known.isEmpty {
+            waves.append {
+                try await raceCandidates(
+                    known.map { (song: $0, tier: 1, diff: 0) })
+            }
+            waves.append {
+                try await Task.sleep(
+                    nanoseconds: UInt64(
+                        config.number("strictHedgeMS", 1200)) * 1_000_000)
+                return try await firstWave()
+            }
+        } else {
+            waves.append(firstWave)
+        }
+        // The wider strict net starts behind a short hedge,
+        // not after the first wave has fully died: a song the
+        // first keywords miss should not pay the whole first
+        // wave's timeout before the wider search begins.
+        waves.append {
+            try await Task.sleep(
+                nanoseconds: UInt64(
+                    config.number("strictHedgeMS", 1200)) * 1_000_000)
             return try await strictCatalogResolve(
                 name: name, artist: artist,
-                durationMS: durationMS, token: token)
+                durationMS: durationMS, token: token,
+                excludeLine: excludeLine, excludeHandle: excludeHandle)
         }
+        return try await raceFirst(waves)
     }
-
 
     /// Credited names split on every separator catalogs use,
     /// including featuring credits.
@@ -1590,16 +2257,25 @@ struct NativeSourceProvider {
     /// Version words that make a different recording.
     static func versionMarkerSet(_ title: String) -> Set<String> {
         let lowered = title.lowercased()
+        // English version words match on word boundaries:
+        // "Alive" is not a live take, "Discovery" is not a
+        // cover. A following Chinese character still counts
+        // as a boundary ("Live版").
+        func word(_ value: String) -> Bool {
+            lowered.range(
+                of: "(?<![a-z])" + value + "(?![a-z])",
+                options: .regularExpression) != nil
+        }
         var markers: Set<String> = []
-        if lowered.contains("live") || lowered.contains("现场")
+        if word("live") || lowered.contains("现场")
             || lowered.contains("演唱会") { markers.insert("live") }
-        if lowered.contains("翻唱") || lowered.contains("cover") { markers.insert("cover") }
-        if lowered.contains("伴奏") || lowered.contains("instrumental")
+        if lowered.contains("翻唱") || word("cover") { markers.insert("cover") }
+        if lowered.contains("伴奏") || word("instrumental")
             || lowered.contains("纯音乐") { markers.insert("backing") }
-        if lowered.contains("remix") || lowered.contains("混音")
+        if word("remix") || lowered.contains("混音")
             || lowered.contains("dj版") { markers.insert("remix") }
-        if lowered.contains("acoustic") || lowered.contains("不插电") { markers.insert("acoustic") }
-        if lowered.contains("demo") { markers.insert("demo") }
+        if word("acoustic") || lowered.contains("不插电") { markers.insert("acoustic") }
+        if word("demo") { markers.insert("demo") }
         if lowered.contains("加速") || lowered.contains("减速") { markers.insert("speed") }
         return markers
     }
@@ -1618,11 +2294,13 @@ struct NativeSourceProvider {
 
     /// Wider same-song net with the strict identity rules kept:
     /// four catalogs, several keywords, cleaned-title equality,
-    /// one credited artist exact, length within tier2, version
-    /// words equal. Candidates race; Bilibili is the last line.
+    /// one credited artist exact (aliases included), length
+    /// within tier3, version words equal. Candidates race;
+    /// Bilibili is the last line.
     private static func strictCatalogResolve(
-        name: String, artist: String, durationMS: Int, token: String
-    ) async throws -> URL {
+        name: String, artist: String, durationMS: Int, token: String,
+        excludeLine: NativeLine? = nil, excludeHandle: String? = nil
+    ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         let cleanName = cleanedImportTitle(name, artist: artist)
         let simpleName = simplified(cleanName)
@@ -1636,11 +2314,11 @@ struct NativeSourceProvider {
         keywords = keywords.filter {
             !$0.isEmpty && seenKeywords.insert($0).inserted
         }
-        let wantArtists = splitArtists(artist)
+        let wantArtists = expandedArtistNames(artist)
             .map(normalizedTitle).filter { !$0.isEmpty }
         let wantMarkers = versionMarkerSet(name)
-        let tier2MS = config.matchTier2Seconds * 1000
-        var lastError: Error = miss("没有找到同一首歌")
+        let tier3MS = config.matchTier3Seconds * 1000
+        var lastError: Error = miss("没有找到同一首歌", kind: .notFound)
         var tried = Set<String>()
         for keyword in keywords {
             let found = await importedCandidates(keyword: keyword)
@@ -1659,13 +2337,22 @@ struct NativeSourceProvider {
                 var diff = 999_999
                 if durationMS > 0, candidate.durationMS > 0 {
                     diff = abs(candidate.durationMS - durationMS)
-                    if diff > tier2MS { continue }
+                    if diff > tier3MS { continue }
+                }
+                let candidateTarget = target(for: candidate)
+                if let excludeLine, candidateTarget.line == excludeLine,
+                   candidateTarget.id?.lowercased()
+                    == (excludeHandle ?? "").lowercased() {
+                    continue
                 }
                 let key = "\(candidate.platform.rawValue)|\(candidate.handle)"
                 guard tried.insert(key).inserted else { continue }
                 scored.append((candidate, diff))
             }
             guard !scored.isEmpty else { continue }
+            await IdentityCache.shared.remember(
+                name: name, artist: artist, durationMS: durationMS,
+                songs: scored.map { $0.song })
             // Closest length first; within a second of each
             // other, the line that has been healthier lately
             // gets the earlier slot in the race.
@@ -1683,11 +2370,14 @@ struct NativeSourceProvider {
                     let target = target(for: entry.song)
                     guard let line = target.line, let id = target.id,
                           !id.isEmpty
-                    else { throw miss("没有找到同一首歌") }
+                    else {
+                        throw miss("没有找到同一首歌", kind: .notFound)
+                    }
                     return try await nativeURL(
                         line: line, id: id, token: token,
                         mediaMid: target.mediaMid,
-                        numericID: target.numericID, contentID: nil,
+                        numericID: target.numericID,
+                        contentID: target.contentID,
                         name: entry.song.name, artist: entry.song.artist,
                         durationMS: entry.song.durationMS)
                 }
@@ -1697,11 +2387,11 @@ struct NativeSourceProvider {
             catch { lastError = error }
         }
         if config.isEnabled("bili"),
-           let url = try? await bilibiliResolve(
+           let stream = try? await bilibiliResolve(
             cleanName: cleanName,
             artists: splitArtists(artist),
             durationMS: durationMS) {
-            return url
+            return stream
         }
         throw lastError
     }
@@ -1718,7 +2408,7 @@ struct NativeSourceProvider {
     /// The best few candidates race to a playable address.
     private static func importedResolve(
         name: String, artist: String, durationMS: Int, token: String
-    ) async throws -> URL {
+    ) async throws -> ResolvedStream {
         let cleanName = cleanedImportTitle(name, artist: artist)
         let artists = importArtists(artist)
         // Spotify / YouTube titles arrive in traditional characters
@@ -1743,9 +2433,9 @@ struct NativeSourceProvider {
         keywords = keywords.filter { !$0.isEmpty && seen.insert($0).inserted }
 
         guard NativeSourceConfig.current.isEnabled("imported") else {
-            throw miss("没有找到同一首歌")
+            throw miss("没有找到同一首歌", kind: .notFound)
         }
-        var lastError: Error = miss("没有找到同一首歌")
+        var lastError: Error = miss("没有找到同一首歌", kind: .notFound)
         for keyword in keywords {
             let found = await importedCandidates(keyword: keyword)
             let scored = found
@@ -1758,6 +2448,9 @@ struct NativeSourceProvider {
                 }
                 .sorted { $0.score > $1.score }
             guard !scored.isEmpty else { continue }
+            await IdentityCache.shared.remember(
+                name: name, artist: artist, durationMS: durationMS,
+                songs: scored.map { $0.song })
             // One candidate per line keeps the race honest: the
             // same recording found on four lines, first playable
             // address wins, a dead line never blocks the song.
@@ -1783,11 +2476,14 @@ struct NativeSourceProvider {
                 {
                     let target = target(for: song)
                     guard let line = target.line, let id = target.id, !id.isEmpty
-                    else { throw miss("没有找到同一首歌") }
+                    else {
+                        throw miss("没有找到同一首歌", kind: .notFound)
+                    }
                     return try await nativeURL(
                         line: line, id: id, token: token,
                         mediaMid: target.mediaMid, numericID: target.numericID,
-                        contentID: nil, name: song.name, artist: song.artist,
+                        contentID: target.contentID,
+                        name: song.name, artist: song.artist,
                         durationMS: song.durationMS)
                 }
             }
@@ -1799,10 +2495,10 @@ struct NativeSourceProvider {
         // imported playlist is often exactly those) still sit on
         // Bilibili as uploads; its audio stream is the last line.
         if NativeSourceConfig.current.isEnabled("bili"),
-           let url = try? await bilibiliResolve(
+           let stream = try? await bilibiliResolve(
             cleanName: cleanName, artists: keywordArtists,
             durationMS: durationMS) {
-            return url
+            return stream
         }
         throw lastError
     }
@@ -1813,7 +2509,7 @@ struct NativeSourceProvider {
     /// Backing / cover uploads never substitute.
     private static func bilibiliResolve(
         cleanName: String, artists: [String], durationMS: Int
-    ) async throws -> URL {
+    ) async throws -> ResolvedStream {
         let simpleName = simplified(cleanName)
         let wantTitle = normalizedTitle(cleanName)
         let config = NativeSourceConfig.current
@@ -1845,9 +2541,9 @@ struct NativeSourceProvider {
                         options: .regularExpression)
                 let title = normalizedTitle(rawTitle)
                 guard title.contains(wantTitle) else { continue }
-                let lowered = rawTitle.lowercased()
-                if lowered.contains("伴奏") || lowered.contains("翻唱")
-                    || lowered.contains("instrumental") { continue }
+                let markers = versionMarkerSet(rawTitle)
+                if markers.contains("backing")
+                    || markers.contains("cover") { continue }
                 var score = title == wantTitle ? 100 : 70
                 if artists.contains(where: {
                     title.contains(normalizedTitle($0))
@@ -1865,7 +2561,7 @@ struct NativeSourceProvider {
             }
         }
         guard let best, best.score >= config.number("biliMinScore", 85) else {
-            throw miss("没有找到同一首歌")
+            throw miss("没有找到同一首歌", kind: .notFound)
         }
         let pageURL = try makeURL(
             config.endpoint("biliPage", "https://api.bilibili.com/x/player/pagelist"),
@@ -1874,7 +2570,7 @@ struct NativeSourceProvider {
             pageURL, headers: headers, timeout: config.timeout("bili", 6))
         guard let first = array(page["data"]).first.flatMap({ dict($0) }),
               let cid = number(first["cid"]) else {
-            throw miss("没有找到同一首歌")
+            throw miss("没有找到同一首歌", kind: .notFound)
         }
         let playURL = try makeURL(
             config.endpoint("biliPlay", "https://api.bilibili.com/x/player/playurl"),
@@ -1884,21 +2580,46 @@ struct NativeSourceProvider {
             playURL, headers: headers, timeout: config.timeout("bili", 6))
         guard let data = dict(play["data"]),
               let dash = dict(data["dash"]) else {
-            throw miss("没有找到同一首歌")
+            throw miss("没有找到同一首歌", kind: .notFound)
         }
         let audio = array(dash["audio"]).compactMap { dict($0) }
             .sorted { (number($0["bandwidth"]) ?? 0) > (number($1["bandwidth"]) ?? 0) }
+        var lastError: Error = miss("没有找到同一首歌", kind: .notFound)
         for stream in audio {
+            let bandwidth = number(stream["bandwidth"]) ?? 0
+            var addresses: [String] = []
             for key in ["baseUrl", "base_url"] {
-                if let address = text(stream[key]),
-                   let url = httpsURL(address) { return url }
+                if let address = text(stream[key]) {
+                    addresses.append(address)
+                }
             }
             for backup in array(stream["backupUrl"] ?? stream["backup_url"]) {
-                if let address = backup as? String,
-                   let url = httpsURL(address) { return url }
+                if let address = backup as? String {
+                    addresses.append(address)
+                }
+            }
+            for address in addresses {
+                guard let url = httpsURL(address) else { continue }
+                do {
+                    _ = try await verified(
+                        url, expectedDurationMS: durationMS,
+                        declaredKbps: bandwidth > 0
+                            ? bandwidth / 1000 : nil)
+                    let kbps = bandwidth > 0
+                        ? Int(bandwidth / 1000) : nil
+                    return ResolvedStream(
+                        url: url, source: "bili",
+                        actualToken: token(
+                            forKbps: Double(kbps ?? 128)),
+                        kbps: kbps)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    lastError = error
+                }
             }
         }
-        throw miss("没有找到同一首歌")
+        throw lastError
     }
 
     private static func bilibiliDuration(_ value: String) -> Int? {
@@ -2059,13 +2780,7 @@ struct NativeSourceProvider {
             return nil
         }
         func markers(_ title: String) -> Set<String> {
-            let lowered = title.lowercased()
-            var found: Set<String> = []
-            if lowered.contains("live") || lowered.contains("现场") { found.insert("live") }
-            if lowered.contains("翻唱") || lowered.contains("cover") { found.insert("cover") }
-            if lowered.contains("伴奏") || lowered.contains("instrumental") { found.insert("backing") }
-            if lowered.contains("remix") || lowered.contains("混音") { found.insert("remix") }
-            return found
+            versionMarkerSet(title)
         }
         let wantMarkers = markers(cleanName)
         let gotMarkers = markers(candidate.name)
@@ -2157,6 +2872,10 @@ struct NativeSourceProvider {
         return String(transformed.map { traditionalToSimplified[$0] ?? $0 })
     }
 
+    static func normalizedIdentityTitle(_ value: String) -> String {
+        normalizedTitle(value)
+    }
+
     private static func normalizedTitle(_ value: String) -> String {
         let folded = Array(simplified(value))
         let lowered = String(folded).lowercased()
@@ -2232,6 +2951,9 @@ struct NativeSourceProvider {
             durationMS: Int(entry["durationMS"] ?? "") ?? 0)
     }
 
+    /// The settings-page check walks this line only: a
+    /// same-song rescue must never mask a dead line as
+    /// healthy.
     static func probe(line: NativeLine) async -> NativeLineProbeResult {
         guard NativeSourceConfig.current.isEnabled(line.rawValue) else {
             return NativeLineProbeResult(
@@ -2251,7 +2973,7 @@ struct NativeSourceProvider {
                     line: line, id: song.id, token: song.token,
                     mediaMid: nil, numericID: song.numericID, contentID: song.contentID,
                     name: song.name, artist: song.artist,
-                    durationMS: song.durationMS)
+                    durationMS: song.durationMS, nativeOnly: true)
             } catch {
                 // QQ/KuGou upstreams flap; a single retry separates
                 // a transient miss from a dead line.
@@ -2261,7 +2983,7 @@ struct NativeSourceProvider {
                     line: line, id: song.id, token: song.token,
                     mediaMid: nil, numericID: song.numericID, contentID: song.contentID,
                     name: song.name, artist: song.artist,
-                    durationMS: song.durationMS)
+                    durationMS: song.durationMS, nativeOnly: true)
             }
             return NativeLineProbeResult(
                 line: line, isReachable: true, milliseconds: elapsedMS())
@@ -2336,85 +3058,70 @@ struct NativeSourceProvider {
     /// stored one is already current or no mirror answered with a
     /// verified document. Checking never applies anything; the
     /// caller reminds the user and updates on their say-so.
-    static func availableConfigurationVersion() async -> Int? {
-        var best: Int?
-        for endpoint in updateEndpoints {
-            do {
-                let stamp = String(Int(Date().timeIntervalSince1970))
-                let url = try makeURL(endpoint, [("t", stamp)])
-                let envelope = try await fetchJSON(
-                    url, timeout: NativeSourceConfig.current.timeout("config", 6))
-                guard let candidate = LineConfigSignature
-                        .verifiedDocument(from: envelope),
-                      number(candidate["code"]) == 200,
-                      (candidate["ok"] as? Bool) == true,
-                      let raw = dict(candidate["config"]),
-                      let rawVersion = number(raw["version"]),
-                      rawVersion >= 0, rawVersion <= 100_000,
-                      rawVersion == rawVersion.rounded()
-                else { continue }
-                let version = Int(rawVersion)
-                if version > NativeSourceConfig.current.version {
-                    best = max(best ?? 0, version)
-                    break
+    private struct ConfigCandidate: @unchecked Sendable {
+        let version: Int
+        let document: [String: Any]
+    }
+
+    /// All mirrors race in parallel; the newest verified
+    /// document wins. Serial mirror walking paid a full
+    /// timeout per dead mirror before reaching a live one.
+    private static func fetchConfigCandidates() async -> [ConfigCandidate] {
+        let endpoints = updateEndpoints
+        return await withTaskGroup(of: ConfigCandidate?.self) { group in
+            for endpoint in endpoints {
+                group.addTask {
+                    do {
+                        let stamp = String(Int(Date().timeIntervalSince1970))
+                        let url = try makeURL(endpoint, [("t", stamp)])
+                        let envelope = try await fetchJSON(
+                            url, timeout: NativeSourceConfig.current.timeout("config", 6))
+                        // Only the signed payload is trusted; an
+                        // unsigned or tampered answer from any
+                        // mirror is skipped.
+                        guard let candidate = LineConfigSignature
+                                .verifiedDocument(from: envelope),
+                              number(candidate["code"]) == 200,
+                              (candidate["ok"] as? Bool) == true,
+                              !array(candidate["sources"]).isEmpty,
+                              let raw = dict(candidate["config"]),
+                              let rawVersion = number(raw["version"]),
+                              rawVersion >= 0, rawVersion <= 100_000,
+                              rawVersion == rawVersion.rounded()
+                        else { return nil }
+                        if let size = try? JSONSerialization
+                            .data(withJSONObject: candidate).count,
+                           size > 512 * 1024 { return nil }
+                        return ConfigCandidate(
+                            version: Int(rawVersion), document: candidate)
+                    } catch {
+                        return nil
+                    }
                 }
-            } catch { continue }
+            }
+            var out: [ConfigCandidate] = []
+            for await candidate in group {
+                if let candidate { out.append(candidate) }
+            }
+            return out
         }
-        return best
+    }
+
+    static func availableConfigurationVersion() async -> Int? {
+        let current = NativeSourceConfig.current.version
+        return await fetchConfigCandidates()
+            .map(\.version)
+            .filter { $0 > current }
+            .max()
     }
 
     private static func refreshConfigurationOnce() async throws -> NativeSourceUpdate {
-        var data: [String: Any]?
-        var bestVersion = NativeSourceConfig.current.version
-        var lastError: Error?
-        for endpoint in updateEndpoints {
-            do {
-                let stamp = String(Int(Date().timeIntervalSince1970))
-                let url = try makeURL(endpoint, [("t", stamp)])
-                let envelope = try await fetchJSON(url, timeout: NativeSourceConfig.current.timeout("config", 6))
-                // Only the signed payload is trusted; an unsigned
-                // or tampered answer from any mirror is skipped
-                // and the stored configuration stays in force.
-                guard let candidate = LineConfigSignature
-                    .verifiedDocument(from: envelope)
-                else { continue }
-                guard number(candidate["code"]) == 200,
-                      (candidate["ok"] as? Bool) == true,
-                      !array(candidate["sources"]).isEmpty
-                else { continue }
-                // A configuration is small; anything oversized is
-                // not one, whatever the mirror claims.
-                if let size = try? JSONSerialization.data(withJSONObject: candidate).count,
-                   size > 512 * 1024 { continue }
-                // An unversioned or implausibly versioned config
-                // object never overwrites the stored one.
-                guard let raw = dict(candidate["config"]),
-                      let rawVersion = number(raw["version"]),
-                      rawVersion >= 0, rawVersion <= 100_000,
-                      rawVersion == rawVersion.rounded()
-                else { continue }
-                let version = Int(rawVersion)
-                if version < NativeSourceConfig.current.version {
-                    continue
-                }
-                // A stale mirror answering with the stored version
-                // must not stop the search: a later mirror may
-                // already carry a newer configuration. Keep the
-                // best answer so far and stop only on a newer one.
-                if data == nil || version > bestVersion {
-                    data = candidate
-                    bestVersion = version
-                }
-                if version > NativeSourceConfig.current.version {
-                    break
-                }
-            } catch {
-                lastError = error
-            }
-        }
+        let candidates = await fetchConfigCandidates()
+            .filter { $0.version >= NativeSourceConfig.current.version }
+            .sorted { $0.version > $1.version }
+        let data = candidates.first?.document
         guard let data else {
-            if let lastError { throw lastError }
-            throw miss("更新服务没有返回可用配置")
+            throw miss("更新服务没有返回可用配置", kind: .upstream)
         }
         let lines = array(data["sources"]).compactMap { text($0) }
         guard !lines.isEmpty else { throw miss("更新服务没有返回线路配置") }
@@ -2480,25 +3187,107 @@ struct NativeSourceProvider {
         return URL(string: value)
     }
 
+    /// Every upstream request passes the per-host gate:
+    /// bounded concurrency so parallel races cannot trip
+    /// risk control, and a circuit breaker that cools a
+    /// host down after repeated upstream faults or a 429.
+    /// Song problems (403/404/preview) never count against
+    /// the host — the line is fine, the song is not there.
+    private static func gated<T>(
+        host: String?,
+        work: () async throws -> T
+    ) async throws -> T {
+        guard let host, !host.isEmpty else { return try await work() }
+        let limit = max(
+            NativeSourceConfig.current.number("hostConcurrency", 3), 1)
+        let deadline = Date().addingTimeInterval(3)
+        while true {
+            switch await HostGate.shared.tryAcquire(host: host, limit: limit) {
+            case .acquired:
+                do {
+                    let value = try await work()
+                    await HostGate.shared.release(host: host, outcome: .success)
+                    return value
+                } catch {
+                    await HostGate.shared.release(
+                        host: host,
+                        outcome: HostGate.Outcome(error: error))
+                    throw error
+                }
+            case .cooling:
+                throw miss("线路繁忙，稍后再试", kind: .busy)
+            case .full:
+                if Date() >= deadline {
+                    throw miss("线路繁忙，稍后再试", kind: .busy)
+                }
+                try await Task.sleep(nanoseconds: 60_000_000)
+            }
+        }
+    }
+
+    private static func classify(_ error: Error) -> Error {
+        if error is Failure || error is CancellationError { return error }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .timedOut:
+                return miss("网络超时，检查后重试", kind: .timeout)
+            case .cancelled:
+                return CancellationError()
+            default:
+                return miss("网络不给力，检查后重试", kind: .upstream)
+            }
+        }
+        return error
+    }
+
     private static func fetchData(
         _ url: URL, method: String = "GET",
         headers: [String: String] = [:], body: Data? = nil,
         timeout: TimeInterval = 4.5, allowErrorStatus: Bool = false
     ) async throws -> Data {
-        var request = URLRequest(url: url.httpsUpgraded, timeoutInterval: timeout)
-        request.httpMethod = method
-        request.httpBody = body
-        for (field, value) in headers {
-            request.setValue(value, forHTTPHeaderField: field)
+        try await gated(host: url.host) {
+            var request = URLRequest(url: url.httpsUpgraded, timeoutInterval: timeout)
+            request.httpMethod = method
+            request.httpBody = body
+            for (field, value) in headers {
+                request.setValue(value, forHTTPHeaderField: field)
+            }
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: request)
+            } catch {
+                throw classify(error)
+            }
+            guard data.count <= 4 * 1024 * 1024 else {
+                throw miss("上游返回数据过大", kind: .upstream)
+            }
+            if let http = response as? HTTPURLResponse,
+               !(200...299).contains(http.statusCode) {
+                switch http.statusCode {
+                case 429:
+                    let retryAfter = http.value(
+                        forHTTPHeaderField: "Retry-After")
+                        .flatMap(Double.init) ?? 20
+                    await HostGate.shared.recordRateLimited(
+                        host: url.host ?? "", retryAfter: retryAfter)
+                    throw miss("线路繁忙，稍后再试", kind: .rateLimited)
+                case 403, 404, 410:
+                    if !allowErrorStatus {
+                        throw miss(
+                            "上游返回 HTTP \(http.statusCode)",
+                            kind: .notFound)
+                    }
+                default:
+                    if !allowErrorStatus {
+                        throw miss(
+                            "上游返回 HTTP \(http.statusCode)",
+                            kind: .upstream)
+                    }
+                }
+            }
+            return data
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard data.count <= 4 * 1024 * 1024 else { throw miss("上游返回数据过大") }
-        if !allowErrorStatus,
-           let http = response as? HTTPURLResponse,
-           !(200...299).contains(http.statusCode) {
-            throw miss("上游返回 HTTP \(http.statusCode)")
-        }
-        return data
     }
 
     private static func fetchJSON(
@@ -2511,7 +3300,7 @@ struct NativeSourceProvider {
             timeout: timeout, allowErrorStatus: allowErrorStatus)
         guard let object = try? JSONSerialization.jsonObject(with: data),
               let dict = object as? [String: Any]
-        else { throw miss("上游返回了无法识别的数据") }
+        else { throw miss("上游返回了无法识别的数据", kind: .upstream) }
         return dict
     }
 
@@ -2521,9 +3310,208 @@ struct NativeSourceProvider {
     ) async throws -> String {
         let data = try await fetchData(url, headers: headers, timeout: timeout)
         guard let text = String(data: data, encoding: .utf8) else {
-            throw miss("上游返回了无法识别的数据")
+            throw miss("上游返回了无法识别的数据", kind: .upstream)
         }
         return text
+    }
+
+    /// Header-only request delegate: captures the response
+    /// (or the redirect target) and cancels before the body
+    /// downloads, so probing a stream costs one round trip,
+    /// not the song.
+    private final class HeaderProbe: NSObject, URLSessionDataDelegate,
+        @unchecked Sendable {
+        var continuation: CheckedContinuation<HTTPURLResponse, Error>?
+        var redirectLocation: String?
+        private var finished = false
+        private let lock = NSLock()
+
+        func finish(_ result: Result<HTTPURLResponse, Error>) {
+            lock.lock()
+            guard !finished else { lock.unlock(); return }
+            finished = true
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume(with: result)
+        }
+
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            redirectLocation = request.url?.absoluteString
+                ?? response.value(forHTTPHeaderField: "Location")
+            completionHandler(nil)
+        }
+
+        func urlSession(
+            _ session: URLSession, dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+        ) {
+            if let http = response as? HTTPURLResponse {
+                finish(.success(http))
+            } else {
+                finish(.failure(miss("上游返回异常", kind: .upstream)))
+            }
+            completionHandler(.cancel)
+        }
+
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask,
+            didCompleteWithError error: Error?
+        ) {
+            if let error {
+                let code = (error as? URLError)?.code
+                if code != .cancelled {
+                    finish(.failure(classify(error)))
+                }
+            }
+        }
+    }
+
+    private static func headerProbe(
+        _ url: URL, headers: [String: String],
+        method: String = "GET", timeout: TimeInterval
+    ) async throws -> (response: HTTPURLResponse, location: String?) {
+        try await gated(host: url.host) {
+            let probe = HeaderProbe()
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = timeout
+            let session = URLSession(
+                configuration: config, delegate: probe, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            var request = URLRequest(
+                url: url.httpsUpgraded, timeoutInterval: timeout)
+            request.httpMethod = method
+            for (field, value) in headers {
+                request.setValue(value, forHTTPHeaderField: field)
+            }
+            let response = try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<HTTPURLResponse, Error>) in
+                probe.continuation = continuation
+                session.dataTask(with: request).resume()
+            }
+            return (response, probe.redirectLocation)
+        }
+    }
+
+    /// The redirect target of an address that answers 302 to
+    /// the real stream, without downloading the stream.
+    private static func fetchRedirect(
+        _ url: URL, headers: [String: String] = [:],
+        timeout: TimeInterval = 6
+    ) async throws -> String {
+        let (response, location) = try await headerProbe(
+            url, headers: headers, timeout: timeout)
+        if let location, !location.isEmpty { return location }
+        if let header = response.value(forHTTPHeaderField: "Location"),
+           !header.isEmpty {
+            return header
+        }
+        switch response.statusCode {
+        case 429:
+            throw miss("线路繁忙，稍后再试", kind: .rateLimited)
+        case 403, 404, 410:
+            throw miss("解析线路没有给出播放地址", kind: .notFound)
+        default:
+            throw miss(
+                "上游返回 HTTP \(response.statusCode)", kind: .upstream)
+        }
+    }
+
+    /// Winner verification: before any address is declared
+    /// the winner, a two-byte range probe proves the CDN
+    /// actually serves it, and the total size proves it is
+    /// the full song by playable-length ratio. A dead winner
+    /// fails here, while the other candidates are still
+    /// racing, instead of failing in the player. On 403 the
+    /// probe retries with header variants (full Referer,
+    /// different UA, no Range) before giving up.
+    @discardableResult
+    private static func verified(
+        _ url: URL, expectedDurationMS: Int = 0,
+        declaredKbps: Double? = nil
+    ) async throws -> Double? {
+        if url.isFileURL { return nil }
+        let config = NativeSourceConfig.current
+        let timeout = Double(config.number("probeTimeoutMS", 3000)) / 1000
+        var headers = StreamCache.headers(for: url)
+        headers["Range"] = "bytes=0-1"
+        var lastError: Error = miss("播放地址验活失败", kind: .upstream)
+        for variant in 0..<3 {
+            do {
+                let (response, _) = try await headerProbe(
+                    url, headers: headers,
+                    method: variant == 2 ? "HEAD" : "GET",
+                    timeout: timeout)
+                switch response.statusCode {
+                case 200, 206:
+                    var total: Double?
+                    if let range = response.value(
+                        forHTTPHeaderField: "Content-Range"),
+                       let slash = range.lastIndex(of: "/"),
+                       let parsed = Double(
+                        range[range.index(after: slash)...]) {
+                        total = parsed
+                    } else if response.expectedContentLength > 0,
+                              response.statusCode == 200 {
+                        total = Double(response.expectedContentLength)
+                    }
+                    if isPreview(
+                        bytes: total, streamDurationMS: nil,
+                        expectedDurationMS: expectedDurationMS,
+                        declaredKbps: declaredKbps) {
+                        throw miss("解析线路只给了试听片段", kind: .preview)
+                    }
+                    return total
+                case 403:
+                    lastError = miss("播放地址被拒绝", kind: .notFound)
+                    // Header variants: another UA, then a
+                    // plain HEAD with no Range at all.
+                    if variant == 0 {
+                        headers["User-Agent"] =
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+                        if let host = url.host {
+                            headers["Referer"] = "https://\(host)/"
+                        }
+                    } else if variant == 1 {
+                        headers.removeValue(forKey: "Range")
+                    }
+                    continue
+                case 404, 410, 416:
+                    throw miss("播放地址已失效", kind: .notFound)
+                case 429:
+                    throw miss("线路繁忙，稍后再试", kind: .rateLimited)
+                default:
+                    throw miss(
+                        "播放地址验活失败（\(response.statusCode)）",
+                        kind: .upstream)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if isDeterministic(error)
+                    && failureKind(error) != .notFound {
+                    throw error
+                }
+                lastError = error
+                if failureKind(error) == .notFound, variant < 2 {
+                    if variant == 0 {
+                        headers["User-Agent"] =
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+                    } else {
+                        headers.removeValue(forKey: "Range")
+                    }
+                    continue
+                }
+                throw error
+            }
+        }
+        throw lastError
     }
 
     private static func dict(_ value: Any?) -> [String: Any]? {
@@ -2551,62 +3539,321 @@ struct NativeSourceProvider {
     }
 }
 
-/// Fifteen minutes of resolved addresses, persisted across
-/// launches: a repeat play skips the lines entirely, and an
-/// address never outlives the window it was issued for.
+/// Per-host concurrency limit and circuit breaker, at
+/// line x upstream granularity. Repeated upstream faults
+/// (5xx, timeouts, network) or a 429 cool the host down so
+/// races route around it instead of hammering it; a success
+/// resets the count, and a manual tap clears all cooldowns.
+/// Song problems never count: a missing song says nothing
+/// about the host's health.
+actor HostGate {
+    static let shared = HostGate()
+
+    enum Acquire { case acquired, full, cooling }
+    enum Outcome {
+        case success, upstreamFault, neutral
+        init(error: Error) {
+            if let failure = error as? NativeSourceProvider.Failure {
+                self = failure.kind.countsAgainstLine
+                    ? .upstreamFault : .neutral
+            } else if error is CancellationError {
+                self = .neutral
+            } else {
+                self = .upstreamFault
+            }
+        }
+    }
+
+    private var inFlight: [String: Int] = [:]
+    private var failures: [String: Int] = [:]
+    private var cooldownUntil: [String: Date] = [:]
+
+    func tryAcquire(host: String, limit: Int) -> Acquire {
+        if let until = cooldownUntil[host], until > Date() {
+            return .cooling
+        }
+        let current = inFlight[host] ?? 0
+        guard current < limit else { return .full }
+        inFlight[host] = current + 1
+        return .acquired
+    }
+
+    func release(host: String, outcome: Outcome) {
+        inFlight[host] = max((inFlight[host] ?? 1) - 1, 0)
+        switch outcome {
+        case .success:
+            failures[host] = 0
+        case .upstreamFault:
+            let count = (failures[host] ?? 0) + 1
+            failures[host] = count
+            if count >= 4 {
+                // Escalating cooldown, capped: a dead host
+                // stops eating race slots, a recovered one
+                // returns on its own.
+                let seconds = min(Double(count) * 4, 60)
+                cooldownUntil[host] = Date().addingTimeInterval(seconds)
+                failures[host] = 0
+            }
+        case .neutral:
+            break
+        }
+    }
+
+    func coolDown(host: String, seconds: Double) {
+        guard !host.isEmpty else { return }
+        let capped = min(max(seconds, 5), 120)
+        cooldownUntil[host] = Date().addingTimeInterval(capped)
+    }
+
+    private var rateLimitedAt: [String: Date] = [:]
+
+    /// Intermittent risk control answers 429 for one song /
+    /// tier and succeeds seconds later, so the first 429
+    /// does not cool the host — the caller's spaced retry
+    /// must be allowed through. A second 429 inside half a
+    /// minute is real limiting and cools the host down.
+    func recordRateLimited(host: String, retryAfter: Double) {
+        guard !host.isEmpty else { return }
+        let now = Date()
+        if let last = rateLimitedAt[host],
+           now.timeIntervalSince(last) < 30 {
+            coolDown(host: host, seconds: retryAfter)
+            rateLimitedAt[host] = nil
+        } else {
+            rateLimitedAt[host] = now
+        }
+    }
+
+    func clearCooldowns() {
+        cooldownUntil = [:]
+        failures = [:]
+        rateLimitedAt = [:]
+    }
+}
+
+/// Song identity memory: which handle each catalog files
+/// this recording under, learned from strict matches and
+/// kept for days. A repeat play resolves the known handles
+/// directly instead of re-searching every catalog.
+actor IdentityCache {
+    static let shared = IdentityCache()
+    private static let defaultsKey = "nativeIdentityCache.v1"
+    private static let lifetime: TimeInterval = 7 * 24 * 3600
+    private static let capacity = 500
+
+    private struct Stored: Codable {
+        var songs: [Song]
+        var expiry: Date
+        var lastAccess: Date
+    }
+
+    private var entries: [String: Stored] = [:]
+    private var loaded = false
+
+    private func loadIfNeeded() {
+        guard !loaded else { return }
+        loaded = true
+        guard let data = UserDefaults.standard.data(
+            forKey: Self.defaultsKey),
+              let stored = try? JSONDecoder().decode(
+                [String: Stored].self, from: data)
+        else { return }
+        let now = Date()
+        entries = stored.filter { $0.value.expiry > now }
+    }
+
+    private func persist() {
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+
+    private func identityKey(name: String, artist: String, durationMS: Int) -> String {
+        // Duration bucketed to 10 s: catalogs disagree by a
+        // few seconds on the same recording.
+        let bucket = durationMS > 0 ? (durationMS / 10_000) * 10 : 0
+        return [
+            NativeSourceProvider.normalizedIdentityTitle(name),
+            NativeSourceProvider.normalizedIdentityTitle(artist),
+            String(bucket),
+        ].joined(separator: "|")
+    }
+
+    func lookup(name: String, artist: String, durationMS: Int) -> [Song] {
+        loadIfNeeded()
+        let key = identityKey(name: name, artist: artist, durationMS: durationMS)
+        guard var entry = entries[key], entry.expiry > Date() else {
+            if entries[key] != nil {
+                entries[key] = nil
+                persist()
+            }
+            return []
+        }
+        entry.lastAccess = Date()
+        entries[key] = entry
+        return entry.songs
+    }
+
+    func remember(
+        name: String, artist: String, durationMS: Int, songs: [Song]
+    ) {
+        guard !songs.isEmpty else { return }
+        loadIfNeeded()
+        let key = identityKey(name: name, artist: artist, durationMS: durationMS)
+        var merged = entries[key]?.songs ?? []
+        for song in songs
+        where !merged.contains(where: {
+            $0.platform == song.platform && $0.handle == song.handle
+        }) {
+            merged.append(song)
+        }
+        entries[key] = Stored(
+            songs: Array(merged.prefix(8)),
+            expiry: Date().addingTimeInterval(Self.lifetime),
+            lastAccess: Date())
+        if entries.count > Self.capacity {
+            let sorted = entries.sorted {
+                $0.value.lastAccess < $1.value.lastAccess
+            }
+            for (oldKey, _) in sorted.prefix(
+                entries.count - Self.capacity) {
+                entries[oldKey] = nil
+            }
+        }
+        persist()
+    }
+}
+
+/// Resolved addresses, persisted across launches, keyed by
+/// requested and actual tier, LRU-bounded, and invalidated
+/// wholesale when the line configuration version moves —
+/// addresses issued under old routes must not outlive them.
+/// Deterministic failures are negative-cached briefly.
 private actor NativeSourceCache {
     static let shared = NativeSourceCache()
-    private static var lifetime: TimeInterval { Double(NativeSourceConfig.current.cacheMinutes) * 60 }
-    private static let defaultsKey = "nativeSourceCache.v1"
+    private static var lifetime: TimeInterval {
+        Double(NativeSourceConfig.current.cacheMinutes) * 60
+    }
+    private static let negativeLifetime: TimeInterval = 10 * 60
+    private static let capacity = 200
+    private static let defaultsKey = "nativeSourceCache.v2"
 
     private struct Stored: Codable {
         let url: String
-        let quality: String?
+        let source: String
+        let actualToken: String
+        let kbps: Int?
+        let configVersion: Int
         let expiry: Date
+        var lastAccess: Date
     }
 
-    private var entries: [String: (url: URL, expiry: Date)] = [:]
+    private var entries: [String: Stored] = [:]
+    private var negative: [String: (message: String, expiry: Date)] = [:]
     private var loaded = false
 
     private func loadIfNeeded() {
         guard !loaded else { return }
         loaded = true
         guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-              let stored = try? JSONDecoder().decode([String: Stored].self, from: data)
+              let stored = try? JSONDecoder().decode(
+                [String: Stored].self, from: data)
         else { return }
         let now = Date()
-        for (key, value) in stored where value.expiry > now {
-            guard let url = URL(string: value.url) else { continue }
-entries[key] = (url, value.expiry)
+        let version = NativeSourceConfig.current.version
+        entries = stored.filter {
+            $0.value.expiry > now && $0.value.configVersion == version
         }
     }
 
     private func persist() {
-        let stored = entries.mapValues {
-            Stored(url: $0.url.absoluteString, quality: nil, expiry: $0.expiry)
-        }
-        if let data = try? JSONEncoder().encode(stored) {
+        if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: Self.defaultsKey)
         }
     }
 
-    func value(for key: String) -> URL? {
+    func value(for key: String) -> ResolvedStream? {
         loadIfNeeded()
-        guard let entry = entries[key] else { return nil }
-        if entry.expiry > Date() { return entry.url }
-        entries[key] = nil
+        guard var entry = entries[key] else { return nil }
+        guard entry.expiry > Date(),
+              entry.configVersion == NativeSourceConfig.current.version,
+              let url = URL(string: entry.url)
+        else {
+            entries[key] = nil
+            persist()
+            return nil
+        }
+        entry.lastAccess = Date()
+        entries[key] = entry
+        return ResolvedStream(
+            url: url, source: entry.source,
+            actualToken: entry.actualToken, kbps: entry.kbps)
+    }
+
+    func store(_ stream: ResolvedStream, for key: String) {
+        loadIfNeeded()
+        let now = Date()
+        entries[key] = Stored(
+            url: stream.url.absoluteString,
+            source: stream.source,
+            actualToken: stream.actualToken,
+            kbps: stream.kbps,
+            configVersion: NativeSourceConfig.current.version,
+            expiry: now.addingTimeInterval(Self.lifetime),
+            lastAccess: now)
+        negative[key] = nil
+        if entries.count > Self.capacity {
+            entries = entries.filter { $0.value.expiry > now }
+        }
+        if entries.count > Self.capacity {
+            let sorted = entries.sorted {
+                $0.value.lastAccess < $1.value.lastAccess
+            }
+            for (oldKey, _) in sorted.prefix(
+                entries.count - Self.capacity) {
+                entries[oldKey] = nil
+            }
+        }
         persist()
+    }
+
+    func remove(for key: String) {
+        loadIfNeeded()
+        if entries.removeValue(forKey: key) != nil { persist() }
+    }
+
+    /// Drop every cached address for one song, all tiers.
+    func removeMatching(
+        line: String?, id: String?, name: String, artist: String,
+        durationSeconds: Int
+    ) {
+        loadIfNeeded()
+        let suffix = "|\(name)|\(artist)|\(durationSeconds)"
+        let prefix = "\(line ?? "cross")|\(id ?? "")|"
+        let before = entries.count
+        entries = entries.filter { key, _ in
+            !(key.hasSuffix(suffix) && key.hasPrefix(prefix))
+        }
+        negative = negative.filter { key, _ in
+            !(key.hasSuffix(suffix) && key.hasPrefix(prefix))
+        }
+        if entries.count != before { persist() }
+    }
+
+    func negative(for key: String) -> String? {
+        guard let entry = negative[key] else { return nil }
+        if entry.expiry > Date() { return entry.message }
+        negative[key] = nil
         return nil
     }
 
-    func store(_ url: URL, for key: String) {
-        loadIfNeeded()
-        let now = Date()
-        if entries.count > 200 {
-            entries = entries.filter { $0.value.expiry > now }
-        }
-        entries[key] = (url, now.addingTimeInterval(Self.lifetime))
-        persist()
+    func storeNegative(_ message: String, for key: String) {
+        negative[key] = (
+            message, Date().addingTimeInterval(Self.negativeLifetime))
+    }
+
+    func clearNegative() {
+        negative = [:]
     }
 }
 

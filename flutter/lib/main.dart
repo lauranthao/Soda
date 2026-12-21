@@ -35,7 +35,7 @@ part 'soda30_pages.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 148;
+const sodaBuild = 149;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -289,8 +289,19 @@ class SmartAudioEngine {
   static List<Quality> qualityLadder(Quality picked) =>
       Quality.values.sublist(picked.index);
 
+  /// Fallback ladder with duplicate requests removed:
+  /// master / Hi-Res / lossless ask the lines for the same
+  /// stream, so one lossless-group attempt, then 320k,
+  /// then 128k.
+  static List<Quality> fallbackLadder(Quality picked) =>
+      picked.isLossless
+          ? [picked, Quality.high, Quality.standard]
+          : qualityLadder(picked);
+
   static Quality recoveryQuality(Quality picked, int attempt) {
-    final ladder = qualityLadder(picked);
+    // Second recovery jumps straight to 320k instead of
+    // re-asking for the same lossless stream twice more.
+    final ladder = fallbackLadder(picked);
     final step = attempt - 1;
     return ladder[step < 0 ? 0 : (step >= ladder.length ? ladder.length - 1 : step)];
   }
@@ -332,6 +343,27 @@ class ApiException implements Exception {
   bool get isConnectivity =>
       kind == ApiErrorKind.timeout || kind == ApiErrorKind.network;
 
+  @override
+  String toString() => message;
+}
+
+/// A resolved stream with what it actually is: source
+/// route, real tier, bitrate when known. The badge shows
+/// the actual tier, never the requested one.
+class ResolvedStream {
+  const ResolvedStream(this.url, this.source, this.actualQuality,
+      {this.kbps});
+  final String url;
+  final String source;
+  final Quality actualQuality;
+  final int? kbps;
+}
+
+/// A deterministic refusal (preview, not carried): never
+/// retried, and never counted against the line's health.
+class DeterministicException implements Exception {
+  const DeterministicException(this.message);
+  final String message;
   @override
   String toString() => message;
 }
@@ -400,7 +432,76 @@ class Api {
     }
   }
 
+  // Per-host concurrency limit + circuit breaker: parallel
+  // races must not trip risk control, and a host answering
+  // 429 / repeated 5xx cools down while races route around
+  // it. Song problems (403/404) never count against a host.
+  static final _hostInFlight = <String, int>{};
+  static final _hostFailures = <String, int>{};
+  static final _hostCooldownUntil = <String, DateTime>{};
+
+  static Future<T> _gated<T>(Uri url, Future<T> Function() work) async {
+    final host = url.host;
+    if (host.isEmpty) return work();
+    final deadline = DateTime.now().add(const Duration(seconds: 3));
+    while (true) {
+      final until = _hostCooldownUntil[host];
+      if (until != null && until.isAfter(DateTime.now())) {
+        throw const ApiException(ApiErrorKind.http, '线路繁忙，稍后再试',
+            statusCode: 429);
+      }
+      final current = _hostInFlight[host] ?? 0;
+      if (current < 3) {
+        _hostInFlight[host] = current + 1;
+        break;
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw const ApiException(ApiErrorKind.http, '线路繁忙，稍后再试',
+            statusCode: 429);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    }
+    try {
+      final value = await work();
+      _hostFailures[host] = 0;
+      return value;
+    } on ApiException catch (e) {
+      final code = e.statusCode ?? 0;
+      if (code == 429) {
+        _hostCooldownUntil[host] =
+            DateTime.now().add(const Duration(seconds: 20));
+      } else if (code >= 500 || e.isConnectivity) {
+        final count = (_hostFailures[host] ?? 0) + 1;
+        _hostFailures[host] = count;
+        if (count >= 4) {
+          _hostCooldownUntil[host] = DateTime.now()
+              .add(Duration(seconds: count * 4 > 60 ? 60 : count * 4));
+          _hostFailures[host] = 0;
+        }
+      }
+      rethrow;
+    } finally {
+      _hostInFlight[host] = ((_hostInFlight[host] ?? 1) - 1).clamp(0, 99);
+    }
+  }
+
+  /// A manual tap clears failure memory.
+  static void clearFailureMemory() {
+    _hostCooldownUntil.clear();
+    _hostFailures.clear();
+  }
+
   static Future<String> _text(
+    Uri url, {
+    Map<String, String>? headers,
+    String method = 'GET',
+    Object? body,
+    Duration timeout = const Duration(seconds: 6),
+  }) =>
+      _gated(url, () => _textInner(url,
+          headers: headers, method: method, body: body, timeout: timeout));
+
+  static Future<String> _textInner(
     Uri url, {
     Map<String, String>? headers,
     String method = 'GET',
@@ -622,39 +723,58 @@ class Api {
 
   // ------------------------------ resolve --------------------------------
 
-  /// Native line first; on any miss the same recording is searched
-  /// on every catalog with strict identity rules, so one dead line
-  /// never strands a song that exists elsewhere.
-  static Future<String> resolve(Song song, Quality quality) async {
+  /// Native and same-song lines hedge in parallel for
+  /// every platform; one total budget bounds the whole
+  /// resolve, and concurrent resolves of the same song at
+  /// the same tier share one in-flight task.
+  static final _inFlight = <String, Future<ResolvedStream>>{};
+
+  static Future<String> resolve(Song song, Quality quality) async =>
+      (await resolveDetailed(song, quality)).url;
+
+  static Future<ResolvedStream> resolveDetailed(
+      Song song, Quality quality) {
     if (song.localPath != null && File(song.localPath!).existsSync()) {
-      return song.localPath!;
+      return Future.value(
+          ResolvedStream(song.localPath!, 'local', quality));
     }
-    try {
-      return await _nativeResolve(song, quality);
-    } catch (nativeError) {
-      try {
-        return await _crossResolve(song, quality);
-      } catch (_) {
-        throw Exception('换条线路播：$nativeError');
-      }
-    }
+    final key = '${song.id}|${quality.name}';
+    final existing = _inFlight[key];
+    if (existing != null) return existing;
+    final future = _hedged(
+      () => _nativeResolve(song, quality),
+      () => _crossResolve(song, quality),
+      delay: const Duration(milliseconds: 400),
+    ).timeout(const Duration(seconds: 15),
+        onTimeout: () => throw Exception('解析超时，换条线路试试'));
+    _inFlight[key] = future;
+    future.then((_) {
+      if (identical(_inFlight[key], future)) _inFlight.remove(key);
+    }, onError: (_) {
+      if (identical(_inFlight[key], future)) _inFlight.remove(key);
+    });
+    return future;
   }
 
-  static Future<String> _nativeResolve(Song song, Quality quality) {
+  static Future<ResolvedStream> _nativeResolve(Song song, Quality quality) {
     switch (song.line) {
       case Line.one:
         return _resolveWy(song.handle, quality, song.durationMS);
       case Line.two:
         return _resolveQq(song, quality);
       case Line.three:
-        return _hedged(
-          () => _parser(
-            'kg',
-            song.handle,
-            quality == Quality.master ? 'jymaster' : 'lossless',
-          ),
-          () => _parser('kg', song.handle, 'exhigh'),
-        );
+        final levels = quality == Quality.master
+            ? ['jymaster', 'lossless', 'exhigh', 'standard']
+            : quality == Quality.standard
+                ? ['standard']
+                : quality == Quality.high
+                    ? ['exhigh', 'hq', 'standard']
+                    : ['lossless', 'exhigh', 'hq', 'standard'];
+        return _hedgedChain([
+          for (final level in levels)
+            () => _parser('kg', song.handle, level,
+                durationMS: song.durationMS),
+        ]);
       case Line.local:
         throw Exception('本地文件不存在');
     }
@@ -662,15 +782,15 @@ class Api {
 
   /// First success wins; the second attempt starts after a short
   /// hedge so quality preference survives a slow first line.
-  static Future<String> _hedged(
-    Future<String> Function() first,
-    Future<String> Function() second, {
+  static Future<ResolvedStream> _hedged(
+    Future<ResolvedStream> Function() first,
+    Future<ResolvedStream> Function() second, {
     Duration delay = const Duration(milliseconds: 600),
   }) {
-    final completer = Completer<String>();
+    final completer = Completer<ResolvedStream>();
     var pending = 2;
     Object? lastError;
-    void run(Future<String> Function() attempt) {
+    void run(Future<ResolvedStream> Function() attempt) {
       attempt().then((value) {
         if (!completer.isCompleted) completer.complete(value);
       }).catchError((Object e) {
@@ -689,11 +809,47 @@ class Api {
     return completer.future;
   }
 
-  static Future<String> _raceFirst(
-    List<Future<String> Function()> attempts,
+  static Future<ResolvedStream> _hedgedChain(
+    List<Future<ResolvedStream> Function()> attempts, {
+    Duration delay = const Duration(milliseconds: 600),
+  }) {
+    if (attempts.isEmpty) throw Exception('没有可用的解析线路');
+    if (attempts.length == 1) return attempts.first();
+    final completer = Completer<ResolvedStream>();
+    var started = 0;
+    var finished = 0;
+    Object? lastError;
+    void startNext() {
+      if (started >= attempts.length || completer.isCompleted) return;
+      final attempt = attempts[started++];
+      attempt().then((value) {
+        if (!completer.isCompleted) completer.complete(value);
+      }).catchError((Object e) {
+        lastError = e;
+        finished++;
+        // A fast refusal hands over to the backup at once
+        // instead of waiting out the stagger.
+        startNext();
+        if (finished >= attempts.length && !completer.isCompleted) {
+          completer.completeError(lastError ?? Exception('解析失败'));
+        }
+      });
+    }
+
+    startNext();
+    for (var i = 1; i < attempts.length; i++) {
+      Future<void>.delayed(delay * i, () {
+        if (started == i) startNext();
+      });
+    }
+    return completer.future;
+  }
+
+  static Future<ResolvedStream> _raceFirst(
+    List<Future<ResolvedStream> Function()> attempts,
   ) {
     if (attempts.isEmpty) throw Exception('没有可用的解析线路');
-    final completer = Completer<String>();
+    final completer = Completer<ResolvedStream>();
     var pending = attempts.length;
     Object? lastError;
     for (final attempt in attempts) {
@@ -710,37 +866,234 @@ class Api {
     return completer.future;
   }
 
-  static Future<String> _resolveWy(
+  /// One preview rule for every line, by playable-length
+  /// ratio first; a low-bitrate full song passes.
+  @visibleForTesting
+  static bool isPreview({
+    double? bytes,
+    int? streamDurationMS,
+    required int expectedDurationMS,
+    double? declaredKbps,
+  }) {
+    if (expectedDurationMS <= 0) return false;
+    if (streamDurationMS != null &&
+        streamDurationMS > 0 &&
+        streamDurationMS < expectedDurationMS * 0.8) {
+      return true;
+    }
+    if (bytes == null || bytes <= 0) return false;
+    final impliedKbps = bytes * 8 / expectedDurationMS;
+    if (declaredKbps != null && declaredKbps > 0 && declaredKbps <= 320) {
+      return impliedKbps / declaredKbps < 0.75;
+    }
+    return impliedKbps < 40;
+  }
+
+  /// Size floor per level: routes without a duration field
+  /// still cannot pass a preview stub off as lossless.
+  @visibleForTesting
+  static bool belowLevelFloor({
+    double? bytes,
+    int? streamDurationMS,
+    required int expectedDurationMS,
+    required String level,
+  }) {
+    final floor = switch (level) {
+      'lossless' || 'jymaster' => 256.0,
+      'exhigh' || 'hq' => 96.0,
+      _ => 0.0,
+    };
+    if (floor == 0 || bytes == null || bytes <= 0) return false;
+    final referenceMS =
+        expectedDurationMS > 0 ? expectedDurationMS : (streamDurationMS ?? 0);
+    if (referenceMS <= 0) return false;
+    return bytes * 8 / referenceMS < floor;
+  }
+
+  static Quality _qualityForKbps(double kbps) =>
+      kbps >= 900 ? Quality.lossless : kbps >= 256 ? Quality.high : Quality.standard;
+
+  static Map<String, String> _cdnHeaders(Uri url) {
+    final host = url.host;
+    final headers = <String, String>{
+      'User-Agent':
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+    };
+    if (host.contains('126.net') || host.contains('music.163')) {
+      headers['Referer'] = 'https://music.163.com/';
+    } else if (host.contains('qq.com') || host.contains('gtimg.cn')) {
+      headers['Referer'] = 'https://y.qq.com/';
+    } else if (host.contains('kugou')) {
+      headers['Referer'] = 'https://www.kugou.com/';
+    } else if (host.contains('kuwo')) {
+      headers['Referer'] = 'https://www.kuwo.cn/';
+    } else if (host.contains('migu')) {
+      headers['Referer'] = 'https://music.migu.cn/';
+    } else if (host.contains('douyin') || host.contains('byteimg')) {
+      headers['Referer'] = 'https://www.douyin.com/';
+    } else if (host.contains('bilivideo')) {
+      headers['Referer'] = 'https://www.bilibili.com/';
+    } else if (host.isNotEmpty) {
+      headers['Referer'] = 'https://$host/';
+    }
+    return headers;
+  }
+
+  /// Winner verification: a two-byte range probe proves the
+  /// CDN serves the address and its size proves the full
+  /// song, before the address is declared the winner. On
+  /// 403, header variants retry before giving up.
+  static Future<double?> _verified(
+    String address, {
+    int expectedDurationMS = 0,
+    double? declaredKbps,
+  }) async {
+    final url = Uri.parse(address);
+    var headers = _cdnHeaders(url)..['Range'] = 'bytes=0-1';
+    Object? last;
+    for (var variant = 0; variant < 3; variant++) {
+      final client = _newClient();
+      try {
+        final req = http.Request(variant == 2 ? 'HEAD' : 'GET', url)
+          ..headers.addAll(headers)
+          ..followRedirects = true;
+        final res = await _gated(
+          url,
+          () => client.send(req).timeout(const Duration(seconds: 3)),
+        );
+        await res.stream.drain<void>().catchError((_) {});
+        if (res.statusCode == 200 || res.statusCode == 206) {
+          double? total;
+          final range = res.headers['content-range'];
+          if (range != null && range.contains('/')) {
+            total = double.tryParse(range.split('/').last);
+          } else if (res.statusCode == 200 &&
+              (res.contentLength ?? 0) > 0) {
+            total = res.contentLength!.toDouble();
+          }
+          if (isPreview(
+            bytes: total,
+            expectedDurationMS: expectedDurationMS,
+            declaredKbps: declaredKbps,
+          )) {
+            throw const DeterministicException('解析线路只给了试听片段');
+          }
+          return total;
+        }
+        if (res.statusCode == 403 && variant < 2) {
+          last = const DeterministicException('播放地址被拒绝');
+          if (variant == 0) {
+            headers = _cdnHeaders(url)
+              ..['Range'] = 'bytes=0-1'
+              ..['User-Agent'] =
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+              ..['Referer'] = 'https://${url.host}/';
+          } else {
+            headers = _cdnHeaders(url);
+          }
+          continue;
+        }
+        if (res.statusCode == 404 ||
+            res.statusCode == 410 ||
+            res.statusCode == 416) {
+          throw const DeterministicException('播放地址已失效');
+        }
+        throw ApiException(
+            ApiErrorKind.http, '播放地址验活失败（${res.statusCode}）',
+            statusCode: res.statusCode);
+      } on DeterministicException {
+        rethrow;
+      } catch (e) {
+        last = e;
+        if (variant == 2) rethrow;
+      } finally {
+        client.close();
+      }
+    }
+    throw last ?? Exception('播放地址验活失败');
+  }
+
+  /// Mainland parser first, meting backup (320k ceiling,
+  /// hedged behind as an explicit downgrade), the blocked
+  /// mirror last.
+  static Future<ResolvedStream> _resolveWy(
     String id,
     Quality quality,
     int durationMS,
   ) {
-    Future<String> parser() => _parser(
+    Future<ResolvedStream> parser() => _parser(
           'wy',
           id,
           quality == Quality.master ? 'jymaster' : 'lossless',
+          durationMS: durationMS,
         );
-    Future<String> mirror() => _mirrorWy(id, quality, durationMS);
-    if (quality.isLossless) {
-      // The parser returns previews for many paid songs at every
-      // level; the mirror ladder behind it gives the full stream.
+    if (quality == Quality.master) {
       return _hedged(
         parser,
         () => _raceFirst([
-          () => _parser('wy', id, 'lossless'),
-          mirror,
+          () => _parser('wy', id, 'lossless', durationMS: durationMS),
+          () => _metingWy(id, durationMS),
+          () => _mirrorWy(id, quality, durationMS),
         ]),
       );
     }
-    return _hedged(mirror, parser,
-        delay: const Duration(milliseconds: 450));
+    return _hedgedChain([
+      parser,
+      () => _metingWy(id, durationMS),
+      () => _mirrorWy(id, quality, durationMS),
+    ], delay: const Duration(milliseconds: 450));
   }
 
-  static Future<String> _mirrorWy(
+  /// Backup line: 302 straight to the official CDN, full
+  /// 320k stream (verified 2026-12-21).
+  static Future<ResolvedStream> _metingWy(
+      String id, int durationMS) async {
+    final url = Uri.parse(
+            Api.ep('meting', 'https://api.qijieya.cn/meting/'))
+        .replace(queryParameters: {
+      'server': 'netease',
+      'type': 'url',
+      'id': id,
+    });
+    final client = _newClient();
+    try {
+      final req = http.Request('GET', url)
+        ..headers.addAll(const {
+          'User-Agent':
+              'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+          'Referer': 'https://api.qijieya.cn/',
+        })
+        ..followRedirects = false;
+      final res = await _gated(
+        url,
+        () => client.send(req).timeout(const Duration(seconds: 6)),
+      );
+      await res.stream.drain<void>().catchError((_) {});
+      final location = res.headers['location'];
+      if (location == null || location.isEmpty) {
+        throw const DeterministicException('解析线路没有给出播放地址');
+      }
+      final address = location.replaceFirst('http://', 'https://');
+      final total =
+          await _verified(address, expectedDurationMS: durationMS);
+      final kbps = durationMS > 0 && (total ?? 0) > 0
+          ? (total! * 8 / durationMS).round()
+          : 320;
+      return ResolvedStream(
+          address, 'meting', _qualityForKbps(kbps.toDouble()),
+          kbps: kbps);
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Tier ladder races in parallel; deterministic refusals
+  /// are never serially retried.
+  static Future<ResolvedStream> _mirrorWy(
     String id,
     Quality quality,
     int durationMS,
-  ) async {
+  ) {
     final wanted = switch (quality) {
       Quality.master || Quality.hires || Quality.lossless => '999',
       Quality.high => '320',
@@ -752,52 +1105,76 @@ class Api {
         ladder.add(br);
       }
     }
-    Object? last;
-    for (final br in ladder) {
-      for (var attempt = 0; attempt < 2; attempt++) {
-        try {
-          final url = Uri.parse(Api.ep('mirror','https://music-api.gdstudio.xyz/api.php'))
-              .replace(queryParameters: {
+    return _raceFirst([
+      for (final br in ladder)
+        () async {
+          final url =
+              Uri.parse(Api.ep('mirror', 'https://music-api.gdstudio.xyz/api.php'))
+                  .replace(queryParameters: {
             'types': 'url',
             'source': 'netease',
             'id': id,
             'br': br,
           });
           final json = _m(
-            await _json(url, timeout: const Duration(seconds: 8)),
+            await _json(url, timeout: const Duration(seconds: 3)),
           );
           final address = _s(json['url']);
           final rate = _i(json['br']);
           final size = _i(json['size']);
           if (address.isEmpty || rate < 96) {
-            throw Exception('解析线路没有给出播放地址');
+            throw const DeterministicException('解析线路没有给出播放地址');
           }
-          if (durationMS > 0 && size > 0 && size * 8 / durationMS < 80) {
-            throw Exception('解析线路只给了试听片段');
+          if (isPreview(
+            bytes: size > 0 ? size.toDouble() : null,
+            expectedDurationMS: durationMS,
+            declaredKbps: rate.toDouble(),
+          )) {
+            throw const DeterministicException('解析线路只给了试听片段');
           }
-          return address.replaceFirst('http://', 'https://');
-        } catch (e) {
-          last = e;
-          if (attempt == 0) {
-            await Future.delayed(const Duration(milliseconds: 300));
-          }
-        }
-      }
-    }
-    throw Exception('$last');
+          final resolved = address.replaceFirst('http://', 'https://');
+          await _verified(resolved,
+              expectedDurationMS: durationMS,
+              declaredKbps: rate.toDouble());
+          return ResolvedStream(
+              resolved, 'mirror', _qualityForKbps(rate.toDouble()),
+              kbps: rate);
+        },
+    ]);
   }
 
-  static int _parseDurationMS(String text) {
+  /// Durations arrive as "5分19秒", "05:19" or plain seconds.
+  @visibleForTesting
+  static int parseDurationMS(String text) {
+    final trimmed = text.trim();
+    if (trimmed.contains(':')) {
+      final parts =
+          trimmed.split(':').map(double.tryParse).toList();
+      if (parts.length == 2 || parts.length == 3) {
+        var seconds = 0.0;
+        for (final part in parts) {
+          if (part == null) return 0;
+          seconds = seconds * 60 + part;
+        }
+        return (seconds * 1000).round();
+      }
+      return 0;
+    }
     var seconds = 0;
-    for (final m in RegExp(r'(\d+)\s*(时|分|秒)').allMatches(text)) {
+    var found = false;
+    for (final m in RegExp(r'(\d+)\s*(时|分|秒)').allMatches(trimmed)) {
       final value = int.parse(m.group(1)!);
       seconds += switch (m.group(2)) {
         '时' => value * 3600,
         '分' => value * 60,
         _ => value,
       };
+      found = true;
     }
-    return seconds * 1000;
+    if (found) return seconds * 1000;
+    final plain = double.tryParse(trimmed) ?? 0;
+    if (plain <= 0) return 0;
+    return plain > 3600 ? plain.round() : (plain * 1000).round();
   }
 
   static double _parseByteCount(String text) {
@@ -814,53 +1191,90 @@ class Api {
         };
   }
 
-  static Future<String> _parser(
+  static Future<ResolvedStream> _parser(
     String platform,
     String id,
-    String level,
-  ) {
+    String level, {
+    int durationMS = 0,
+  }) {
     const hosts = ['music.haitangw.cc', 'musicapi.haitangw.net'];
     final path = switch (platform) {
       'kg' => 'kg_song_kw.php',
       'kw' => 'kw.php',
       _ => 'wy.php',
     };
-    Future<String> one(String host) async {
+    Future<ResolvedStream> one(String host) async {
       final url = Uri.parse(
         'https://$host/music/$path',
       ).replace(queryParameters: {'type': 'json', 'id': id, 'level': level});
-      final json = _m(await _json(url, timeout: const Duration(seconds: 6)));
+      final json = _m(await _json(
+        url,
+        headers: const {
+          'User-Agent':
+              'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+          'Referer': 'https://music.haitangw.cc/',
+        },
+        timeout: const Duration(seconds: 6),
+      ));
       final data = _m(json['data']);
       final address = _s(data['url']);
       if (_i(json['code']) != 200 || address.isEmpty) {
-        throw Exception('解析线路没有给出播放地址');
+        throw const DeterministicException('解析线路没有给出播放地址');
       }
-      final durationMS = _parseDurationMS(_s(data['duration']));
+      final streamMS = parseDurationMS(_s(data['duration']));
       final bytes = _parseByteCount(_s(data['size']));
       if (level == 'jymaster') {
         final quality = _s(data['quality']);
         if (!quality.contains('母带') ||
-            durationMS <= 0 ||
+            streamMS <= 0 ||
             bytes <= 0 ||
-            bytes * 8 / durationMS < 400) {
-          throw Exception('这首歌没有母带档');
+            bytes * 8 / streamMS < 400 ||
+            isPreview(
+              bytes: bytes,
+              streamDurationMS: streamMS,
+              expectedDurationMS: durationMS,
+            )) {
+          throw const DeterministicException('这首歌没有母带档');
         }
-      } else if (durationMS > 0 && bytes > 0) {
-        if (bytes * 8 / durationMS < 96) {
-          throw Exception('解析线路只给了试听片段');
-        }
+      } else if (isPreview(
+            bytes: bytes > 0 ? bytes : null,
+            streamDurationMS: streamMS > 0 ? streamMS : null,
+            expectedDurationMS: durationMS,
+          ) ||
+          belowLevelFloor(
+            bytes: bytes > 0 ? bytes : null,
+            streamDurationMS: streamMS > 0 ? streamMS : null,
+            expectedDurationMS: durationMS,
+            level: level,
+          )) {
+        throw const DeterministicException('解析线路只给了试听片段');
       }
-      return address.replaceFirst('http://', 'https://');
+      final resolved = address.replaceFirst('http://', 'https://');
+      await _verified(resolved, expectedDurationMS: durationMS);
+      final actual = switch (level) {
+        'jymaster' => Quality.master,
+        'lossless' => Quality.lossless,
+        'exhigh' || 'hq' => Quality.high,
+        _ => Quality.standard,
+      };
+      final kbps = streamMS > 0 && bytes > 0
+          ? (bytes * 8 / streamMS).round()
+          : null;
+      return ResolvedStream(resolved, 'parser-$platform', actual,
+          kbps: kbps);
     }
 
     return _raceFirst([for (final host in hosts) () => one(host)])
         .catchError((Object e) async {
-      await Future.delayed(const Duration(milliseconds: 300));
+      // Deterministic refusals are not retried.
+      if (e is DeterministicException) throw e;
+      await Future<void>.delayed(const Duration(milliseconds: 300));
       return _raceFirst([for (final host in hosts) () => one(host)]);
     });
   }
 
-  static Future<String> _resolveQq(Song song, Quality quality) async {
+  static Future<ResolvedStream> _resolveQq(
+      Song song, Quality quality) {
     const ladder = {
       Quality.master: ['14', '10', '8', '6'],
       Quality.hires: ['14', '10', '8', '6'],
@@ -871,40 +1285,62 @@ class Api {
     final id = (song.numericID != null && song.numericID!.isNotEmpty)
         ? song.numericID!
         : song.handle;
-    Object? last;
-    for (final tier in ladder[quality]!) {
-      for (var attempt = 0; attempt < 2; attempt++) {
-        try {
-          final url = Uri.parse(
-            Api.ep('qqPublic','https://api.vkeys.cn/music/tencent/song/link'),
-          ).replace(queryParameters: {'id': id, 'quality': tier});
-          final json = _m(
-            await _json(
-              url,
-              headers: const {'User-Agent': 'Mozilla/5.0'},
-              timeout: const Duration(seconds: 5),
-            ),
-          );
-          final data = _m(json['data']);
-          final address = _s(data['url']);
-          final kbps =
-              int.tryParse(_s(data['kbps']).replaceAll(RegExp(r'\D'), '')) ??
+    return _raceFirst([
+      for (final tier in ladder[quality]!)
+        () async {
+          // Intermittent per-song/per-tier risk control: the
+          // same request refused now succeeds seconds later.
+          Object? last;
+          for (var retry = 0; retry < 3; retry++) {
+            if (retry > 0) {
+              await Future<void>.delayed(
+                  Duration(milliseconds: 900 * retry));
+            }
+            try {
+              final url = Uri.parse(
+                Api.ep('qqPublic',
+                    'https://api.vkeys.cn/music/tencent/song/link'),
+              ).replace(queryParameters: {'id': id, 'quality': tier});
+              final json = _m(
+                await _json(
+                  url,
+                  headers: const {'User-Agent': 'Mozilla/5.0'},
+                  timeout: const Duration(seconds: 5),
+                ),
+              );
+              final data = _m(json['data']);
+              final address = _s(data['url']);
+              final kbps = int.tryParse(
+                      _s(data['kbps']).replaceAll(RegExp(r'\D'), '')) ??
                   0;
-          if (_i(json['code']) != 0 ||
-              address.isEmpty ||
-              (kbps > 0 && kbps < 48)) {
-            throw Exception('解析线路没有给出播放地址');
+              if (_i(json['code']) != 0 || address.isEmpty) {
+                throw const DeterministicException('解析线路没有给出播放地址');
+              }
+              if (kbps > 0 && kbps < 40) {
+                throw const DeterministicException('解析线路只给了试听片段');
+              }
+              final resolved = address.replaceFirst('http://', 'https://');
+              await _verified(resolved,
+                  expectedDurationMS: song.durationMS,
+                  declaredKbps: kbps > 0 ? kbps.toDouble() : null);
+              final actual = switch (tier) {
+                '14' => Quality.hires,
+                '10' => Quality.lossless,
+                '8' => Quality.high,
+                _ => Quality.standard,
+              };
+              return ResolvedStream(resolved, 'qq-public', actual,
+                  kbps: kbps > 0 ? kbps : null);
+            } on DeterministicException catch (e) {
+              if (e.message.contains('试听')) rethrow;
+              last = e;
+            } catch (e) {
+              last = e;
+            }
           }
-          return address.replaceFirst('http://', 'https://');
-        } catch (e) {
-          last = e;
-          if (attempt == 0) {
-            await Future.delayed(const Duration(milliseconds: 300));
-          }
-        }
-      }
-    }
-    throw Exception('换条线路播：$last');
+          throw last ?? Exception('解析线路没有给出播放地址');
+        },
+    ]);
   }
 
   static Future<List<Song>> _kuwo(String keyword) async {
@@ -943,21 +1379,18 @@ class Api {
     ].where((s) => s.name.isNotEmpty).toList();
   }
 
-  static Future<String> _resolveKuwo(String rid, Quality quality) async {
+  static Future<ResolvedStream> _resolveKuwo(
+      String rid, Quality quality,
+      {int durationMS = 0}) {
     final level = switch (quality) {
       Quality.master || Quality.hires || Quality.lossless => 'lossless',
       Quality.high => 'hq',
       Quality.standard => 'standard',
     };
-    Object? last;
-    for (final one in {level, 'hq', 'standard'}) {
-      try {
-        return await _parser('kw', rid, one);
-      } catch (e) {
-        last = e;
-      }
-    }
-    throw Exception('$last');
+    return _hedgedChain([
+      for (final one in {level, 'hq', 'standard'})
+        () => _parser('kw', rid, one, durationMS: durationMS),
+    ]);
   }
 
   @visibleForTesting
@@ -979,23 +1412,25 @@ class Api {
   @visibleForTesting
   static Set<String> versionMarkers(String title) {
     final lowered = title.toLowerCase();
+    // Word boundaries: "Alive" is not a live take.
+    bool word(String value) =>
+        RegExp('(?<![a-z])$value(?![a-z])').hasMatch(lowered);
     return {
-      if (lowered.contains('live') ||
+      if (word('live') ||
           lowered.contains('现场') ||
           lowered.contains('演唱会'))
         'live',
-      if (lowered.contains('翻唱') || lowered.contains('cover')) 'cover',
+      if (lowered.contains('翻唱') || word('cover')) 'cover',
       if (lowered.contains('伴奏') ||
-          lowered.contains('instrumental') ||
+          word('instrumental') ||
           lowered.contains('纯音乐'))
         'backing',
-      if (lowered.contains('remix') ||
+      if (word('remix') ||
           lowered.contains('混音') ||
           lowered.contains('dj版'))
         'remix',
-      if (lowered.contains('acoustic') || lowered.contains('不插电'))
-        'acoustic',
-      if (lowered.contains('demo')) 'demo',
+      if (word('acoustic') || lowered.contains('不插电')) 'acoustic',
+      if (word('demo')) 'demo',
       if (lowered.contains('加速') || lowered.contains('减速')) 'speed',
     };
   }
@@ -1053,14 +1488,16 @@ class Api {
       return false;
     }
     if (want.durationMS > 0 && candidate.durationMS > 0) {
-      if ((candidate.durationMS - want.durationMS).abs() > 8000) {
-        return false;
-      }
+      final diff = (candidate.durationMS - want.durationMS).abs();
+      // Tier 3: exact title + exact artist + same version
+      // words may differ by up to 18 s; beyond 8 s the
+      // artist must agree exactly (checked above).
+      if (diff > 18000) return false;
     }
     return true;
   }
 
-  static Future<String> _crossResolve(Song song, Quality quality) async {
+  static Future<ResolvedStream> _crossResolve(Song song, Quality quality) async {
     final cleanName = _cleanTitle(song.name, song.artist);
     final keywords = <String>{
       for (final one in splitArtists(song.artist)) '$cleanName $one',
@@ -1093,7 +1530,8 @@ class Api {
         return await _raceFirst([
           for (final candidate in candidates.take(8))
             () => candidate.handle.startsWith('kw:')
-                ? _resolveKuwo(candidate.handle.substring(3), quality)
+                ? _resolveKuwo(candidate.handle.substring(3), quality,
+                    durationMS: candidate.durationMS)
                 : _nativeResolve(candidate, quality),
         ]);
       } catch (e) {
@@ -2574,14 +3012,19 @@ class PlayerCtl extends ChangeNotifier {
   Future<String> _resolveWithFallback(
       Song song, Quality picked, int ticket) async {
     final ladder =
-        store.smartAudio ? SmartAudioEngine.qualityLadder(picked) : [picked];
+        store.smartAudio ? SmartAudioEngine.fallbackLadder(picked) : [picked];
     Object? lastError;
     for (final tier in ladder) {
       try {
-        final address = await (debugResolve?.call(song, tier) ??
-            Api.resolve(song, tier));
-        activeQuality = tier;
-        return address;
+        if (debugResolve != null) {
+          final address = await debugResolve!(song, tier);
+          activeQuality = tier;
+          return address;
+        }
+        final stream = await Api.resolveDetailed(song, tier);
+        // Badge shows the tier that actually arrived.
+        activeQuality = stream.actualQuality;
+        return stream.url;
       } catch (e) {
         lastError = e;
         if (ticket != _generation || _disposed) rethrow;

@@ -20,12 +20,33 @@ enum SmartAudioEngine {
         return Array(Quality.allCases[start...])
     }
 
+    /// Fallback ladder with duplicate requests removed: the
+    /// master / Hi-Res / lossless tiers ask the lines for the
+    /// same stream, so re-running the whole resolve at each of
+    /// them only repeats the same failing requests. One
+    /// lossless-group attempt, then 320k, then 128k.
+    static func fallbackLadder(from picked: Quality) -> [Quality] {
+        switch picked {
+        case .master, .hires, .lossless:
+            return [picked, .high, .standard]
+        case .high:
+            return [.high, .standard]
+        case .standard:
+            return [.standard]
+        }
+    }
+
     /// The tier to use on recovery attempt `attempt` (1-based).
     /// Attempt one keeps the picked tier (the address may just
     /// be stale); later attempts step down so a stream that
     /// cannot sustain lossless still plays.
     static func recoveryQuality(picked: Quality, attempt: Int) -> Quality {
-        let ladder = qualityLadder(from: picked)
+        // Attempt one keeps the picked tier (the address may
+        // just be stale); the second recovery jumps straight
+        // to 320k — stepping master -> Hi-Res -> lossless
+        // re-asks for the same stream three times while the
+        // song sits silent — and the third drops to 128k.
+        let ladder = fallbackLadder(from: picked)
         let step = max(attempt - 1, 0)
         return ladder[min(step, ladder.count - 1)]
     }

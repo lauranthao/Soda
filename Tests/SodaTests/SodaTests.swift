@@ -106,13 +106,131 @@ final class SameSongMatchingTests: XCTestCase {
             NativeSourceProvider.versionMarkerSet("江南 伴奏"), ["backing"])
     }
     func testDefaultsCarryCurrentLineConfig() {
-        XCTAssertEqual(NativeSourceConfig.defaults.version, 10)
+        XCTAssertEqual(NativeSourceConfig.defaults.version, 12)
         XCTAssertEqual(
             NativeSourceConfig.defaults.endpoints["parserWy"],
             "https://{host}/music/wy.php")
         XCTAssertEqual(
             NativeSourceConfig.defaults.lists["crossOrder"],
             ["wy", "tx", "kg", "kw"])
+        // Mainland parser leads, meting backs up, the
+        // blocked mirror sits last.
+        XCTAssertEqual(
+            NativeSourceConfig.defaults.lists["wyNormalOrder"],
+            ["parser", "meting", "mirror"])
+        XCTAssertEqual(
+            NativeSourceConfig.defaults.endpoints["meting"],
+            "https://api.qijieya.cn/meting/")
+        XCTAssertTrue(NativeSourceConfig.isAllowedHost("api.qijieya.cn"))
+        XCTAssertEqual(NativeSourceConfig.defaults.cacheMinutes, 8)
+        XCTAssertEqual(NativeSourceConfig.defaults.matchTier3Seconds, 18)
+        XCTAssertEqual(NativeSourceConfig.defaults.resolveBudgetMS, 15000)
+    }
+    func testCrossRoutesWireAllFourCatalogs() {
+        // tx/kg used to be silently dropped from the route
+        // table even though the order listed them.
+        XCTAssertEqual(
+            NativeSourceProvider.crossRouteKeys(
+                order: ["wy", "tx", "kg", "kw"], isEnabled: { _ in true }),
+            ["wy", "tx", "kg", "kw"])
+        XCTAssertEqual(
+            NativeSourceProvider.crossRouteKeys(
+                order: ["wy", "tx", "kg", "kw", "bogus", "wy"],
+                isEnabled: { $0 != "kg" }),
+            ["wy", "tx", "kw"])
+    }
+    func testMatchTiers() {
+        func tier(diff: Int?, agrees: Bool = true, exact: Bool = true,
+                  title: Bool = true, version: Bool = true) -> Int? {
+            NativeSourceProvider.matchTier(
+                titleMatches: title, artistAgrees: agrees,
+                artistExact: exact, versionMatches: version,
+                diffMS: diff, tier1MS: 5000, tier2MS: 8000,
+                tier3MS: 18000)
+        }
+        XCTAssertEqual(tier(diff: 3000), 1)
+        XCTAssertEqual(tier(diff: 7000), 2)
+        // Tier 3: exact title + exact artist + same version,
+        // length up to 18 s apart still counts.
+        XCTAssertEqual(tier(diff: 15000), 3)
+        XCTAssertEqual(tier(diff: 18000), 3)
+        XCTAssertNil(tier(diff: 21000))
+        XCTAssertNil(tier(diff: 15000, exact: false))
+        XCTAssertNil(tier(diff: 1000, version: false))
+        XCTAssertNil(tier(diff: 1000, title: false))
+        XCTAssertEqual(tier(diff: nil), 1)
+    }
+    func testVersionWordBoundaries() {
+        // "Alive" is not a live take.
+        XCTAssertTrue(
+            NativeSourceProvider.versionMarkerSet("Alive").isEmpty)
+        XCTAssertEqual(
+            NativeSourceProvider.versionMarkerSet("Alive (Live)"),
+            ["live"])
+        XCTAssertEqual(
+            NativeSourceProvider.versionMarkerSet("屋顶 Live版"),
+            ["live"])
+        XCTAssertTrue(
+            NativeSourceProvider.versionMarkerSet("Discovery").isEmpty)
+    }
+    func testPreviewByPlayableRatio() {
+        // 30 s preview at 320k of a 240 s song.
+        XCTAssertTrue(NativeSourceProvider.isPreview(
+            bytes: 30 * 40_000, streamDurationMS: nil,
+            expectedDurationMS: 240_000, declaredKbps: 320))
+        // Low-bitrate full song passes.
+        XCTAssertFalse(NativeSourceProvider.isPreview(
+            bytes: 240 * 8_000, streamDurationMS: nil,
+            expectedDurationMS: 240_000, declaredKbps: 64))
+        // Stream length far short of the song is a preview.
+        XCTAssertTrue(NativeSourceProvider.isPreview(
+            bytes: nil, streamDurationMS: 30_000,
+            expectedDurationMS: 240_000, declaredKbps: nil))
+        // Full lossless passes with no declared rate.
+        XCTAssertFalse(NativeSourceProvider.isPreview(
+            bytes: 30_000_000, streamDurationMS: 240_000,
+            expectedDurationMS: 240_000, declaredKbps: nil))
+    }
+    func testDurationParsing() {
+        XCTAssertEqual(
+            NativeSourceProvider.parseDurationMS("5分19秒"), 319_000)
+        XCTAssertEqual(
+            NativeSourceProvider.parseDurationMS("05:19"), 319_000)
+        XCTAssertEqual(
+            NativeSourceProvider.parseDurationMS("1:02:03"), 3_723_000)
+        XCTAssertEqual(
+            NativeSourceProvider.parseDurationMS("319"), 319_000)
+        XCTAssertNil(NativeSourceProvider.parseDurationMS(""))
+    }
+    func testBelowLevelFloorCatchesPreviewStubs() {
+        // KuWo lossless stub: 1.62 MB against a 4-minute song.
+        XCTAssertTrue(NativeSourceProvider.belowLevelFloor(
+            bytes: 1.62 * 1024 * 1024, streamDurationMS: nil,
+            expectedDurationMS: 240_000, level: "lossless"))
+        // KuGou hq at 48 kbps with no duration field.
+        XCTAssertTrue(NativeSourceProvider.belowLevelFloor(
+            bytes: 240 * 6_000, streamDurationMS: nil,
+            expectedDurationMS: 240_000, level: "hq"))
+        // Real lossless and real 320k pass.
+        XCTAssertFalse(NativeSourceProvider.belowLevelFloor(
+            bytes: 30_000_000, streamDurationMS: nil,
+            expectedDurationMS: 240_000, level: "lossless"))
+        XCTAssertFalse(NativeSourceProvider.belowLevelFloor(
+            bytes: 240 * 40_000, streamDurationMS: nil,
+            expectedDurationMS: 240_000, level: "hq"))
+        // Standard tier has no floor beyond the preview rule.
+        XCTAssertFalse(NativeSourceProvider.belowLevelFloor(
+            bytes: 240 * 8_000, streamDurationMS: nil,
+            expectedDurationMS: 240_000, level: "standard"))
+    }
+    func testRouteCapability() {
+        // The 320k-ceiling backup never leads a lossless race.
+        XCTAssertFalse(
+            NativeSourceProvider.routeCanServe("meting", token: "flac"))
+        XCTAssertTrue(
+            NativeSourceProvider.routeCanServe("meting", token: "320k"))
+        XCTAssertTrue(
+            NativeSourceProvider.routeCanServe("parser", token: "master"))
     }
 }
 
@@ -128,12 +246,35 @@ final class SmartAudioEngineTests: XCTestCase {
         XCTAssertEqual(
             SmartAudioEngine.recoveryQuality(picked: .master, attempt: 1),
             .master)
+        // Second recovery jumps to 320k; third to 128k.
+        XCTAssertEqual(
+            SmartAudioEngine.recoveryQuality(picked: .master, attempt: 2),
+            .high)
         XCTAssertEqual(
             SmartAudioEngine.recoveryQuality(picked: .master, attempt: 3),
-            .lossless)
+            .standard)
         XCTAssertEqual(
             SmartAudioEngine.recoveryQuality(picked: .high, attempt: 9),
             .standard)
+    }
+    func testFallbackLadderDeduplicatesLosslessGroup() {
+        // Master / Hi-Res / lossless ask for the same stream:
+        // one attempt, then 320k, then 128k.
+        XCTAssertEqual(
+            SmartAudioEngine.fallbackLadder(from: .master),
+            [.master, .high, .standard])
+        XCTAssertEqual(
+            SmartAudioEngine.fallbackLadder(from: .hires),
+            [.hires, .high, .standard])
+        XCTAssertEqual(
+            SmartAudioEngine.fallbackLadder(from: .lossless),
+            [.lossless, .high, .standard])
+        XCTAssertEqual(
+            SmartAudioEngine.fallbackLadder(from: .high),
+            [.high, .standard])
+        XCTAssertEqual(
+            SmartAudioEngine.fallbackLadder(from: .standard),
+            [.standard])
     }
     func testBufferAndStallPolicy() {
         XCTAssertGreaterThan(

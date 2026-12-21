@@ -45,6 +45,10 @@ struct Song: Identifiable, Codable, Equatable, Hashable {
     var handle: String
     var mediaMid: String? = nil
     var numericID: String? = nil
+    /// Second handle some lines need beside the main one
+    /// (the seventh line asks with both ids; dropping this
+    /// silently broke every song that carried one).
+    var contentID: String? = nil
     var localFile: String? = nil
     /// Local files are stored by file name only: the sandbox
     /// container path changes across reinstalls, so a stored
@@ -72,7 +76,7 @@ struct Song: Identifiable, Codable, Equatable, Hashable {
     }
     enum CodingKeys: String, CodingKey {
         case name, artist, album, cover, durationMS, platform, handle
-        case mediaMid, numericID, localFile
+        case mediaMid, numericID, contentID, localFile
     }
     var durationText: String {
         let s = max(durationMS / 1000, 0)
@@ -95,6 +99,7 @@ extension Song {
         handle = try c.decodeIfPresent(String.self, forKey: .handle) ?? ""
         mediaMid = try c.decodeIfPresent(String.self, forKey: .mediaMid)
         numericID = try c.decodeIfPresent(String.self, forKey: .numericID)
+        contentID = try c.decodeIfPresent(String.self, forKey: .contentID)
         localFile = try c.decodeIfPresent(String.self, forKey: .localFile)
     }
 }

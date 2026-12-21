@@ -782,6 +782,10 @@ final class Player: ObservableObject {
 
     func play(_ song: Song, in list: [Song]) {
         queue = list.isEmpty ? [song] : list
+        // A manual tap clears failure memory: negative
+        // entries and host cooldowns from an old outage must
+        // not refuse a line that has recovered.
+        resolver.clearFailureMemory()
         Task { await start(song) }
     }
 
@@ -821,6 +825,7 @@ final class Player: ObservableObject {
         let sameSong = song.id == current?.id
         let resume = sameSong ? position : 0
         error = nil
+        resolver.clearFailureMemory()
         Task { await start(song, resumeAt: resume, autoplay: sameSong ? wantsPlay : true,
                            countPlay: false, loadLyrics: !sameSong, crossOnly: true) }
     }
@@ -876,7 +881,7 @@ final class Player: ObservableObject {
         }
     }
 
-    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false, qualityOverride: Quality? = nil, fallbackStep: Int = 0) async {
+    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false, qualityOverride: Quality? = nil, fallbackStep: Int = 0, nativeFallbackDone: Bool = false) async {
         let startQuality = qualityOverride ?? quality
         guard !Task.isCancelled else { return }
         let backgroundAssertion = beginBackgroundAssertion()
@@ -963,8 +968,24 @@ final class Player: ObservableObject {
             if !fresh, !crossOnly, song.localFile == nil,
                let cached = StreamCache.completeFile(songID: song.id, tier: startQuality.rawValue) {
                 url = cached
+            } else if crossOnly {
+                let stream = try await resolver.resolveCrossDetailed(
+                    song: song, token: startQuality.rawValue)
+                url = stream.url
+                // The badge shows the tier that actually
+                // arrived, never the tier that was asked for.
+                if let actual = Quality(rawValue: stream.actualToken),
+                   actual != startQuality {
+                    activeQuality = actual
+                }
             } else {
-                url = crossOnly ? try await resolver.resolveCross(song: song, token: startQuality.rawValue) : try await resolver.resolve(song: song, token: startQuality.rawValue, fresh: fresh)
+                let stream = try await resolver.resolveDetailed(
+                    song: song, token: startQuality.rawValue, fresh: fresh)
+                url = stream.url
+                if let actual = Quality(rawValue: stream.actualToken),
+                   actual != startQuality {
+                    activeQuality = actual
+                }
             }
             if smartAudio, song.localFile == nil {
                 LineHealthStore.shared.record(
@@ -1068,14 +1089,31 @@ final class Player: ObservableObject {
                 // dead on arrival), then each lower tier. A
                 // lower tier that plays always beats reporting
                 // a dead song at the picked tier.
-                let ladder = SmartAudioEngine.qualityLadder(from: quality)
+                // Deduplicated ladder: master / Hi-Res /
+                // lossless ask the lines for the same stream,
+                // so the whole chain runs once per real tier,
+                // then 320k, then 128k.
+                let ladder = SmartAudioEngine.fallbackLadder(from: quality)
                 let nextStep = fresh ? fallbackStep + 1 : fallbackStep
                 if nextStep < ladder.count {
                     await start(song, resumeAt: resumeAt, autoplay: autoplay,
                                 countPlay: countPlay, loadLyrics: loadLyrics,
                                 fresh: true, crossOnly: crossOnly,
                                 qualityOverride: ladder[nextStep],
-                                fallbackStep: nextStep)
+                                fallbackStep: nextStep,
+                                nativeFallbackDone: nativeFallbackDone)
+                    return
+                }
+                // Same-song lines exhausted at the last tier:
+                // one final fresh attempt on the song's own
+                // line before reporting failure.
+                if crossOnly, !nativeFallbackDone, song.localFile == nil {
+                    await start(song, resumeAt: resumeAt, autoplay: autoplay,
+                                countPlay: countPlay, loadLyrics: loadLyrics,
+                                fresh: true, crossOnly: false,
+                                qualityOverride: ladder.last,
+                                fallbackStep: ladder.count - 1,
+                                nativeFallbackDone: true)
                     return
                 }
             } else {
@@ -1303,6 +1341,12 @@ final class Player: ObservableObject {
             let reason = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor in
                 guard let self, let item, self.av?.currentItem === item, self.mixing != true, !self.starting else { return }
+                // The address died in the player (403 / expired
+                // token): evict it from the resolve cache so
+                // recovery cannot be handed the same corpse.
+                if let song = self.current {
+                    self.resolver.invalidateCache(song: song)
+                }
                 // A mid-song drop (expired address, dead CDN node)
                 // re-resolves fresh and resumes at the same spot;
                 // only exhausted attempts surface as an error.
@@ -1339,6 +1383,9 @@ final class Player: ObservableObject {
             let reason = observed.error?.localizedDescription
             Task { @MainActor in
                 guard let self, let item, self.av?.currentItem === item, self.mixing != true, !self.starting else { return }
+                if let song = self.current {
+                    self.resolver.invalidateCache(song: song)
+                }
                 self.recoverPlayback(reason: reason)
             }
         }

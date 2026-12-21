@@ -816,28 +816,41 @@ class ApiExtra {
     'https://gh-proxy.com/https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json',
     'https://cdn.jsdelivr.net/gh/lauranthao/Soda@main/docs/line-config.json',
     'https://fastly.jsdelivr.net/gh/lauranthao/Soda@main/docs/line-config.json',
+    'https://ghfast.top/https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json',
     'https://lauranthao.github.io/Soda/line-config.json',
     'https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json',
   ];
   static const _configKey = 'soda.lineConfig.v1';
 
   static Future<Map<String, dynamic>> _fetchLineConfig() async {
-    Object? last;
-    for (final url in _configMirrors) {
-      try {
-        final json = Api._m(await Api._json(Uri.parse(url),
-            headers: const {'User-Agent': 'Soda'},
-            timeout: const Duration(seconds: 8)));
-        final config = Api._m(json['config']);
-        if (config['version'] is num && config['endpoints'] is Map) {
-          return config;
-        }
-        last = Exception('bad config');
-      } catch (e) {
-        last = e;
+    // Mirrors race in parallel; the newest verified version
+    // wins. Serial walking paid a full timeout per dead
+    // mirror before reaching a live one.
+    final results = await Future.wait([
+      for (final url in _configMirrors)
+        () async {
+          try {
+            final json = Api._m(await Api._json(Uri.parse(url),
+                headers: const {'User-Agent': 'Soda'},
+                timeout: const Duration(seconds: 8)));
+            final config = Api._m(json['config']);
+            if (config['version'] is num && config['endpoints'] is Map) {
+              return config;
+            }
+          } catch (_) {}
+          return null;
+        }(),
+    ]);
+    Map<String, dynamic>? best;
+    for (final config in results) {
+      if (config == null) continue;
+      if (best == null ||
+          (config['version'] as num) > (best['version'] as num)) {
+        best = config;
       }
     }
-    throw last ?? Exception('config fetch failed');
+    if (best == null) throw Exception('config fetch failed');
+    return best;
   }
 
   /// Loads the last applied config at startup.
@@ -864,7 +877,7 @@ class ApiExtra {
     final endpoints = Api._m(config['endpoints']);
     const allowed = [
       'music.163.com','y.qq.com','c.y.qq.com','u.y.qq.com','y.gtimg.cn',
-      'kugou.com','kuwo.cn','gdstudio.xyz','vkeys.cn','bilibili.com',
+      'kugou.com','kuwo.cn','gdstudio.xyz','vkeys.cn','qijieya.cn','bilibili.com',
       'douyin.com','migu.cn','haitangw.cc','haitangw.net','workers.dev',
       'spotify.com','youtube.com',
     ];

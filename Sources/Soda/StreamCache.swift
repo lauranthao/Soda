@@ -237,6 +237,20 @@ enum StreamCache {
             headers["Referer"] = "https://www.kuwo.cn/"
         } else if host.contains("bilivideo") || host.contains("akamaized") {
             headers["Referer"] = "https://www.bilibili.com/"
+        } else if host.contains("migu") {
+            headers["Referer"] = "https://music.migu.cn/"
+        } else if host.contains("douyin") || host.contains("byteimg")
+            || host.contains("ixigua") || host.contains("pstatp")
+            || host.contains("zjcdn") {
+            headers["Referer"] = "https://www.douyin.com/"
+            headers["User-Agent"] =
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+        } else if host.contains("haitangw") {
+            headers["Referer"] = "https://music.haitangw.cc/"
+        } else if !host.isEmpty {
+            // Generic CDN: its own origin as Referer passes
+            // hotlink checks that a bare request fails.
+            headers["Referer"] = "https://\(host)/"
         }
         return headers
     }
@@ -467,6 +481,9 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         var fetchStart: Int64
         var attempts = 0
         var awaitingRetry = false
+        /// 403 header variant: 0 = standard headers + Range,
+        /// 1 = different UA + origin Referer, 2 = no Range.
+        var headerVariant = 0
         /// Last byte the current response may carry, from its
         /// Content-Range or total. Bytes past it are dropped,
         /// never written or delivered.
@@ -720,10 +737,22 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             return
         }
         var request = URLRequest(url: remoteURL, timeoutInterval: 60)
-        for (field, value) in StreamCache.headers(for: remoteURL) {
+        var headers = StreamCache.headers(for: remoteURL)
+        if entry.headerVariant >= 1 {
+            headers["User-Agent"] =
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+            if let host = remoteURL.host {
+                headers["Referer"] = "https://\(host)/"
+            }
+        }
+        for (field, value) in headers {
             request.setValue(value, forHTTPHeaderField: field)
         }
-        if entry.toEnd || entry.wantedLength == Int64.max {
+        if entry.headerVariant >= 2 {
+            // No Range at all: some CDNs 403 ranged requests
+            // from unknown clients but serve the whole body;
+            // the verdict's skip maths places the bytes.
+        } else if entry.toEnd || entry.wantedLength == Int64.max {
             request.setValue("bytes=\(entry.fetchStart)-", forHTTPHeaderField: "Range")
         } else {
             var end = entry.wantedStart + entry.wantedLength - 1
@@ -786,7 +815,24 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             switch verdict {
             case .failFast:
                 completionHandler(.cancel)
-                finish(entry, error: URLError(.badServerResponse))
+                // A 403 may be the headers, not the address:
+                // retry with variants before failing the item
+                // into a whole-song re-resolve.
+                if http.statusCode == 403, entry.headerVariant < 2,
+                   entry.delivered == 0 {
+                    entry.headerVariant += 1
+                    entry.fetchStart = entry.wantedStart
+                    entry.sawResponse = false
+                    entry.awaitingRetry = true
+                    queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                        guard let self,
+                              self.pending[ObjectIdentifier(entry.request)] === entry
+                        else { return }
+                        self.startFetch(entry)
+                    }
+                } else {
+                    finish(entry, error: URLError(.badServerResponse))
+                }
             case .retry:
                 completionHandler(.cancel)
                 retryOrFinish(entry, error: URLError(.badServerResponse))

@@ -364,10 +364,44 @@ void main() {
         line: Line.one,
         handle: '1',
       );
-      expect(Api.sameRecording(cand('屋顶 (Live)', '周杰伦', 319000), want),
-          isFalse);
+      expect(
+          Api.sameRecording(cand('屋顶 (Live)', '周杰伦', 319000), want), isFalse);
       expect(Api.sameRecording(cand('屋顶', '周杰伦', 340000), want), isFalse);
       expect(Api.sameRecording(cand('屋顶', '别人', 319000), want), isFalse);
+      // Tier 3: exact title + artist, 15 s apart still matches.
+      expect(Api.sameRecording(cand('屋顶', '周杰伦', 334000), want), isTrue);
+      // "Alive" is not a live take.
+      expect(Api.versionMarkers('Alive'), isEmpty);
+      expect(Api.versionMarkers('Alive (Live)'), {'live'});
+    });
+
+    test('preview ratio and duration parsing', () {
+      expect(
+          Api.isPreview(
+              bytes: 30 * 40000, expectedDurationMS: 240000, declaredKbps: 320),
+          isTrue);
+      expect(
+          Api.isPreview(
+              bytes: 240 * 8000, expectedDurationMS: 240000, declaredKbps: 64),
+          isFalse);
+      expect(Api.parseDurationMS('5分19秒'), 319000);
+      expect(Api.parseDurationMS('05:19'), 319000);
+      expect(Api.parseDurationMS('319'), 319000);
+      // KuWo lossless stub / KuGou 48 kbps hq are intercepted.
+      expect(
+          Api.belowLevelFloor(
+              bytes: 1.62 * 1024 * 1024,
+              expectedDurationMS: 240000,
+              level: 'lossless'),
+          isTrue);
+      expect(
+          Api.belowLevelFloor(
+              bytes: 240 * 6000, expectedDurationMS: 240000, level: 'hq'),
+          isTrue);
+      expect(
+          Api.belowLevelFloor(
+              bytes: 30000000, expectedDurationMS: 240000, level: 'lossless'),
+          isFalse);
     });
   });
 
@@ -375,10 +409,15 @@ void main() {
     test('ladder, recovery tier, stall and prefetch policy', () {
       expect(SmartAudioEngine.qualityLadder(Quality.lossless),
           [Quality.lossless, Quality.high, Quality.standard]);
-      expect(SmartAudioEngine.recoveryQuality(Quality.master, 1),
-          Quality.master);
+      expect(
+          SmartAudioEngine.recoveryQuality(Quality.master, 1), Quality.master);
+      expect(SmartAudioEngine.recoveryQuality(Quality.master, 2), Quality.high);
       expect(SmartAudioEngine.recoveryQuality(Quality.master, 3),
-          Quality.lossless);
+          Quality.standard);
+      expect(SmartAudioEngine.fallbackLadder(Quality.master),
+          [Quality.master, Quality.high, Quality.standard]);
+      expect(SmartAudioEngine.fallbackLadder(Quality.lossless),
+          [Quality.lossless, Quality.high, Quality.standard]);
       expect(SmartAudioEngine.stallRecoverAfter(1),
           lessThan(SmartAudioEngine.stallRecoverAfter(0)));
       expect(
@@ -404,7 +443,9 @@ void main() {
       };
       PlayerCtl.debugPlayerStage = (stage, s) async {};
       await player.playQueue([song('a')], 0);
-      expect(tried, [Quality.master, Quality.hires, Quality.lossless, Quality.high]);
+      // Deduplicated ladder: master/Hi-Res/lossless are the
+      // same request, so it runs once, then 320k.
+      expect(tried, [Quality.master, Quality.high]);
       expect(player.activeQuality, Quality.high);
       expect(player.error, isNull);
       expect(store.playCounts.values.single, 1);
