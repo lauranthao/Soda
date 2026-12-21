@@ -304,7 +304,15 @@ struct CoverFlowView: View {
         .onChange(of: player.current?.id) { _ in
             // External track changes (next/previous, auto-advance,
             // lock-screen controls) move the centre to match.
-            guard !dragging else { return }
+            // If the queue was replaced while a drag was in flight,
+            // discard that gesture's stale origin before syncing.
+            guard !dragging else {
+                dragStartOffset = nil
+                dragging = false
+                let target = Double(currentIndex)
+                offset = target
+                return
+            }
             let target = Double(currentIndex)
             if abs(target - offset) > 8 {
                 offset = target
