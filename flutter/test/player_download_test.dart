@@ -35,6 +35,35 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
+  testWidgets('cleared player shows a clear way back to Soda',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => PlayerPage(store: store, player: player),
+                ),
+              ),
+              child: const Text('打开播放器'),
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.text('打开播放器'));
+    await tester.pumpAndSettle();
+    expect(find.text('暂时没有正在播放的歌曲'), findsOneWidget);
+    expect(find.text('返回 Soda'), findsOneWidget);
+
+    await tester.tap(find.text('返回 Soda'));
+    await tester.pumpAndSettle();
+    expect(find.text('打开播放器'), findsOneWidget);
+  });
+
   group('play generation guard and counting', () {
     // Blocks song A at [blockStage] ('resolve' or a player stage),
     // lets song B run to completion, then releases A. A must not
