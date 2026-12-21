@@ -418,6 +418,7 @@ struct SodaQuickAction: View {
                     .accessibilityHidden(true)
             }
         }
+        .clipShape(shape)
         .shadow(
             color: emphasized ? sodaDeep.opacity(0.20)
                 : Color.black.opacity(scheme == .dark ? 0.12 : 0.035),
