@@ -911,22 +911,55 @@ private struct LyricInterludeRow: View {
             let remaining = max(0, interlude.end - now)
             let progress = isCurrent
                 ? min(max((now - interlude.start) / interlude.duration, 0), 1) : 0
-            HStack(spacing: 8) {
-                HStack(spacing: 3) {
-                    ForEach(0..<3, id: \.self) { dot in
-                        Circle()
+            HStack(spacing: presentation == .vinyl ? 10 : 8) {
+                if presentation == .poster {
+                    Text(String(format: "%d:%02d", Int(interlude.start) / 60,
+                                Int(interlude.start) % 60))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(tint.opacity(0.55))
+                }
+                if presentation == .turntable {
+                    Capsule()
+                        .fill(tint.opacity(0.35))
+                        .frame(width: 2, height: 22)
+                } else if presentation == .vinyl {
+                    ZStack {
+                        Circle().strokeBorder(tint.opacity(0.55), lineWidth: 1)
+                        Circle().fill(tint.opacity(isCurrent ? 0.9 : 0.35))
                             .frame(width: 5, height: 5)
-                            .foregroundStyle(tint.opacity(
-                                progress > Double(dot) / 3 ? (isCurrent ? 0.9 : 0.5) : 0.3))
+                    }
+                    .frame(width: 20, height: 20)
+                } else {
+                    HStack(spacing: 3) {
+                        ForEach(0..<3, id: \.self) { dot in
+                            Circle()
+                                .frame(width: 5, height: 5)
+                                .foregroundStyle(tint.opacity(
+                                    progress > Double(dot) / 3
+                                        ? (isCurrent ? 0.9 : 0.5) : 0.3))
+                        }
                     }
                 }
                 Text(interlude.isPrelude ? "前奏" : "间奏")
+                if presentation == .karaoke {
+                    Spacer(minLength: 4)
+                    Text(isCurrent ? "即将开始" : "等待演唱")
+                }
                 Text(isCurrent ? "\(Int(ceil(remaining)))s" : "\(Int(interlude.duration))s")
                     .monospacedDigit()
             }
             .font(.caption.weight(.medium))
-            .foregroundStyle(tint.opacity(isCurrent ? 0.65 : 0.35))
+            .foregroundStyle(tint.opacity(isCurrent ? 0.72 : 0.42))
+            .padding(.horizontal, presentation == .glass ? 12 : 0)
+            .padding(.vertical, presentation == .glass ? 9 : 5)
             .frame(maxWidth: .infinity, alignment: rowAlignment)
+            .background {
+                if presentation == .glass {
+                    Capsule().fill(.ultraThinMaterial.opacity(isCurrent ? 0.9 : 0.45))
+                } else if presentation == .vinyl {
+                    Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.7)
+                }
+            }
         }
     }
 }
