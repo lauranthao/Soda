@@ -144,6 +144,8 @@ struct SodaAudioLabView: View {
     }
 
     private func loadFileFacts() {
+        fileFactsTask?.cancel()
+        fileFactsTask = nil
         fileFacts = [:]
         guard let url = localFileURL, let song = player.current else { return }
         let ext = url.pathExtension.lowercased()
@@ -154,7 +156,6 @@ struct SodaAudioLabView: View {
             facts["bitrate"] = "约 \(Int(kbps.rounded())) kbps（按文件大小估算）"
         }
         fileFacts = facts
-        fileFactsTask?.cancel()
         fileFactsTask = Task { @MainActor in
             let asset = AVURLAsset(url: url)
             guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
