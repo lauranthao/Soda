@@ -965,18 +965,25 @@ struct DownloadsView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     var body: some View {
+        let downloading = player.downloadSongs.values.sorted { $0.id < $1.id }
         Group {
-            if !player.downloadSongs.isEmpty {
+            if !downloading.isEmpty {
                 List {
                     Section {
-                        ForEach(Array(player.downloadSongs.values), id: \.id) { song in
-                            SongRow(song: song, list: Array(player.downloadSongs.values))
+                        ForEach(downloading) { song in
+                            SongRow(song: song, list: downloading)
                         }
                     } header: { SodaSectionHeader(title: "下载中", subtitle: "完成后自动进入本地").textCase(nil) }
                     .listRowBackground(Color.clear)
                     if !library.downloads.isEmpty {
                         Section {
-                            ForEach(Array(library.downloads.enumerated()), id: \.offset) { _, song in SongRow(song: song, list: library.downloads) }
+                            ForEach(Array(library.downloads.enumerated()), id: \.offset) { _, song in
+                                SongRow(song: song, list: library.downloads)
+                            }
+                            .onDelete { offsets in
+                                let songs = offsets.map { library.downloads[$0] }
+                                songs.forEach { library.deleteDownload($0) }
+                            }
                         } header: { SodaSectionHeader(title: "已下载 / 本地", subtitle: "共 \(library.downloads.count) 首").textCase(nil) }
                         .listRowBackground(Color.clear)
                     }
