@@ -176,7 +176,7 @@ void main() {
         SizedBox(
           width: SodaBreakpoints.sideNavWidth,
           child: SodaSideNav(
-            tab: 2,
+            tab: 3,
             onSelect: (_) {},
             queueOpen: true,
             queueCount: songs.length,

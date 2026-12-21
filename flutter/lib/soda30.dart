@@ -1751,7 +1751,164 @@ Future<List<Song>> soda30SearchMerged(List<String> keywords) async {
   return soda30Dedupe(groups.expand((g) => g));
 }
 
-// ------------------------------- hub ---------------------------------------
+// --------------------------- Soda home / hub -------------------------------
+
+/// One Soda entry card: title, detail, icon, destination page.
+/// Shared by the Soda home tab and the full hub page so the two
+/// never drift apart.
+typedef SodaEntry = (String, String, IconData, Widget);
+
+List<SodaEntry> sodaEntries(Store store, PlayerCtl player) => <SodaEntry>[
+  (
+    'Soda Now',
+    '正在播放、今日与常听，一眼看清',
+    CupertinoIcons.play_circle_fill,
+    SodaNowPage(store: store, player: player),
+  ),
+  (
+    '智能发现',
+    '每日推荐、相似、歌手探索、冷门好歌',
+    CupertinoIcons.sparkles,
+    DiscoveryPage(store: store, player: player),
+  ),
+  (
+    '电台',
+    '我的、相似、歌手、专辑、风格、心情',
+    CupertinoIcons.dot_radiowaves_left_right,
+    RadioPage(store: store, player: player),
+  ),
+  (
+    '心情',
+    '八种心情，一键开听',
+    CupertinoIcons.heart_circle_fill,
+    MoodPage(store: store, player: player),
+  ),
+  (
+    '律动可视化',
+    '六种效果，随播放律动',
+    CupertinoIcons.waveform,
+    VisualizerPage(store: store, player: player),
+  ),
+  (
+    '音乐 DNA',
+    '你的听歌画像',
+    CupertinoIcons.chart_pie_fill,
+    DnaPage(store: store, player: player),
+  ),
+  (
+    '回忆',
+    '最近一周、往年今日、久未播放',
+    CupertinoIcons.clock_fill,
+    MemoriesPage(store: store, player: player),
+  ),
+  (
+    '听歌洞察',
+    '趋势、时段与排行',
+    CupertinoIcons.chart_bar_fill,
+    InsightPage(store: store, player: player),
+  ),
+  (
+    '音频实验室',
+    '音频信息、均衡器预设与诊断',
+    CupertinoIcons.slider_horizontal_3,
+    AudioLabPage(store: store, player: player),
+  ),
+  (
+    '智能资料库',
+    '歌手专辑视图、重复与智能歌单',
+    CupertinoIcons.music_note_list,
+    SmartLibraryPage(store: store, player: player),
+  ),
+  (
+    '备份增强',
+    '校验、恢复预览与合并导入',
+    CupertinoIcons.shield_fill,
+    BackupPage(store: store, player: player),
+  ),
+];
+
+/// Responsive entry grid shared by the Soda home tab and the hub.
+class SodaEntryGrid extends StatelessWidget {
+  const SodaEntryGrid({super.key, required this.entries});
+  final List<SodaEntry> entries;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns = constraints.maxWidth >= 900
+            ? 3
+            : constraints.maxWidth >= 560
+                ? 2
+                : 1;
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisSpacing: SodaLayout.md,
+            crossAxisSpacing: SodaLayout.md,
+            mainAxisExtent: 134,
+          ),
+          itemCount: entries.length,
+          itemBuilder: (context, i) {
+            final entry = entries[i];
+            return QuickAction(
+              title: entry.$1,
+              detail: entry.$2,
+              icon: entry.$3,
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => entry.$4),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+/// Soda 5.0 home tab: its own page in the shell, reusing the
+/// entry section for the four main entries and the shared entry
+/// grid for the rest, so nothing is stacked twice.
+class SodaHomePage extends StatelessWidget {
+  const SodaHomePage({super.key, required this.store, required this.player});
+  final Store store;
+  final PlayerCtl player;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.only(top: SodaLayout.sm),
+      children: [
+        const PageHeader(
+          eyebrow: 'Soda · Home',
+          title: 'Soda',
+          subtitle: 'Soda Now、智能发现、电台、心情和你的听歌洞察都在这里。',
+        ),
+        const SizedBox(height: SodaLayout.lg),
+        Soda30EntrySection(store: store, player: player, title: '开始听'),
+        const SizedBox(height: SodaLayout.xxl),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+          child: SectionHeader(
+            title: '发现与洞察',
+            subtitle: '按你的真实听歌记录整理，不编数据',
+          ),
+        ),
+        const SizedBox(height: SodaLayout.md),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+          // The first four entries already sit in the entry
+          // section above; the grid carries the remaining pages.
+          child: SodaEntryGrid(
+              entries: sodaEntries(store, player).skip(4).toList()),
+        ),
+        const SizedBox(height: SodaLayout.xxl),
+      ],
+    );
+  }
+}
 
 class Soda30HubPage extends StatelessWidget {
   const Soda30HubPage({super.key, required this.store, required this.player});
@@ -1760,128 +1917,34 @@ class Soda30HubPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final entries = <(String, String, IconData, Widget)>[
-      (
-        'Soda Now',
-        '正在播放、今日与常听，一眼看清',
-        CupertinoIcons.play_circle_fill,
-        SodaNowPage(store: store, player: player),
-      ),
-      (
-        '智能发现',
-        '每日推荐、相似、歌手探索、冷门好歌',
-        CupertinoIcons.sparkles,
-        DiscoveryPage(store: store, player: player),
-      ),
-      (
-        '电台',
-        '我的、相似、歌手、专辑、风格、心情',
-        CupertinoIcons.dot_radiowaves_left_right,
-        RadioPage(store: store, player: player),
-      ),
-      (
-        '心情',
-        '八种心情，一键开听',
-        CupertinoIcons.heart_circle_fill,
-        MoodPage(store: store, player: player),
-      ),
-      (
-        '律动可视化',
-        '六种效果，随播放律动',
-        CupertinoIcons.waveform,
-        VisualizerPage(store: store, player: player),
-      ),
-      (
-        '音乐 DNA',
-        '你的听歌画像',
-        CupertinoIcons.chart_pie_fill,
-        DnaPage(store: store, player: player),
-      ),
-      (
-        '回忆',
-        '最近一周、往年今日、久未播放',
-        CupertinoIcons.clock_fill,
-        MemoriesPage(store: store, player: player),
-      ),
-      (
-        '听歌洞察',
-        '趋势、时段与排行',
-        CupertinoIcons.chart_bar_fill,
-        InsightPage(store: store, player: player),
-      ),
-      (
-        '音频实验室',
-        '音频信息、均衡器预设与诊断',
-        CupertinoIcons.slider_horizontal_3,
-        AudioLabPage(store: store, player: player),
-      ),
-      (
-        '智能资料库',
-        '歌手专辑视图、重复与智能歌单',
-        CupertinoIcons.music_note_list,
-        SmartLibraryPage(store: store, player: player),
-      ),
-      (
-        '备份增强',
-        '校验、恢复预览与合并导入',
-        CupertinoIcons.shield_fill,
-        BackupPage(store: store, player: player),
-      ),
-    ];
     return _extraScaffold(
       context,
-      title: 'Soda 4.0',
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final columns = constraints.maxWidth >= 900
-              ? 3
-              : constraints.maxWidth >= 560
-                  ? 2
-                  : 1;
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-            children: [
-              const SectionHeader(
-                title: '发现与洞察',
-                subtitle: '按你的真实听歌记录整理，不编数据',
-              ),
-              const SizedBox(height: SodaLayout.lg),
-              GridView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: columns,
-                  mainAxisSpacing: SodaLayout.md,
-                  crossAxisSpacing: SodaLayout.md,
-                  mainAxisExtent: 134,
-                ),
-                itemCount: entries.length,
-                itemBuilder: (context, i) {
-                  final entry = entries[i];
-                  return QuickAction(
-                    title: entry.$1,
-                    detail: entry.$2,
-                    icon: entry.$3,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => entry.$4),
-                    ),
-                  );
-                },
-              ),
-            ],
-          );
-        },
+      title: 'Soda',
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+        children: [
+          const SectionHeader(
+            title: '发现与洞察',
+            subtitle: '按你的真实听歌记录整理，不编数据',
+          ),
+          const SizedBox(height: SodaLayout.lg),
+          SodaEntryGrid(entries: sodaEntries(store, player)),
+        ],
       ),
     );
   }
 }
 
-/// Entry section used on the roam and library pages.
+/// Entry section used on the Soda home tab and the library page.
 class Soda30EntrySection extends StatelessWidget {
   const Soda30EntrySection(
-      {super.key, required this.store, required this.player});
+      {super.key,
+      required this.store,
+      required this.player,
+      this.title = 'Soda'});
   final Store store;
   final PlayerCtl player;
+  final String title;
 
   @override
   Widget build(BuildContext context) {
@@ -1893,7 +1956,7 @@ class Soda30EntrySection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SectionHeader(
-            title: 'Soda 4.0',
+            title: title,
             subtitle: 'Soda Now、智能发现、电台与心情',
             trailing: SodaChip(
               title: '全部',

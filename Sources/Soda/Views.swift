@@ -55,9 +55,9 @@ struct ContentView: View {
             Button("好", role: .cancel) { player.error = nil }
         } message: { Text(player.error ?? "") }
         .alert("该备份歌单了", isPresented: $showBackupReminder) {
-            Button("去设置导出") { selectedTab = 3 }
+            Button("去我的导出") { selectedTab = 4 }
             Button("稍后", role: .cancel) {}
-        } message: { Text("已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在设置 → 通用里导出。") }
+        } message: { Text("已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在我的 → 通用里导出。") }
         .onAppear {
             // First launch only: an existing library means this is
             // not a new user, never interrupt with the guide.
@@ -98,17 +98,19 @@ struct ContentView: View {
         if #available(iOS 26.0, *) {
             TabView(selection: $selectedTab) {
                 Tab("搜索", systemImage: "magnifyingglass", value: 0) { offlineAware { SearchView() }.adaptiveContent() }
-                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 2 }) }.adaptiveContent() }
-                Tab("资料库", systemImage: "music.note.list", value: 2) { LibraryView().adaptiveContent() }
-                Tab("设置", systemImage: "gearshape", value: 3) { SettingsView().adaptiveContent() }
+                Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 3 }) }.adaptiveContent() }
+                Tab("Soda", systemImage: "music.note", value: 2) { SodaHomeView().adaptiveContent() }
+                Tab("资料库", systemImage: "music.note.list", value: 3) { LibraryView().adaptiveContent() }
+                Tab("我的", systemImage: "person.crop.circle", value: 4) { SettingsView().adaptiveContent() }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
             TabView(selection: $selectedTab) {
                 offlineAware { SearchView() }.adaptiveContent().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
-                offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 2 }) }.adaptiveContent().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
-                LibraryView().adaptiveContent().tabItem { Label("资料库", systemImage: "music.note.list") }.tag(2)
-                SettingsView().adaptiveContent().tabItem { Label("设置", systemImage: "gearshape") }.tag(3)
+                offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 3 }) }.adaptiveContent().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
+                SodaHomeView().adaptiveContent().tabItem { Label("Soda", systemImage: "music.note") }.tag(2)
+                LibraryView().adaptiveContent().tabItem { Label("资料库", systemImage: "music.note.list") }.tag(3)
+                SettingsView().adaptiveContent().tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(4)
             }
         }
     }

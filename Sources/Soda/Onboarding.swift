@@ -22,7 +22,7 @@ struct OnboardingView: View {
              detail: "不用注册账号。在搜索页输入歌名或歌手名，点一首歌就开始播放。"),
         Page(icon: "heart.fill",
              title: "喜欢都存在本机",
-             detail: "收藏、歌单、最近播放和听歌记录保存在这台手机上。换手机或重装前，先在设置里导出一份备份。"),
+             detail: "收藏、歌单、最近播放和听歌记录保存在这台手机上。换手机或重装前，先在我的里导出一份备份。"),
         Page(icon: "arrow.down.circle.fill",
              title: "下载后断网也能播",
              detail: "把常听的歌下载到本机，打开离线模式，没网也能继续听。歌单也可以一键导入。"),

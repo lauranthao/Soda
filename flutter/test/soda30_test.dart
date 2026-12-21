@@ -400,6 +400,28 @@ void main() {
       player.dispose();
     });
 
+    testWidgets('Soda home reuses entry section and remaining pages',
+        (tester) async {
+      final store = Store();
+      final player = PlayerCtl(store);
+      await tester.pumpWidget(
+        MaterialApp(
+            home: Scaffold(body: SodaHomePage(store: store, player: player))),
+      );
+      await tester.pump();
+      expect(find.text('Soda'), findsWidgets);
+      expect(find.byType(Soda30EntrySection), findsOneWidget);
+      expect(find.text('开始听'), findsOneWidget);
+      expect(find.text('Soda Now'), findsOneWidget);
+      expect(find.text('智能发现'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('备份增强'), 200,
+          scrollable: find.byType(Scrollable).first);
+      expect(find.text('备份增强'), findsOneWidget);
+      // Let entrance animations finish so no timer outlives the test.
+      await tester.pump(const Duration(milliseconds: 600));
+      player.dispose();
+    });
+
     testWidgets('mood page shows eight cards', (tester) async {
       final store = Store();
       final player = PlayerCtl(store);

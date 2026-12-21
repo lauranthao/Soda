@@ -55,6 +55,13 @@ void main() {
       expect(widths.first, SodaLayout.contentMaxWidth);
     });
 
+    test('five destinations in Soda 5.0 order', () {
+      expect(
+        sodaNavDestinations.map((d) => d.label).toList(),
+        ['搜索', '漫游', 'Soda', '资料库', '我的'],
+      );
+    });
+
     test('two-column split keeps order down each column', () {
       final (left, right) = SodaTwoColumn.splitIndices(6);
       expect(left, [0, 2, 4]);
@@ -180,8 +187,14 @@ void main() {
         onToggleQueue: () => queueToggles++,
       ),
     )));
-    await tester.tap(find.text('资料库'));
+    // Brand mark also reads Soda; the destination is last.
+    await tester.tap(find.text('Soda').last);
     expect(tab, 2);
+    await tester.tap(find.text('资料库'));
+    expect(tab, 3);
+    await tester.tap(find.text('我的'));
+    expect(tab, 4);
+    expect(find.textContaining('Ctrl 1–5'), findsOneWidget);
     await tester.tap(find.text('播放队列'));
     expect(queueToggles, 1);
     expect(find.text('3'), findsOneWidget);
@@ -283,6 +296,17 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(SodaSideNav), findsNothing);
     expect(find.text('漫游'), findsWidgets);
+    // Bottom capsule carries all five destinations.
+    for (final label in ['搜索', '漫游', 'Soda', '资料库', '我的']) {
+      expect(find.text(label), findsWidgets, reason: label);
+    }
+    expect(
+        tester
+            .widgetList<IndexedStack>(find.descendant(
+                of: find.byType(Shell), matching: find.byType(IndexedStack)))
+            .first
+            .index,
+        0);
 
     tester.view.physicalSize = const Size(1440, 900);
     await tester
@@ -293,11 +317,47 @@ void main() {
     await tester.tap(find.text('播放队列'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(SodaQueuePanel), findsOneWidget);
-    // Ctrl+3 jumps to the library tab.
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-    await tester.pump(const Duration(milliseconds: 400));
+    Future<void> ctrlDigit(LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    int shellIndex() => tester
+        .widgetList<IndexedStack>(find.descendant(
+            of: find.byType(Shell), matching: find.byType(IndexedStack)))
+        .first
+        .index!;
+
+    // Ctrl+3 is the Soda home tab, Ctrl+4 the library, Ctrl+5 mine.
+    await ctrlDigit(LogicalKeyboardKey.digit3);
+    expect(shellIndex(), 2);
+    expect(find.text('开始听'), findsWidgets);
+    await ctrlDigit(LogicalKeyboardKey.digit4);
+    expect(shellIndex(), 3);
     expect(find.text('我喜欢的音乐'), findsWidgets);
+    await ctrlDigit(LogicalKeyboardKey.digit5);
+    expect(shellIndex(), 4);
+    expect(find.text('设置、音质、播放、外观和数据都在这里。'), findsWidgets);
+    await ctrlDigit(LogicalKeyboardKey.digit1);
+    expect(shellIndex(), 0);
+    await ctrlDigit(LogicalKeyboardKey.digit2);
+    expect(shellIndex(), 1);
+  });
+
+  testWidgets('roam keeps discovery, drops entry/quick/liked stacking',
+      (tester) async {
+    final store = Store()..liked.add(_song('喜欢的歌', '歌手'));
+    final player = PlayerCtl(store);
+    addTearDown(player.dispose);
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: RoamPage(store: store, player: player))));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('为你漫游'), findsOneWidget);
+    expect(find.byType(Soda30EntrySection), findsNothing);
+    expect(find.text('快捷入口'), findsNothing);
+    // The liked stack is gone; liked songs live in the library.
+    expect(find.text('我喜欢的音乐'), findsNothing);
   });
 }

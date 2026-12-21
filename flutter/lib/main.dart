@@ -35,7 +35,7 @@ part 'soda30_pages.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 147;
+const sodaBuild = 148;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -4119,15 +4119,17 @@ class _ShellState extends State<Shell> {
         setState(() {});
       });
     }
-    // iOS tab order: search, roam, library, settings.
+    // Soda 5.0 tab order: search, roam, Soda home, library, mine.
+    // IndexedStack keeps every page's state while switching.
     final pages = [
       SearchPage(store: widget.store, player: widget.player),
       RoamPage(
         store: widget.store,
         player: widget.player,
         onSearch: () => _select(0),
-        onLibrary: () => _select(2),
+        onLibrary: () => _select(3),
       ),
+      SodaHomePage(store: widget.store, player: widget.player),
       LibraryPage(store: widget.store, player: widget.player),
       SettingsPage(store: widget.store, player: widget.player),
     ];
@@ -4136,18 +4138,19 @@ class _ShellState extends State<Shell> {
       builder: (context, _) {
         final player = widget.player;
         return CallbackShortcuts(
-          // Desktop keyboard: Ctrl+K search, Ctrl+1..4 tabs, media keys.
+          // Desktop keyboard: Ctrl+K search, Ctrl+1..5 tabs, media keys.
           // Plain keys are left alone so text fields keep working.
           bindings: {
             const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
                 _select(0),
-            for (var i = 0; i < 4; i++)
+            for (var i = 0; i < sodaNavDestinations.length; i++)
               SingleActivator(
                 [
                   LogicalKeyboardKey.digit1,
                   LogicalKeyboardKey.digit2,
                   LogicalKeyboardKey.digit3,
                   LogicalKeyboardKey.digit4,
+                  LogicalKeyboardKey.digit5,
                 ][i],
                 control: true,
               ): () => _select(i),
@@ -4318,10 +4321,11 @@ class _ShellState extends State<Shell> {
                         vertical: 6,
                       ),
                       child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
                         children: [
+                          // Five destinations share the capsule width
+                          // evenly so narrow phones never overflow.
                           for (var i = 0; i < sodaNavDestinations.length; i++)
-                            _navItem(i),
+                            Expanded(child: _navItem(i)),
                         ],
                       ),
                     ),
@@ -4348,8 +4352,7 @@ class _ShellState extends State<Shell> {
       child: AnimatedContainer(
         duration: SodaMotion.of(context, SodaMotion.fast),
         curve: SodaMotion.enter,
-        constraints: const BoxConstraints(minWidth: 64),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(999),
           gradient: selected
@@ -4373,6 +4376,8 @@ class _ShellState extends State<Shell> {
             const SizedBox(height: 2),
             Text(
               destination.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 10,
                 color: color,
@@ -4655,29 +4660,10 @@ class _RoamPageState extends State<RoamPage> {
               _recentSection(context),
             ],
             const SizedBox(height: SodaLayout.xxl),
+            // Discovery only: the Soda entry section lives on the
+            // Soda home tab, quick actions and liked songs in the
+            // library, so roam no longer stacks all three.
             _recommendationSection(context, hasHistory),
-            const SizedBox(height: SodaLayout.xxl),
-            Soda30EntrySection(store: store, player: player),
-            const SizedBox(height: SodaLayout.xxl),
-            _quickSection(context),
-            if (store.liked.isNotEmpty) ...[
-              const SizedBox(height: SodaLayout.xxl),
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
-                child: SectionHeader(
-                  title: '我喜欢的音乐',
-                  subtitle: '共 ${store.liked.length} 首',
-                ),
-              ),
-              const SizedBox(height: SodaLayout.md),
-              for (var i = 0; i < min(store.liked.length, 10); i++)
-                SongRow(
-                  song: store.liked[i],
-                  playing: player.current?.id == store.liked[i].id,
-                  onTap: () => player.playQueue(store.liked, i),
-                ),
-            ],
             const SizedBox(height: SodaLayout.xxl),
           ],
         );
@@ -4971,69 +4957,6 @@ class _RoamPageState extends State<RoamPage> {
                 const SizedBox(height: SodaLayout.sm),
             ],
           ],
-        ],
-      ),
-    );
-  }
-
-  Widget _quickSection(BuildContext context) {
-    void go() => widget.onLibrary?.call();
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const SectionHeader(title: '快捷入口', subtitle: '收藏、歌单和离线音乐'),
-          const SizedBox(height: SodaLayout.md),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: QuickAction(
-                  title: '我喜欢',
-                  detail: '收藏的歌曲',
-                  icon: CupertinoIcons.heart_fill,
-                  count: store.liked.length,
-                  emphasized: true,
-                  onTap: go,
-                ),
-              ),
-              const SizedBox(width: SodaLayout.md),
-              Expanded(
-                child: QuickAction(
-                  title: '我的歌单',
-                  detail: '整理你的收藏',
-                  icon: CupertinoIcons.music_note_list,
-                  count: store.playlists.length,
-                  onTap: go,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: SodaLayout.md),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: QuickAction(
-                  title: '已下载',
-                  detail: '断网也能听',
-                  icon: CupertinoIcons.arrow_down_circle_fill,
-                  count: store.downloads.length,
-                  onTap: go,
-                ),
-              ),
-              const SizedBox(width: SodaLayout.md),
-              Expanded(
-                child: QuickAction(
-                  title: '听歌报告',
-                  detail: '看看最近听了什么',
-                  icon: CupertinoIcons.chart_bar_fill,
-                  onTap: go,
-                ),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -5655,8 +5578,6 @@ class LibraryPage extends StatelessWidget {
               ),
             ),
             const SizedBox(height: SodaLayout.xxl),
-            Soda30EntrySection(store: store, player: player),
-            const SizedBox(height: SodaLayout.xxl),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
               child: SectionHeader(
@@ -6209,9 +6130,9 @@ class _SettingsPageState extends State<SettingsPage> {
           padding: const EdgeInsets.only(top: SodaLayout.sm),
           children: [
             const PageHeader(
-              eyebrow: 'Soda · Settings',
-              title: '设置',
-              subtitle: '音质、播放、外观和数据都在这里。',
+              eyebrow: 'Soda · Mine',
+              title: '我的',
+              subtitle: '设置、音质、播放、外观和数据都在这里。',
             ),
             const SizedBox(height: SodaLayout.lg),
             SodaTwoColumn(children: [

@@ -49,7 +49,7 @@ void main() {
     restored.dispose();
   });
 
-  test('build number is 147', () {
-    expect(sodaBuild, 147);
+  test('build number is 148', () {
+    expect(sodaBuild, 148);
   });
 }

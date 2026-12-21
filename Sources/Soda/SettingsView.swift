@@ -567,7 +567,7 @@ struct SettingsView: View {
             .fullScreenCover(isPresented: $showCarMode) {
                 CarModeView().environmentObject(player).environmentObject(Library.shared)
             }
-            .navigationTitle("设置")
+            .navigationTitle("我的")
             .navigationBarTitleDisplayMode(.large)
             .background {
                 Color.clear

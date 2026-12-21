@@ -686,11 +686,14 @@ class SodaNavDestination {
   final String label;
 }
 
+/// Soda 5.0 tab order, shared by the bottom capsule and the side
+/// nav: search, roam, Soda home, library, mine.
 const sodaNavDestinations = <SodaNavDestination>[
   SodaNavDestination(CupertinoIcons.search, '搜索'),
   SodaNavDestination(CupertinoIcons.dot_radiowaves_left_right, '漫游'),
+  SodaNavDestination(CupertinoIcons.music_note, 'Soda'),
   SodaNavDestination(CupertinoIcons.music_note_list, '资料库'),
-  SodaNavDestination(CupertinoIcons.gear, '设置'),
+  SodaNavDestination(CupertinoIcons.person_crop_circle, '我的'),
 ];
 
 /// Wide-window side navigation: brand mark, destinations with a sliding
@@ -863,7 +866,7 @@ class SodaSideNav extends StatelessWidget {
           ),
           const SizedBox(height: SodaLayout.md),
           Text(
-            'Ctrl K 搜索 · Ctrl 1–4 切换',
+            'Ctrl K 搜索 · Ctrl 1–5 切换',
             style: SodaType.caption(
               scheme.onSurfaceVariant.withValues(alpha: 0.75),
             ),
