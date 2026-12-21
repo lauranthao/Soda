@@ -1419,3 +1419,195 @@ final class Soda30Tests: XCTestCase {
         XCTAssertEqual(SodaMood.allCases.count, 8)
     }
 }
+
+
+// MARK: - Soda 4.0 intelligence
+
+@MainActor
+final class SodaIntelligenceTests: XCTestCase {
+    private func song(_ name: String, _ artist: String,
+                      handle: String, durationMS: Int = 200000) -> Song {
+        return Song(name: name, artist: artist, durationMS: durationMS,
+                    platform: .local, handle: handle)
+    }
+
+    private func freshDefaults() -> UserDefaults {
+        let name = "soda40.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    func testEventStoreRecordIsIdempotentByID() {
+        let store = SodaEventStore(defaults: freshDefaults(), key: "events")
+        let event = SodaEvent(type: .trackStarted,
+                              song: song("晴天", "周杰伦", handle: "1"),
+                              source: "test")
+        store.record(event)
+        store.record(event)
+        XCTAssertEqual(store.events.count, 1)
+        store.record(SodaEvent(type: .trackStarted,
+                               song: song("晴天", "周杰伦", handle: "1"),
+                               source: "test"))
+        XCTAssertEqual(store.events.count, 2)
+    }
+
+    func testEventStoreCapDropsOldestAndClearEmpties() throws {
+        let defaults = freshDefaults()
+        let seeded = (0..<SodaEventStore.cap).map { index in
+            SodaEvent(type: .trackStarted, atMS: index, source: "test")
+        }
+        defaults.set(try JSONEncoder().encode(seeded), forKey: "events")
+        let store = SodaEventStore(defaults: defaults, key: "events")
+        XCTAssertEqual(store.events.count, SodaEventStore.cap)
+        store.record(SodaEvent(type: .trackStarted, atMS: 999999, source: "test"))
+        XCTAssertEqual(store.events.count, SodaEventStore.cap)
+        XCTAssertEqual(store.events.first?.atMS, 1)
+        XCTAssertEqual(store.events.last?.atMS, 999999)
+        store.clear()
+        XCTAssertTrue(store.events.isEmpty)
+        store.rebuild()
+        XCTAssertTrue(store.events.isEmpty)
+    }
+
+    func testEventStoreCorruptDataDegradesToEmpty() {
+        let defaults = freshDefaults()
+        defaults.set(Data("not json".utf8), forKey: "events")
+        let store = SodaEventStore(defaults: defaults, key: "events")
+        XCTAssertTrue(store.events.isEmpty)
+        store.record(.moodSelected, detail: SodaMood.night.rawValue, source: "test")
+        XCTAssertEqual(store.currentMood, .night)
+        let reloaded = SodaEventStore(defaults: defaults, key: "events")
+        XCTAssertEqual(reloaded.events.count, 1)
+        XCTAssertEqual(reloaded.currentMood, .night)
+    }
+
+    func testIdentityMergesDecorationAndFeat() {
+        let plain = song("晴天", "周杰伦", handle: "1")
+        let decorated = song("晴天（完整版）", "周杰伦", handle: "2")
+        let featured = song("晴天 feat. 某人", "周杰伦", handle: "3")
+        XCTAssertTrue(SodaSongIdentity.sameIdentity(plain, decorated))
+        XCTAssertTrue(SodaSongIdentity.sameIdentity(plain, featured))
+        XCTAssertEqual(SodaSongIdentity.identityKey(plain),
+                       SodaSongIdentity.identityKey(decorated))
+    }
+
+    func testIdentityKeepsVersionsApart() {
+        let plain = song("晴天", "周杰伦", handle: "1")
+        let live = song("晴天 (Live)", "周杰伦", handle: "2")
+        let accompaniment = song("晴天（伴奏）", "周杰伦", handle: "3")
+        let cover = song("晴天（翻唱）", "周杰伦", handle: "4")
+        XCTAssertFalse(SodaSongIdentity.sameIdentity(plain, live))
+        XCTAssertFalse(SodaSongIdentity.sameIdentity(plain, accompaniment))
+        XCTAssertFalse(SodaSongIdentity.sameIdentity(plain, cover))
+        XCTAssertFalse(SodaSongIdentity.sameIdentity(live, accompaniment))
+    }
+
+    func testIdentityDurationGapDoesNotMerge() {
+        let short = song("晴天", "周杰伦", handle: "1", durationMS: 200000)
+        let long = song("晴天", "周杰伦", handle: "2", durationMS: 220000)
+        let close = song("晴天", "周杰伦", handle: "3", durationMS: 207000)
+        let unknown = song("晴天", "周杰伦", handle: "4", durationMS: 0)
+        XCTAssertFalse(SodaSongIdentity.sameIdentity(short, long))
+        XCTAssertTrue(SodaSongIdentity.sameIdentity(short, close))
+        XCTAssertTrue(SodaSongIdentity.sameIdentity(short, unknown))
+    }
+
+    func testProfileWeightsLikeBeatsSkipDislikeStrongest() {
+        let events = [
+            SodaEvent(type: .trackLiked, song: song("甲", "歌手一", handle: "1"), source: "test"),
+            SodaEvent(type: .trackSkipped, song: song("乙", "歌手二", handle: "2"), source: "test"),
+            SodaEvent(type: .trackDisliked, song: song("丙", "歌手三", handle: "3"), source: "test"),
+            SodaEvent(type: .trackCompleted, song: song("丁", "歌手四", handle: "4"), source: "test"),
+        ]
+        let profile = MusicProfile.derive(events: events, stats: [],
+                                          playDays: [:], playHours: [:])
+        XCTAssertGreaterThan(profile.weight(forArtist: "歌手一"), 0)
+        XCTAssertLessThan(profile.weight(forArtist: "歌手二"), 0)
+        XCTAssertLessThan(profile.weight(forArtist: "歌手三"),
+                          profile.weight(forArtist: "歌手二"))
+        XCTAssertGreaterThan(profile.weight(forArtist: "歌手一"),
+                             profile.weight(forArtist: "歌手四"))
+        XCTAssertEqual(profile.topArtists.first?.artist, "歌手一")
+        XCTAssertTrue(profile.insufficient)
+    }
+
+    func testProfileSufficientAfterEnoughSignalsAndExplorationMatchesDNA() {
+        let events = (0..<10).map { index in
+            SodaEvent(type: .trackStarted,
+                      song: song("歌\(index)", "歌手", handle: "\(index)"),
+                      source: "test")
+        }
+        let stats = [
+            PlayStat(song: song("甲", "歌手一", handle: "a"), count: 3, lastMS: 1),
+            PlayStat(song: song("乙", "歌手二", handle: "b"), count: 1, lastMS: 1),
+        ]
+        let profile = MusicProfile.derive(events: events, stats: stats,
+                                          playDays: ["2026-12-21": 4],
+                                          playHours: ["21": 4])
+        XCTAssertFalse(profile.insufficient)
+        let dna = SodaStats.dna(stats: stats, playDays: ["2026-12-21": 4],
+                                playHours: ["21": 4])
+        XCTAssertEqual(profile.explorationRatio, dna.explorationRatio)
+        XCTAssertEqual(profile.hourDistribution[21], 4)
+        XCTAssertEqual(profile.peakHour, 21)
+    }
+
+    func testRecommendationDedupesIdentityAndCapsArtist() {
+        let candidates = [
+            song("晴天", "周杰伦", handle: "1"),
+            song("晴天（完整版）", "周杰伦", handle: "2"),
+            song("七里香", "周杰伦", handle: "3"),
+            song("稻香", "周杰伦", handle: "4"),
+            song("夜曲", "周杰伦", handle: "5"),
+            song("别的歌", "别的歌手", handle: "6"),
+        ]
+        let result = SodaRecommender.score(candidates: candidates,
+                                           profile: MusicProfile(),
+                                           feedback: SodaFeedback(),
+                                           queueIDs: [])
+        let titles = result.map { $0.song.name }
+        XCTAssertEqual(titles.filter { $0.hasPrefix("晴天") }.count, 1)
+        XCTAssertEqual(result.filter { $0.song.artist == "周杰伦" }.count, 2)
+        XCTAssertTrue(titles.contains("别的歌"))
+    }
+
+    func testRecommendationFiltersNegativeFeedbackQueueAndStrongNegativeArtist() {
+        let never = song("不要", "歌手一", handle: "n")
+        let disliked = song("不喜欢", "歌手二", handle: "d")
+        let queued = song("在队列", "歌手三", handle: "q")
+        let hatedArtistSong = song("讨厌的歌手", "歌手四", handle: "h")
+        let fine = song("可以", "歌手五", handle: "f")
+        var feedback = SodaFeedback()
+        feedback.neverIDs = [never.id]
+        feedback.dislikedUntil = [disliked.id: Date().addingTimeInterval(3600).timeIntervalSince1970]
+        let profile = MusicProfile.derive(
+            events: [SodaEvent(type: .trackDisliked,
+                               song: song("旧歌", "歌手四", handle: "old"),
+                               source: "test")],
+            stats: [], playDays: [:], playHours: [:])
+        let result = SodaRecommender.score(
+            candidates: [never, disliked, queued, hatedArtistSong, fine],
+            profile: profile, feedback: feedback, queueIDs: [queued.id])
+        XCTAssertEqual(result.map { $0.song.id }, [fine.id])
+    }
+
+    func testRecommendationRanksKnownArtistFirstWithRealReason() {
+        let events = (0..<3).map { index in
+            SodaEvent(type: .trackLiked,
+                      song: song("旧歌\(index)", "常听歌手", handle: "old\(index)"),
+                      source: "test")
+        }
+        let profile = MusicProfile.derive(events: events, stats: [],
+                                          playDays: [:], playHours: [:])
+        let known = song("新歌", "常听歌手", handle: "k")
+        let unknown = song("另一首", "没听过", handle: "u")
+        let result = SodaRecommender.score(candidates: [unknown, known],
+                                           profile: profile,
+                                           feedback: SodaFeedback(),
+                                           queueIDs: [])
+        XCTAssertEqual(result.first?.song.id, known.id)
+        XCTAssertTrue(result.first?.reason.contains("常听歌手") ?? false)
+        XCTAssertGreaterThan(result[0].score, result[1].score)
+    }
+}

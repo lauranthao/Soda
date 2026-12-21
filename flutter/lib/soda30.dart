@@ -1,6 +1,6 @@
 part of 'main.dart';
 
-// Soda 3.0 Premium (Android + Windows): smart discovery, radio,
+// Soda 4.0 (Android + Windows): smart discovery, radio,
 // mood, visualizer, music DNA, memories, insights, audio lab,
 // smart library and stronger backup. Everything is computed from
 // real local data (liked / recent / play counts / timed play
@@ -12,18 +12,66 @@ part of 'main.dart';
 
 // ------------------------------ data ---------------------------------------
 
+/// Event kinds recorded in the timed log. The same names are
+/// used on every platform so a profile means the same thing
+/// everywhere. Older records carry no kind and read back as
+/// [SodaEventType.trackStarted], which is what they were.
+abstract final class SodaEventType {
+  static const trackStarted = 'track_started';
+  static const trackCompleted = 'track_completed';
+  static const trackSkipped = 'track_skipped';
+  static const liked = 'liked';
+  static const unliked = 'unliked';
+  static const disliked = 'disliked';
+  static const searchPerformed = 'search_performed';
+  static const moodSelected = 'mood_selected';
+  static const recommendationAccepted = 'recommendation_accepted';
+  static const recommendationRejected = 'recommendation_rejected';
+  static const playlistCreated = 'playlist_created';
+  static const queueChanged = 'queue_changed';
+}
+
+/// One entry in the timed log. [songId] is empty for events
+/// that are not about one song (a search, a mood, a new
+/// playlist); [source] then carries the word, mood or name.
+/// [eventId] makes recording idempotent: the same id never
+/// lands twice, so a hook that fires again cannot double up.
 class PlayEvent {
-  const PlayEvent(this.songId, this.atMs);
+  const PlayEvent(this.songId, this.atMs,
+      {this.type = SodaEventType.trackStarted, this.source, this.eventId});
   final String songId;
   final int atMs;
+  final String type;
+  final String? source;
+  final String? eventId;
   DateTime get at => DateTime.fromMillisecondsSinceEpoch(atMs);
-  Map<String, dynamic> toJson() => {'id': songId, 'at': atMs};
+  bool get isPlay => type == SodaEventType.trackStarted;
+  Map<String, dynamic> toJson() => {
+        'id': songId,
+        'at': atMs,
+        if (type != SodaEventType.trackStarted) 'type': type,
+        if (source != null) 'source': source,
+        if (eventId != null) 'eventId': eventId,
+      };
   static PlayEvent? fromJson(dynamic v) {
     if (v is! Map) return null;
     final id = v['id'];
     final at = v['at'];
-    if (id is! String || id.isEmpty || at is! num) return null;
-    return PlayEvent(id, at.toInt());
+    if (at is! num) return null;
+    final type = v['type'];
+    final songId = id is String ? id : '';
+    // A record with neither a song nor a kind is junk; an old
+    // record has a song and no kind, a new songless record has
+    // a kind and an empty song.
+    if (songId.isEmpty && type is! String) return null;
+    return PlayEvent(
+      songId,
+      at.toInt(),
+      type:
+          type is String && type.isNotEmpty ? type : SodaEventType.trackStarted,
+      source: v['source'] is String ? v['source'] as String : null,
+      eventId: v['eventId'] is String ? v['eventId'] as String : null,
+    );
   }
 }
 
@@ -46,7 +94,7 @@ class CustomEqPreset {
 }
 
 /// A saved smart-playlist rule, re-evaluated against the library
-/// every time it is opened (dynamic, never a frozen copy).
+/// every time it is opened (dynamic, never frozen).
 class SmartRule {
   const SmartRule({
     required this.name,
@@ -216,23 +264,50 @@ class Soda30Data extends ChangeNotifier {
     return run;
   }
 
-  /// Timed play record: the honest basis for memories, trends and
-  /// time-of-day insights. Older plays only have counts, and the
-  /// UI says so instead of inventing times for them.
-  void recordPlayEvent(Song song, {DateTime? at}) {
+  int _eventCounter = 0;
+
+  /// Records one timed event. Returns false when [id] was
+  /// already recorded, so the same action can never count
+  /// twice. Without an [id] a fresh one is minted per call.
+  /// The log stays capped at [maxEvents], oldest first out.
+  bool recordEvent(String type, Song? song,
+      {String? source, String? id, DateTime? at}) {
     if (!_loaded) {
       // Never save over stored premium state before reading it.
-      load().then((_) => recordPlayEvent(song, at: at));
-      return;
+      load()
+          .then((_) => recordEvent(type, song, source: source, id: id, at: at));
+      return false;
     }
+    if (id != null && events.any((e) => e.eventId == id)) return false;
     final when = at ?? DateTime.now();
-    events.add(PlayEvent(song.id, when.millisecondsSinceEpoch));
+    final eventId = id ??
+        '$type:${when.millisecondsSinceEpoch}:${_eventCounter++}:${song?.id ?? source ?? ''}';
+    events.add(PlayEvent(song?.id ?? '', when.millisecondsSinceEpoch,
+        type: type, source: source, eventId: eventId));
     if (events.length > maxEvents) {
       events.removeRange(0, events.length - maxEvents);
     }
-    firstPlayedMs.putIfAbsent(song.id, () => when.millisecondsSinceEpoch);
+    if (type == SodaEventType.trackStarted && song != null) {
+      firstPlayedMs.putIfAbsent(song.id, () => when.millisecondsSinceEpoch);
+    }
     save();
+    return true;
   }
+
+  /// Timed play record: the honest basis for memories, trends and
+  /// time-of-day insights. Older plays only have counts, and the
+  /// UI says so instead of inventing times for them.
+  void recordPlayEvent(Song song, {DateTime? at, String? source}) {
+    recordEvent(SodaEventType.trackStarted, song, at: at, source: source);
+  }
+
+  /// Play-start events only: the basis every play statistic
+  /// (memories, trends, time of day) is computed from, so
+  /// likes, skips and searches never inflate a play count.
+  List<PlayEvent> get playEvents => [
+        for (final e in events)
+          if (e.isPlay) e
+      ];
 
   bool isDisliked(Song song) =>
       dislikedIds.contains(song.id) ||
@@ -247,6 +322,8 @@ class Soda30Data extends ChangeNotifier {
       }
     }
     dailySongs.removeWhere((s) => s.id == song.id);
+    recordEvent(SodaEventType.disliked, song,
+        source: artistToo ? 'song+artist' : 'song');
     save();
   }
 
@@ -268,21 +345,88 @@ String soda30Norm(String value) => value
     .toLowerCase()
     .replaceAll(RegExp(r'[\s\-_·・,，.。!！?？:：;；()（）\[\]"“”‘’]'), '');
 
-String soda30SongKey(Song song) =>
-    '${soda30Norm(song.name)}|${soda30Norm(song.artist)}';
+String soda30SongKey(Song song) => identityKey(song);
 
-/// Drops exact repeats and same title+artist on another line,
-/// keeping the first (best-ranked) copy.
+const _versionWords = [
+  'live',
+  '现场',
+  '演唱会',
+  '伴奏',
+  'instrumental',
+  '纯音乐',
+  '翻唱',
+  'cover',
+  'remix',
+  '混音',
+  'dj版',
+  'acoustic',
+  '不插电',
+  'demo',
+  '加速',
+  '减速',
+];
+
+/// Title with version words taken out, so the studio cut and
+/// its live cut share a base while the markers below keep
+/// them apart as different recordings.
+String _baseTitle(String name) {
+  var title = name.toLowerCase();
+  // Bracketed tails usually carry the version note.
+  title = title.replaceAll(RegExp(r'[\(（\[【][^\)）\]】]*[\)）\]】]'), ' ');
+  for (final word in _versionWords) {
+    title = title.replaceAll(word, ' ');
+  }
+  return soda30Norm(title);
+}
+
+/// The one identity a recording has across lines: normalized
+/// base title, primary artist, and its version markers
+/// (live / backing / cover / remix ...), so the same song on
+/// another line merges and a different version never does.
+String identityKey(Song song) {
+  final artists = Api.splitArtists(song.artist);
+  final primary = artists.isEmpty ? song.artist : artists.first;
+  final markers = Api.versionMarkers(song.name).toList()..sort();
+  return '${_baseTitle(song.name)}|${soda30Norm(primary)}|${markers.join('+')}';
+}
+
+/// Same recording: same identity, and durations that agree
+/// within eight seconds when both are known. A longer or
+/// shorter cut is a different recording and stays separate.
+bool sameIdentity(Song a, Song b) {
+  if (identityKey(a) != identityKey(b)) return false;
+  if (a.durationMS > 0 && b.durationMS > 0) {
+    return (a.durationMS - b.durationMS).abs() <= 8000;
+  }
+  return true;
+}
+
+/// Drops exact repeats and the same recording on another
+/// line, keeping the first (best-ranked) one. Different
+/// versions and cuts more than eight seconds apart stay.
 List<Song> soda30Dedupe(Iterable<Song> songs,
     {Set<String> excludeIds = const {}}) {
   final seenIds = <String>{};
-  final seenKeys = <String>{};
   final out = <Song>[];
+  final keptKeys = <String>[];
   for (final song in songs) {
     if (song.name.trim().isEmpty || excludeIds.contains(song.id)) continue;
     if (!seenIds.add(song.id)) continue;
-    if (!seenKeys.add(soda30SongKey(song))) continue;
+    final key = identityKey(song);
+    var duplicate = false;
+    for (var i = 0; i < out.length; i++) {
+      if (keptKeys[i] != key) continue;
+      final kept = out[i];
+      if (kept.durationMS <= 0 ||
+          song.durationMS <= 0 ||
+          (kept.durationMS - song.durationMS).abs() <= 8000) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (duplicate) continue;
     out.add(song);
+    keptKeys.add(key);
   }
   return out;
 }
@@ -341,6 +485,300 @@ List<Song> soda30DailyOrder(List<Song> songs, String dateKey) {
 String soda30DateKey(DateTime now) =>
     '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
+// ------------------------- music profile -----------------------------------
+
+/// Taste derived from real signals only: current likes,
+/// play counts and the timed event log. Weights are fixed
+/// and readable: a like is a strong yes, a finished play a
+/// plain yes, a skip a weak no, a dislike a strong no.
+/// Discovery, radio and mood all score through this one
+/// profile instead of keeping separate opinions.
+class MusicProfile {
+  const MusicProfile({
+    required this.songAffinity,
+    required this.artistAffinity,
+    required this.artistPlays,
+    required this.likedArtists,
+    required this.hourBuckets,
+    required this.activeHour,
+    required this.exploreRate,
+    required this.signalCount,
+  });
+
+  /// By [identityKey]: how this recording itself is regarded.
+  final Map<String, double> songAffinity;
+
+  /// By normalized artist name.
+  final Map<String, double> artistAffinity;
+  final Map<String, int> artistPlays;
+  final Set<String> likedArtists;
+
+  /// 凌晨 / 上午 / 下午 / 晚上 play starts from the timed log.
+  final List<int> hourBuckets;
+
+  /// Most common listening hour, -1 with no timed plays yet.
+  final int activeHour;
+
+  /// Songs heard exactly once, as a share of distinct songs.
+  final double exploreRate;
+
+  /// Meaningful signals behind the profile.
+  final int signalCount;
+
+  /// Too little history to claim a taste: callers say so and
+  /// lean on fresh picks instead of pretending to know.
+  bool get insufficientData => signalCount < 5;
+
+  static const likeWeight = 10.0;
+  static const likedArtistWeight = 4.0;
+  static const completedWeight = 3.0;
+  static const startedWeight = 1.0;
+  static const acceptedWeight = 2.0;
+  static const skippedWeight = -2.0;
+  static const unlikedWeight = -4.0;
+  static const rejectedWeight = -3.0;
+  static const dislikedWeight = -20.0;
+  static const dislikedArtistWeight = -8.0;
+
+  static MusicProfile compute(Store store, Soda30Data data) {
+    final songAffinity = <String, double>{};
+    final artistAffinity = <String, double>{};
+    void addSong(Song song, double w) {
+      final key = identityKey(song);
+      songAffinity[key] = (songAffinity[key] ?? 0) + w;
+    }
+
+    void addArtists(Song song, double w) {
+      for (final artist in Api.splitArtists(song.artist)) {
+        final key = soda30Norm(artist);
+        if (key.isEmpty) continue;
+        artistAffinity[key] = (artistAffinity[key] ?? 0) + w;
+      }
+    }
+
+    var signals = 0;
+    final likedArtists = <String>{};
+    for (final song in store.liked) {
+      addSong(song, likeWeight);
+      addArtists(song, likedArtistWeight);
+      likedArtists
+          .addAll(Api.splitArtists(song.artist).map((a) => soda30Norm(a)));
+      signals++;
+    }
+    // Historical plays: counts already cover every start, so
+    // timed starts below only add what counts cannot know.
+    final artistPlays = soda30ArtistPlays(store);
+    artistPlays.forEach((artist, plays) {
+      final key = soda30Norm(artist);
+      artistAffinity[key] = (artistAffinity[key] ?? 0) + min(plays, 20) * 0.5;
+    });
+    signals += store.playCounts.values.fold<int>(0, (a, b) => a + b);
+
+    final byId = <String, Song>{
+      for (final song in soda30LibrarySongs(store)) song.id: song,
+      ...store.playedSongs,
+    };
+    final buckets = List.filled(4, 0);
+    final hours = List.filled(24, 0);
+    final startedPerSong = <String, int>{};
+    for (final event in data.events) {
+      final song = byId[event.songId];
+      switch (event.type) {
+        case SodaEventType.trackStarted:
+          buckets[event.at.hour < 6
+              ? 0
+              : event.at.hour < 12
+                  ? 1
+                  : event.at.hour < 18
+                      ? 2
+                      : 3]++;
+          hours[event.at.hour]++;
+          if (song != null && (store.playCounts[song.id] ?? 0) == 0) {
+            final n = (startedPerSong[song.id] ?? 0) + 1;
+            startedPerSong[song.id] = n;
+            if (n <= 5) {
+              addSong(song, startedWeight);
+              addArtists(song, startedWeight * 0.5);
+            }
+          }
+        case SodaEventType.trackCompleted:
+          if (song != null) {
+            addSong(song, completedWeight);
+            addArtists(song, completedWeight * 0.5);
+            signals++;
+          }
+        case SodaEventType.trackSkipped:
+          if (song != null) {
+            addSong(song, skippedWeight);
+            addArtists(song, skippedWeight * 0.5);
+            signals++;
+          }
+        case SodaEventType.liked:
+          // Current likes already carry the strong weight;
+          // the event only marks the artist a little more.
+          if (song != null) addArtists(song, 1);
+        case SodaEventType.unliked:
+          if (song != null) {
+            addSong(song, unlikedWeight);
+            signals++;
+          }
+        case SodaEventType.disliked:
+          if (song != null) {
+            addSong(song, dislikedWeight);
+            addArtists(song, dislikedArtistWeight);
+            signals++;
+          }
+        case SodaEventType.recommendationAccepted:
+          if (song != null) {
+            addSong(song, acceptedWeight);
+            addArtists(song, acceptedWeight * 0.5);
+            signals++;
+          }
+        case SodaEventType.recommendationRejected:
+          if (song != null) {
+            addSong(song, rejectedWeight);
+            addArtists(song, rejectedWeight * 0.5);
+            signals++;
+          }
+      }
+    }
+    // Dislikes recorded before events existed still count.
+    for (final song in byId.values) {
+      if (data.dislikedIds.contains(song.id) &&
+          (songAffinity[identityKey(song)] ?? 0) > dislikedWeight) {
+        addSong(song, dislikedWeight);
+      }
+    }
+    for (final artist in data.dislikedArtists) {
+      final key = soda30Norm(artist);
+      artistAffinity[key] = (artistAffinity[key] ?? 0) + dislikedArtistWeight;
+    }
+
+    var activeHour = -1;
+    var best = 0;
+    for (var h = 0; h < 24; h++) {
+      if (hours[h] > best) {
+        best = hours[h];
+        activeHour = h;
+      }
+    }
+    final distinct = store.playCounts.values.where((n) => n > 0).length;
+    final once = store.playCounts.values.where((n) => n == 1).length;
+    return MusicProfile(
+      songAffinity: songAffinity,
+      artistAffinity: artistAffinity,
+      artistPlays: artistPlays,
+      likedArtists: likedArtists,
+      hourBuckets: buckets,
+      activeHour: activeHour,
+      exploreRate: distinct == 0 ? 0 : once / distinct,
+      signalCount: signals,
+    );
+  }
+
+  double affinityOf(Song song) => songAffinity[identityKey(song)] ?? 0;
+
+  /// Strongest artist affinity on the song, with that artist.
+  (String, double) bestArtist(Song song) {
+    var name = '';
+    var value = double.negativeInfinity;
+    for (final artist in Api.splitArtists(song.artist)) {
+      final v = artistAffinity[soda30Norm(artist)] ?? 0;
+      if (v > value) {
+        value = v;
+        name = artist.trim();
+      }
+    }
+    return (name, value == double.negativeInfinity ? 0 : value);
+  }
+}
+
+class ScoredPick {
+  const ScoredPick(this.song, this.score, this.reason);
+  final Song song;
+  final double score;
+  final String reason;
+}
+
+/// The one recommendation scorer: identity-deduped, negative
+/// feedback filtered out, one artist capped so a list never
+/// turns into a single-artist wall, and every pick carrying
+/// the real reason it ranked where it did.
+List<ScoredPick> recommendSongs({
+  required List<Song> candidates,
+  required Store store,
+  required Soda30Data data,
+  MusicProfile? profile,
+  int take = 30,
+  int maxPerArtist = 3,
+  bool coldOnly = false,
+  MoodDef? mood,
+  Song? seed,
+}) {
+  final taste = profile ?? MusicProfile.compute(store, data);
+  final likedIds = store.liked.map((s) => s.id).toSet();
+  final seedArtists = seed == null
+      ? const <String>{}
+      : Api.splitArtists(seed.artist).map(soda30Norm).toSet();
+  final scored = <ScoredPick>[];
+  for (final song in soda30Dedupe(candidates)) {
+    if (data.isDisliked(song)) continue;
+    if (seed != null && sameIdentity(song, seed)) continue;
+    final own = taste.affinityOf(song);
+    // Repeated skips or a dislike: stop offering it.
+    if (own <= MusicProfile.unlikedWeight) continue;
+    final plays = store.playCounts[song.id] ?? 0;
+    if (coldOnly && (plays > 0 || likedIds.contains(song.id))) continue;
+    final (artistName, artistScore) = taste.bestArtist(song);
+    final artistPlays = taste.artistPlays[artistName] ?? 0;
+    final likedArtist = Api.splitArtists(song.artist)
+        .any((a) => taste.likedArtists.contains(soda30Norm(a)));
+    final sameSeedArtist = seed != null &&
+        Api.splitArtists(song.artist).map(soda30Norm).any(seedArtists.contains);
+    final sameSeedAlbum =
+        seed != null && seed.album.isNotEmpty && song.album == seed.album;
+    var score = artistScore + own;
+    if (plays == 0) score += 3;
+    if (plays >= 5) score -= plays.toDouble();
+    if (likedIds.contains(song.id)) score -= 8;
+    if (sameSeedArtist) score += 6;
+    if (sameSeedAlbum) score += 4;
+    if (mood != null) score += mood.fitsLocal(song) ? 2 : -2;
+    final reason = sameSeedArtist
+        ? '同为 ${seed.artist} 的歌'
+        : sameSeedAlbum
+            ? '出自同一张专辑《${seed.album}》'
+            : artistPlays > 0
+                ? '因为你常听 $artistName（$artistPlays 次）'
+                : likedArtist
+                    ? '来自你喜欢的歌手'
+                    : mood != null && mood.fitsLocal(song)
+                        ? '合「${mood.name}」的心情'
+                        : plays == 0
+                            ? (taste.insufficientData
+                                ? '还没听过的新歌'
+                                : '还没听过，按你的口味挑的')
+                            : '和你最近听的歌相近';
+    scored.add(ScoredPick(song, score, reason));
+  }
+  scored.sort((a, b) {
+    final byScore = b.score.compareTo(a.score);
+    return byScore != 0 ? byScore : a.song.name.compareTo(b.song.name);
+  });
+  final perArtist = <String, int>{};
+  final out = <ScoredPick>[];
+  for (final pick in scored) {
+    final artists = Api.splitArtists(pick.song.artist);
+    final key = soda30Norm(artists.isEmpty ? pick.song.artist : artists.first);
+    final n = perArtist[key] ?? 0;
+    if (n >= maxPerArtist) continue;
+    perArtist[key] = n + 1;
+    out.add(pick);
+    if (out.length >= take) break;
+  }
+  return out;
+}
+
 // --------------------------- discovery -------------------------------------
 
 class DiscoveryPick {
@@ -350,90 +788,48 @@ class DiscoveryPick {
 }
 
 abstract final class DiscoveryEngine {
-  /// Ranks fresh candidates by real affinity: artists the user
-  /// plays and likes score up, already-worn-out songs score down,
-  /// disliked songs/artists never appear. Each pick carries the
-  /// honest reason it was chosen.
+  /// Ranks fresh candidates through the shared profile
+  /// scorer: identity-deduped, negative feedback filtered,
+  /// one artist capped, each pick with its real reason.
   static List<DiscoveryPick> rank({
     required List<Song> candidates,
     required Store store,
     required Soda30Data data,
     int take = 30,
     bool coldOnly = false,
-  }) {
-    final artistPlays = soda30ArtistPlays(store);
-    final likedArtists = <String>{
-      for (final s in store.liked)
-        ...Api.splitArtists(s.artist).map((a) => a.trim()),
-    };
-    final likedIds = store.liked.map((s) => s.id).toSet();
-    final scored = <(Song, double, String)>[];
-    for (final song in soda30Dedupe(candidates)) {
-      if (data.isDisliked(song)) continue;
-      final plays = store.playCounts[song.id] ?? 0;
-      if (coldOnly && (plays > 0 || likedIds.contains(song.id))) continue;
-      final artists = Api.splitArtists(song.artist).map((a) => a.trim());
-      var bestArtist = '';
-      var bestPlays = 0;
-      for (final artist in artists) {
-        final n = artistPlays[artist] ?? 0;
-        if (n > bestPlays) {
-          bestPlays = n;
-          bestArtist = artist;
-        }
-      }
-      final likedArtist = artists.any(likedArtists.contains);
-      var score = bestPlays * 2.0 + (likedArtist ? 6 : 0);
-      if (plays == 0) score += 3;
-      if (plays >= 5) score -= plays.toDouble();
-      if (likedIds.contains(song.id)) score -= 8;
-      final reason = bestPlays > 0
-          ? '因为你常听 $bestArtist（$bestPlays 次）'
-          : likedArtist
-              ? '来自你喜欢的歌手'
-              : plays == 0
-                  ? '还没听过的新歌'
-                  : '和你最近听的歌相近';
-      scored.add((song, score, reason));
-    }
-    scored.sort((a, b) {
-      final byScore = b.$2.compareTo(a.$2);
-      return byScore != 0 ? byScore : a.$1.name.compareTo(b.$1.name);
-    });
-    return [for (final s in scored.take(take)) DiscoveryPick(s.$1, s.$3)];
-  }
+  }) =>
+      [
+        for (final pick in recommendSongs(
+          candidates: candidates,
+          store: store,
+          data: data,
+          take: take,
+          coldOnly: coldOnly,
+        ))
+          DiscoveryPick(pick.song, pick.reason),
+      ];
 
-  /// Similar to a seed song: same artist first, then same album,
-  /// then title neighbours from search; the seed itself and
-  /// disliked entries are excluded.
+  /// Similar to a seed song, scored by the same profile with
+  /// a same-artist / same-album lift; the seed recording
+  /// itself (any line) and disliked entries are excluded.
   static List<DiscoveryPick> similar({
     required Song seed,
     required List<Song> candidates,
     required Soda30Data data,
+    Store? store,
     int take = 30,
-  }) {
-    final seedArtists =
-        Api.splitArtists(seed.artist).map((a) => a.trim()).toSet();
-    final picks = <DiscoveryPick>[];
-    final rest = <DiscoveryPick>[];
-    for (final song in soda30Dedupe(candidates)) {
-      if (song.id == seed.id || soda30SongKey(song) == soda30SongKey(seed)) {
-        continue;
-      }
-      if (data.isDisliked(song)) continue;
-      final sameArtist = Api.splitArtists(song.artist)
-          .map((a) => a.trim())
-          .any(seedArtists.contains);
-      if (sameArtist) {
-        picks.add(DiscoveryPick(song, '同为 ${seed.artist} 的歌'));
-      } else if (seed.album.isNotEmpty && song.album == seed.album) {
-        picks.add(DiscoveryPick(song, '出自同一张专辑《${seed.album}》'));
-      } else {
-        rest.add(DiscoveryPick(song, '和《${seed.name}》相近'));
-      }
-    }
-    return [...picks, ...rest].take(take).toList();
-  }
+  }) =>
+      [
+        for (final pick in recommendSongs(
+          candidates: candidates,
+          store: store ?? Store(),
+          data: data,
+          take: take,
+          maxPerArtist: take,
+          seed: seed,
+        ))
+          DiscoveryPick(pick.song, pick.reason),
+      ];
 }
 
 // ------------------------------ radio --------------------------------------
@@ -486,6 +882,7 @@ class RadioSession {
     var added = 0;
     for (final song in soda30Dedupe(candidates)) {
       if (known.contains(song.id)) continue;
+      if (window.any((kept) => sameIdentity(kept, song))) continue;
       window.add(song);
       known.add(song.id);
       added++;
@@ -622,7 +1019,7 @@ class DnaProfile {
     final avgMinutes =
         durationCount == 0 ? 0.0 : durationSum / durationCount / 60000;
     final hours = List.filled(24, 0);
-    for (final e in data.events) {
+    for (final e in data.playEvents) {
       hours[e.at.hour]++;
     }
     var activeHour = -1;
@@ -696,19 +1093,19 @@ abstract final class MemoriesEngine {
     }
 
     final shelves = <MemoryShelf>[];
-    final lastWeek = data.events
+    final lastWeek = data.playEvents
         .where((e) => now.difference(e.at).inDays < 7 && !e.at.isAfter(now));
     final weekSongs = rankedSongs(lastWeek);
     if (weekSongs.isNotEmpty) {
       shelves.add(MemoryShelf('最近一周', '按带时间的播放记录统计', weekSongs));
     }
-    final lastMonth = data.events
+    final lastMonth = data.playEvents
         .where((e) => now.difference(e.at).inDays < 30 && !e.at.isAfter(now));
     final monthSongs = rankedSongs(lastMonth);
     if (monthSongs.isNotEmpty) {
       shelves.add(MemoryShelf('最近一月', '按带时间的播放记录统计', monthSongs));
     }
-    final sameDay = data.events.where((e) =>
+    final sameDay = data.playEvents.where((e) =>
         e.at.month == now.month && e.at.day == now.day && e.at.year < now.year);
     final sameDaySongs = rankedSongs(sameDay);
     if (sameDaySongs.isNotEmpty) {
@@ -731,7 +1128,7 @@ abstract final class MemoriesEngine {
     // Long-unplayed: known songs whose last timed play is old, or
     // that have counts but never entered the recent list lately.
     final lastPlayed = <String, int>{};
-    for (final e in data.events) {
+    for (final e in data.playEvents) {
       lastPlayed[e.songId] = max(lastPlayed[e.songId] ?? 0, e.atMs);
     }
     final recentIds = store.recent.map((s) => s.id).toSet();
@@ -793,7 +1190,7 @@ abstract final class InsightEngine {
     var prev7 = 0;
     final buckets = List.filled(4, 0);
     final weekdays = List.filled(7, 0);
-    for (final e in data.events) {
+    for (final e in data.playEvents) {
       final days = now.difference(e.at).inDays;
       if (!e.at.isAfter(now) && days < 7) {
         last7++;
@@ -830,7 +1227,7 @@ abstract final class InsightEngine {
       topSongs: songEntries.take(10).toList(),
       topArtists: soda30Ranked(soda30ArtistPlays(store)),
       topAlbums: soda30Ranked(albumCounts),
-      timedPlays: data.events.length,
+      timedPlays: data.playEvents.length,
     );
   }
 }
@@ -1166,10 +1563,11 @@ abstract final class Backup30 {
       final incoming = Soda30Data.fresh()..applyJson(j['premium']);
       data.dislikedIds.addAll(incoming.dislikedIds);
       data.dislikedArtists.addAll(incoming.dislikedArtists);
-      final knownEvents =
-          data.events.map((e) => '${e.songId}@${e.atMs}').toSet();
+      String eventKey(PlayEvent e) =>
+          e.eventId ?? '${e.type}@${e.songId}@${e.atMs}';
+      final knownEvents = data.events.map(eventKey).toSet();
       for (final e in incoming.events) {
-        if (knownEvents.add('${e.songId}@${e.atMs}')) data.events.add(e);
+        if (knownEvents.add(eventKey(e))) data.events.add(e);
       }
       data.events.sort((a, b) => a.atMs.compareTo(b.atMs));
       if (data.events.length > Soda30Data.maxEvents) {
@@ -1301,6 +1699,7 @@ Widget soda30SongRows(
   required PlayerCtl player,
   List<String>? reasons,
   void Function(Song song)? onDislike,
+  void Function(Song song)? onTapSong,
 }) {
   return Column(
     children: [
@@ -1310,7 +1709,10 @@ Widget soda30SongRows(
           playing: player.current?.id == songs[i].id,
           liked: store.isLiked(songs[i]),
           onLike: () => store.toggleLiked(songs[i]),
-          onTap: () => player.playQueue(songs, i),
+          onTap: () {
+            onTapSong?.call(songs[i]);
+            player.playQueue(songs, i);
+          },
           trailing: onDislike == null
               ? null
               : IconButton(
@@ -1359,6 +1761,12 @@ class Soda30HubPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final entries = <(String, String, IconData, Widget)>[
+      (
+        'Soda Now',
+        '正在播放、今日与常听，一眼看清',
+        CupertinoIcons.play_circle_fill,
+        SodaNowPage(store: store, player: player),
+      ),
       (
         '智能发现',
         '每日推荐、相似、歌手探索、冷门好歌',
@@ -1422,7 +1830,7 @@ class Soda30HubPage extends StatelessWidget {
     ];
     return _extraScaffold(
       context,
-      title: 'Soda 3.0',
+      title: 'Soda 4.0',
       child: LayoutBuilder(
         builder: (context, constraints) {
           final columns = constraints.maxWidth >= 900
@@ -1485,8 +1893,8 @@ class Soda30EntrySection extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SectionHeader(
-            title: 'Soda 3.0',
-            subtitle: '智能发现、电台、心情与听歌洞察',
+            title: 'Soda 4.0',
+            subtitle: 'Soda Now、智能发现、电台与心情',
             trailing: SodaChip(
               title: '全部',
               icon: CupertinoIcons.chevron_right,
@@ -1500,21 +1908,21 @@ class Soda30EntrySection extends StatelessWidget {
             children: [
               Expanded(
                 child: QuickAction(
-                  title: '智能发现',
-                  detail: '每日推荐与冷门好歌',
-                  icon: CupertinoIcons.sparkles,
+                  title: 'Soda Now',
+                  detail: '正在播放与今日听歌',
+                  icon: CupertinoIcons.play_circle_fill,
                   emphasized: true,
-                  onTap: () =>
-                      open(DiscoveryPage(store: store, player: player)),
+                  onTap: () => open(SodaNowPage(store: store, player: player)),
                 ),
               ),
               const SizedBox(width: SodaLayout.md),
               Expanded(
                 child: QuickAction(
-                  title: '电台',
-                  detail: '连续听，不用选歌',
-                  icon: CupertinoIcons.dot_radiowaves_left_right,
-                  onTap: () => open(RadioPage(store: store, player: player)),
+                  title: '智能发现',
+                  detail: '每日推荐与冷门好歌',
+                  icon: CupertinoIcons.sparkles,
+                  onTap: () =>
+                      open(DiscoveryPage(store: store, player: player)),
                 ),
               ),
             ],
@@ -1525,20 +1933,19 @@ class Soda30EntrySection extends StatelessWidget {
             children: [
               Expanded(
                 child: QuickAction(
-                  title: '心情',
-                  detail: '八种心情一键开听',
-                  icon: CupertinoIcons.heart_circle_fill,
-                  onTap: () => open(MoodPage(store: store, player: player)),
+                  title: '电台',
+                  detail: '连续听，不用选歌',
+                  icon: CupertinoIcons.dot_radiowaves_left_right,
+                  onTap: () => open(RadioPage(store: store, player: player)),
                 ),
               ),
               const SizedBox(width: SodaLayout.md),
               Expanded(
                 child: QuickAction(
-                  title: '律动可视化',
-                  detail: '六种效果随播放律动',
-                  icon: CupertinoIcons.waveform,
-                  onTap: () =>
-                      open(VisualizerPage(store: store, player: player)),
+                  title: '心情',
+                  detail: '八种心情一键开听',
+                  icon: CupertinoIcons.heart_circle_fill,
+                  onTap: () => open(MoodPage(store: store, player: player)),
                 ),
               ),
             ],
@@ -1647,7 +2054,7 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
               if (seed.album.isNotEmpty) seed.album
             ]);
             picks = DiscoveryEngine.similar(
-                seed: seed, candidates: candidates, data: data);
+                seed: seed, candidates: candidates, data: data, store: store);
           }
         case _DiscoveryTab.artists:
           final known = soda30ArtistPlays(store).keys.toSet();
@@ -1687,6 +2094,8 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
   }
 
   void _dislike(Song song) {
+    data.recordEvent(SodaEventType.recommendationRejected, song,
+        source: 'discovery');
     data.dislike(song);
     setState(() => picks.removeWhere((p) => p.song.id == song.id));
     toast(context, '已减少这类推荐，可在智能发现底部恢复');
@@ -1757,6 +2166,9 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
                   player: player,
                   reasons: picks.map((p) => p.reason).toList(),
                   onDislike: _dislike,
+                  onTapSong: (song) => data.recordEvent(
+                      SodaEventType.recommendationAccepted, song,
+                      source: 'discovery'),
                 ),
               ],
               if (data.dislikedIds.isNotEmpty ||
@@ -1828,8 +2240,17 @@ class _RadioPageState extends State<RadioPage> {
       _fetchCandidates().then((candidates) {
         _refilling = false;
         if (!mounted || !session.active) return;
-        final added = session
-            .refill(candidates.where((s) => !data.isDisliked(s)).toList());
+        final ranked = recommendSongs(
+          candidates: candidates.where((s) => !data.isDisliked(s)).toList(),
+          store: store,
+          data: data,
+          take: candidates.length,
+          maxPerArtist: kind == RadioKind.artist || kind == RadioKind.album
+              ? candidates.length
+              : 4,
+          mood: kind == RadioKind.mood ? mood : null,
+        ).map((pick) => pick.song).toList();
+        final added = session.refill(ranked);
         if (added > 0) {
           // Extend the live queue without restarting playback.
           player.queue = List.of(session.window);
@@ -1861,7 +2282,11 @@ class _RadioPageState extends State<RadioPage> {
         if (seed == null) return const [];
         final found = await soda30SearchMerged([seed.artist, seed.name]);
         return DiscoveryEngine.similar(
-                seed: seed, candidates: found, data: data, take: 40)
+                seed: seed,
+                candidates: found,
+                data: data,
+                store: store,
+                take: 40)
             .map((p) => p.song)
             .toList();
       case RadioKind.artist:
@@ -1910,10 +2335,20 @@ class _RadioPageState extends State<RadioPage> {
       error = null;
     });
     try {
-      final candidates = (await _fetchCandidates())
-          .where((s) => !data.isDisliked(s))
-          .toList()
-        ..shuffle();
+      final fetched =
+          (await _fetchCandidates()).where((s) => !data.isDisliked(s)).toList();
+      // One shared scorer orders the radio too; a single
+      // artist or album station is exempt from the cap.
+      final candidates = recommendSongs(
+        candidates: fetched,
+        store: store,
+        data: data,
+        take: fetched.length,
+        maxPerArtist: kind == RadioKind.artist || kind == RadioKind.album
+            ? fetched.length
+            : 4,
+        mood: kind == RadioKind.mood ? mood : null,
+      ).map((pick) => pick.song).toList();
       if (candidates.isEmpty) {
         error = switch (kind) {
           RadioKind.album => '当前歌曲没有专辑信息，换一首再开专辑电台。',
@@ -1949,6 +2384,8 @@ class _RadioPageState extends State<RadioPage> {
   void _dislikeCurrent() {
     final current = player.current;
     if (current == null) return;
+    data.recordEvent(SodaEventType.recommendationRejected, current,
+        source: 'radio');
     data.dislike(current);
     session.remove(current);
     player.queue = List.of(session.window);
@@ -2023,7 +2460,12 @@ class _RadioPageState extends State<RadioPage> {
                               title: m.name,
                               icon: m.icon,
                               selected: mood == m,
-                              onTap: () => setState(() => mood = m),
+                              onTap: () {
+                                setState(() => mood = m);
+                                data.recordEvent(
+                                    SodaEventType.moodSelected, null,
+                                    source: m.name);
+                              },
                             ),
                         ],
                       ),
@@ -2169,6 +2611,7 @@ class _MoodPageState extends State<MoodPage> {
   MoodDef? picked;
   bool loading = false;
   List<Song> songs = [];
+  List<String> reasons = [];
   String? error;
   final data = Soda30Data.instance;
 
@@ -2182,6 +2625,7 @@ class _MoodPageState extends State<MoodPage> {
   }
 
   Future<void> _open(MoodDef mood) async {
+    data.recordEvent(SodaEventType.moodSelected, null, source: mood.name);
     setState(() {
       picked = mood;
       loading = true;
@@ -2198,7 +2642,16 @@ class _MoodPageState extends State<MoodPage> {
         ...found.where((s) => !data.isDisliked(s)),
         ...local.take(8),
       ]);
-      songs = merged.take(30).toList();
+      final picks = recommendSongs(
+        candidates: merged,
+        store: store,
+        data: data,
+        take: 30,
+        maxPerArtist: 4,
+        mood: mood,
+      );
+      songs = [for (final pick in picks) pick.song];
+      reasons = [for (final pick in picks) pick.reason];
       if (songs.isEmpty) error = '暂时没有找到合适的歌，稍后再试。';
     } catch (_) {
       error = '加载失败，请检查网络后重试。';
@@ -2269,7 +2722,10 @@ class _MoodPageState extends State<MoodPage> {
                     PlayShuffleActions(songs: songs, player: player),
                     const SizedBox(height: SodaLayout.md),
                     soda30SongRows(context,
-                        songs: songs, store: store, player: player),
+                        songs: songs,
+                        store: store,
+                        player: player,
+                        reasons: reasons),
                   ],
                 ],
               ],

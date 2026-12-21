@@ -1675,3 +1675,245 @@ class _BackupPageState extends State<BackupPage> {
     );
   }
 }
+
+// ------------------------------ Soda Now -----------------------------------
+
+/// One glance at right now: what is playing, what is next,
+/// what today actually sounded like (from the timed event
+/// log), the artists heard most, and the last mood picked.
+/// Nothing here is estimated; an empty record says so.
+class SodaNowPage extends StatefulWidget {
+  const SodaNowPage({super.key, required this.store, required this.player});
+  final Store store;
+  final PlayerCtl player;
+  @override
+  State<SodaNowPage> createState() => _SodaNowPageState();
+}
+
+class _SodaNowPageState extends State<SodaNowPage> {
+  final data = Soda30Data.instance;
+  Store get store => widget.store;
+  PlayerCtl get player => widget.player;
+
+  @override
+  void initState() {
+    super.initState();
+    data.load();
+  }
+
+  Song? get _next {
+    if (player.queue.isEmpty || player.shuffle) return null;
+    if (player.index + 1 < player.queue.length) {
+      return player.queue[player.index + 1];
+    }
+    if (player.repeat == RepeatMode.all && player.queue.length > 1) {
+      return player.queue.first;
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _extraScaffold(
+      context,
+      title: 'Soda Now',
+      child: AnimatedBuilder(
+        animation: Listenable.merge([store, player, data]),
+        builder: (context, _) {
+          final now = DateTime.now();
+          bool isToday(PlayEvent e) =>
+              e.at.year == now.year &&
+              e.at.month == now.month &&
+              e.at.day == now.day;
+          final todayPlays = data.playEvents.where(isToday).toList();
+          final todayCompleted = data.events
+              .where(
+                  (e) => e.type == SodaEventType.trackCompleted && isToday(e))
+              .length;
+          final todaySkipped = data.events
+              .where((e) => e.type == SodaEventType.trackSkipped && isToday(e))
+              .length;
+          final byId = <String, Song>{
+            for (final song in soda30LibrarySongs(store)) song.id: song,
+            ...store.playedSongs,
+          };
+          final todaySongs = soda30Dedupe([
+            for (final e in todayPlays.reversed)
+              if (byId[e.songId] case final song?) song,
+          ]).take(5).toList();
+          final topArtists = soda30Ranked(soda30ArtistPlays(store), take: 5);
+          final lastMood = data.events
+              .where((e) => e.type == SodaEventType.moodSelected)
+              .lastOrNull;
+          final profile = MusicProfile.compute(store, data);
+          final current = player.current;
+          final next = _next;
+          void open(Widget page) => Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => page));
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+            children: [
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: _extraCardDecoration(context, radius: 24),
+                child: current == null
+                    ? const SodaEmptyState(
+                        title: '现在没在播放',
+                        icon: CupertinoIcons.play_circle,
+                        message: '播一首歌，这里会显示正在播放和下一首。',
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Cover(url: current.cover, size: 72),
+                              const SizedBox(width: SodaLayout.md),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      player.playing ? '正在播放' : '已暂停',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: context.sodaAccent,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(current.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontSize: 19,
+                                            fontWeight: FontWeight.w700)),
+                                    Text(current.artist,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 13,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSurfaceVariant)),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: player.playing ? '暂停' : '播放',
+                                icon: Icon(
+                                    player.playing
+                                        ? CupertinoIcons.pause_fill
+                                        : CupertinoIcons.play_fill,
+                                    size: 26),
+                                onPressed: () => player.toggle(),
+                              ),
+                              IconButton(
+                                tooltip: '下一首',
+                                icon: const Icon(CupertinoIcons.forward_fill,
+                                    size: 22),
+                                onPressed: () => player.next(),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: SodaLayout.md),
+                          Text(
+                            player.shuffle
+                                ? '下一首：随机播放中，播到才知道'
+                                : next == null
+                                    ? '下一首：队列到头了'
+                                    : '下一首：《${next.name}》— ${next.artist}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 13,
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurfaceVariant),
+                          ),
+                        ],
+                      ),
+              ),
+              const SizedBox(height: SodaLayout.xl),
+              const SectionHeader(title: '今日播放', subtitle: '按带时间的记录统计'),
+              const SizedBox(height: SodaLayout.sm),
+              _soda30StatRow(context, '今天开始播放', '${todayPlays.length} 次'),
+              _soda30StatRow(context, '完整听完', '$todayCompleted 首'),
+              _soda30StatRow(context, '手动跳过', '$todaySkipped 首'),
+              _soda30StatRow(
+                  context,
+                  '当前心情',
+                  lastMood?.source == null
+                      ? '还没选过'
+                      : '${lastMood!.source}（${lastMood.at.month}月${lastMood.at.day}日选的）'),
+              if (profile.insufficientData)
+                soda30Note(context, '听歌记录还不多，画像先不下结论；多听几首，推荐会越来越准。'),
+              if (todaySongs.isNotEmpty) ...[
+                const SizedBox(height: SodaLayout.md),
+                soda30SongRows(context,
+                    songs: todaySongs, store: store, player: player),
+              ],
+              if (topArtists.isNotEmpty) ...[
+                const SizedBox(height: SodaLayout.xl),
+                const SectionHeader(title: '常听歌手', subtitle: '按播放次数'),
+                const SizedBox(height: SodaLayout.md),
+                for (final entry in topArtists)
+                  _soda30StatRow(context, entry.key, '${entry.value} 次'),
+              ],
+              const SizedBox(height: SodaLayout.xl),
+              const SectionHeader(title: '快捷入口'),
+              const SizedBox(height: SodaLayout.md),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: QuickAction(
+                      title: '电台',
+                      detail: '连续听，不用选歌',
+                      icon: CupertinoIcons.dot_radiowaves_left_right,
+                      onTap: () =>
+                          open(RadioPage(store: store, player: player)),
+                    ),
+                  ),
+                  const SizedBox(width: SodaLayout.md),
+                  Expanded(
+                    child: QuickAction(
+                      title: '封面流',
+                      detail: '翻着封面挑歌',
+                      icon: CupertinoIcons.square_stack_3d_up_fill,
+                      onTap: () =>
+                          open(CoverFlowPage(store: store, player: player)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: SodaLayout.md),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: QuickAction(
+                      title: '音乐 DNA',
+                      detail: '你的听歌画像',
+                      icon: CupertinoIcons.chart_pie_fill,
+                      onTap: () => open(DnaPage(store: store, player: player)),
+                    ),
+                  ),
+                  const SizedBox(width: SodaLayout.md),
+                  Expanded(
+                    child: QuickAction(
+                      title: '心情',
+                      detail: '八种心情一键开听',
+                      icon: CupertinoIcons.heart_circle_fill,
+                      onTap: () => open(MoodPage(store: store, player: player)),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}

@@ -391,12 +391,17 @@ struct RoamView: View {
 
     private var soda30Section: some View {
         VStack(alignment: .leading, spacing: SodaSpacing.md) {
-            SodaSectionHeader(title: "Soda 3.0", subtitle: "电台、心情、音乐基因和律动工坊")
+            SodaSectionHeader(title: "Soda 4.0", subtitle: "Soda Now、电台、心情、音乐基因和律动工坊")
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: SodaSpacing.md)],
                       spacing: SodaSpacing.md) {
+                NavigationLink { SodaNowView() } label: {
+                    SodaQuickAction(title: "Soda Now", detail: "现在听什么，一眼看清",
+                                    icon: "waveform.circle.fill", emphasized: true)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
                 NavigationLink { Soda30HubView() } label: {
                     SodaQuickAction(title: "发现", detail: "智能发现与电台",
-                                    icon: "sparkles", emphasized: true)
+                                    icon: "sparkles")
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
                 NavigationLink { SodaRadioView() } label: {

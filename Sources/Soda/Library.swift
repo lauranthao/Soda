@@ -98,8 +98,10 @@ final class Library: ObservableObject {
     func toggleLike(_ song: Song) {
         if isLiked(song) {
             liked.removeAll { $0.id == song.id }; likedIDs.remove(song.id)
+            SodaEventStore.shared.record(.trackUnliked, song: song, source: "library")
         } else {
             liked.insert(song, at: 0); likedIDs.insert(song.id)
+            SodaEventStore.shared.record(.trackLiked, song: song, source: "library")
         }
         save()
     }
@@ -128,10 +130,15 @@ final class Library: ObservableObject {
         recent.removeAll { $0.id == song.id }
         recent.insert(song, at: 0)
         if recent.count > 200 { recent = Array(recent.prefix(200)) }
+        // One event per counted play: this is the single place
+        // a play enters stats / playDays, so the event stream
+        // and the daily record always agree.
+        SodaEventStore.shared.record(.trackStarted, song: song, source: "library")
         save()
     }
     func addPlaylist(name: String, songs: [Song]) {
         playlists.insert(Playlist(name: name, songs: songs), at: 0); save()
+        SodaEventStore.shared.record(.playlistCreated, detail: name, source: "library")
     }
     func addToPlaylist(_ id: String, song: Song) {
         guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }

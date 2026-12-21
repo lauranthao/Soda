@@ -21,7 +21,7 @@ struct Soda30HubView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "发现",
+                SodaPageHeader(eyebrow: "Soda 4.0", title: "发现",
                                subtitle: "电台、心情、音乐基因和音频实验室，都从你自己的听歌记录出发。")
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: SodaSpacing.md)],
                           spacing: SodaSpacing.md) {
@@ -696,7 +696,12 @@ struct SodaMoodView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: SodaSpacing.md)],
                           spacing: SodaSpacing.md) {
                     ForEach(SodaMood.allCases) { mood in
-                        Button { route = mood } label: {
+                        Button {
+                            route = mood
+                            SodaEventStore.shared.record(.moodSelected,
+                                                         detail: mood.rawValue,
+                                                         source: "mood")
+                        } label: {
                             SodaQuickAction(title: mood.title, detail: mood.detail,
                                             icon: mood.icon)
                                 .contentShape(Rectangle())

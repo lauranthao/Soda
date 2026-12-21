@@ -35,7 +35,7 @@ part 'soda30_pages.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 146;
+const sodaBuild = 147;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -2128,19 +2128,23 @@ class Store extends ChangeNotifier {
   bool isLiked(Song song) => liked.any((s) => s.id == song.id);
 
   void toggleLiked(Song song) {
-    if (isLiked(song)) {
+    final wasLiked = isLiked(song);
+    if (wasLiked) {
       liked.removeWhere((s) => s.id == song.id);
     } else {
       liked.insert(0, song);
     }
+    Soda30Data.instance.recordEvent(
+        wasLiked ? SodaEventType.unliked : SodaEventType.liked, song,
+        source: 'toggle');
     save();
   }
 
   void recordPlay(Song song) {
     playCounts[song.id] = (playCounts[song.id] ?? 0) + 1;
     playedSongs[song.id] = song;
-    // Timed record for Soda 3.0 memories / trends / DNA.
-    Soda30Data.instance.recordPlayEvent(song);
+    // Timed record for memories / trends / DNA / profile.
+    Soda30Data.instance.recordPlayEvent(song, source: 'player');
     addRecent(song);
   }
 
@@ -2272,6 +2276,7 @@ class PlayerCtl extends ChangeNotifier {
   double downloadProgress = -1;
   int _generation = 0;
   int _recordedTicket = -1;
+  int _completedTicket = -1;
   bool _disposed = false;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   final Map<String, Future<String?>> _downloadsInFlight = {};
@@ -2679,6 +2684,15 @@ class PlayerCtl extends ChangeNotifier {
 
   void _onCompleted() {
     if (_disposed) return;
+    // Natural end of the song, recorded once per attempt;
+    // a repeated state event for the same attempt is not
+    // a second completion.
+    final finished = current;
+    if (finished != null && _completedTicket != _generation) {
+      _completedTicket = _generation;
+      Soda30Data.instance.recordEvent(SodaEventType.trackCompleted, finished,
+          source: 'player');
+    }
     if (sleepAfterSong) {
       sleepAfterSong = false;
       _wantsPlay = false;
@@ -2698,6 +2712,7 @@ class PlayerCtl extends ChangeNotifier {
           await _player.play();
           // A finished song starting over is a new play.
           if (!_disposed && ticket == _generation && song != null) {
+            _completedTicket = -1;
             store.recordPlay(song);
           }
         } catch (_) {
@@ -2732,6 +2747,13 @@ class PlayerCtl extends ChangeNotifier {
 
   Future<void> next({bool auto = false}) async {
     if (queue.isEmpty) return;
+    // A manual next before the natural end is a skip; the
+    // automatic advance after completion is not.
+    final leaving = current;
+    if (!auto && leaving != null && _startedSounding) {
+      Soda30Data.instance
+          .recordEvent(SodaEventType.trackSkipped, leaving, source: 'player');
+    }
     if (shuffle && queue.length > 1) {
       var i = index;
       while (i == index) {
@@ -2800,6 +2822,8 @@ class PlayerCtl extends ChangeNotifier {
 
   void removeFromQueue(int i) {
     if (i < 0 || i >= queue.length) return;
+    Soda30Data.instance
+        .recordEvent(SodaEventType.queueChanged, queue[i], source: 'remove');
     final removingCurrent = i == index;
     queue.removeAt(i);
     if (i < index) {
@@ -2831,6 +2855,8 @@ class PlayerCtl extends ChangeNotifier {
     if (from < 0 || from >= queue.length) return;
     final target = to.clamp(0, queue.length - 1);
     if (target == from) return;
+    Soda30Data.instance
+        .recordEvent(SodaEventType.queueChanged, queue[from], source: 'move');
     final song = queue.removeAt(from);
     queue.insert(target, song);
     if (index == from) {
@@ -5085,15 +5111,15 @@ class _SearchPageState extends State<SearchPage> {
       final foundBundle = await ApiExtra.searchAll(word);
       final found = foundBundle.songs;
       if (!mounted || ticket != generation) return;
+      Soda30Data.instance
+          .recordEvent(SodaEventType.searchPerformed, null, source: word);
       if (found.isNotEmpty) widget.store.addHistory(word);
       setState(() {
         results = found;
         bundle = foundBundle;
         loading = false;
         if (found.isEmpty) {
-          error = foundBundle.allFailed
-              ? '搜索失败，检查网络后重试'
-              : '没有找到，换个关键词试试';
+          error = foundBundle.allFailed ? '搜索失败，检查网络后重试' : '没有找到，换个关键词试试';
         }
       });
     } catch (_) {
@@ -5878,6 +5904,8 @@ class LibraryPage extends StatelessWidget {
     store.playlists.add(
       Playlist(id: '${DateTime.now().millisecondsSinceEpoch}', name: name),
     );
+    Soda30Data.instance
+        .recordEvent(SodaEventType.playlistCreated, null, source: name);
     store.save();
   }
 
@@ -6076,6 +6104,9 @@ class SongListPage extends StatelessWidget {
                                               id: '${DateTime.now().millisecondsSinceEpoch}',
                                               name: title,
                                               songs: List.of(songs)));
+                                      Soda30Data.instance.recordEvent(
+                                          SodaEventType.playlistCreated, null,
+                                          source: title);
                                       store.save();
                                       toast(context, '已收藏到我的歌单');
                                     },

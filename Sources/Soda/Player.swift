@@ -1912,6 +1912,11 @@ final class Player: ObservableObject {
     }
     func next(auto: Bool = false) {
         guard let current, !queue.isEmpty else { return }
+        // Recorded once here, the single advance point: a song
+        // that played to its end completed, a manual next is a
+        // skip. Playback itself is untouched.
+        SodaEventStore.shared.record(auto ? .trackCompleted : .trackSkipped,
+                                     song: current, source: "player")
         if auto && sleepAfterCurrent {
             sleepAfterCurrent = false
             cancelMix(advanceIfEnded: false); av?.pause(); isPlaying = false; wantsPlay = false; isLoading = false

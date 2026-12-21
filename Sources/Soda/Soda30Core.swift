@@ -150,11 +150,13 @@ final class SodaFeedbackStore: ObservableObject {
     func dislike(_ song: Song) {
         feedback.dislikedUntil[song.id] = Date().addingTimeInterval(30 * 24 * 3600).timeIntervalSince1970
         persist()
+        SodaEventStore.shared.record(.trackDisliked, song: song, source: "feedback")
     }
 
     func neverRecommend(_ song: Song) {
         feedback.neverIDs.insert(song.id)
         persist()
+        SodaEventStore.shared.record(.recommendationRejected, song: song, source: "feedback")
     }
 
     func reduceArtist(_ song: Song) {

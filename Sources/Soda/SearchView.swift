@@ -308,6 +308,7 @@ struct SearchView: View {
         generation += 1
         let gen = generation
         searched = true
+        SodaEventStore.shared.record(.searchPerformed, detail: key, source: "search")
         platformPages = [:]; hasMore = false; failedPlatforms = []
         failureSummary = nil; metaFailed = false; loadMoreStalled = false
         // Cached results show at once, marked as updating until
