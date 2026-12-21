@@ -784,6 +784,8 @@ struct SodaBackupPreview {
     var recentCount: Int
     var statsCount: Int
     var newLikedCount: Int
+    var favouriteArtistCount: Int = 0
+    var favouriteAlbumCount: Int = 0
     var conflictingPlaylists: [String]
     var checksumPresent: Bool
     var checksumValid: Bool

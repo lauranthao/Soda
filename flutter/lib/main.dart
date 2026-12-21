@@ -37,7 +37,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 151;
+const sodaBuild = 152;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -2143,6 +2143,10 @@ class Store extends ChangeNotifier {
   bool onboarded = false;
   String lineConfigVersion = '内置';
   String lineConfigDismissedVersion = '';
+
+  /// When the user last exported a backup (epoch ms, 0 = never).
+  /// Drives the monthly backup reminder.
+  int lastBackupExportMs = 0;
   List<String> diagnostics = [];
   String? saveError;
 
@@ -2188,6 +2192,7 @@ class Store extends ChangeNotifier {
     'onboarded',
     'lineConfigVersion',
     'lineConfigDismissedVersion',
+    'lastBackupExportMs',
     'diagnostics',
   };
 
@@ -2463,7 +2468,27 @@ class Store extends ChangeNotifier {
     lineConfigDismissedVersion = j['lineConfigDismissedVersion'] is String
         ? j['lineConfigDismissedVersion'] as String
         : '';
+    final lastBackup = j['lastBackupExportMs'];
+    lastBackupExportMs =
+        lastBackup is num && lastBackup.isFinite && lastBackup > 0
+            ? lastBackup.toInt()
+            : 0;
     diagnostics = _strings(j['diagnostics']);
+  }
+
+  /// A month without an exported backup while there is
+  /// something to lose: remind once at launch (Soda 5.0).
+  bool backupDue({DateTime? now}) {
+    if (liked.isEmpty && playlists.isEmpty) return false;
+    if (lastBackupExportMs <= 0) return true;
+    final at = now ?? DateTime.now();
+    return at.millisecondsSinceEpoch - lastBackupExportMs >
+        30 * 24 * 3600 * 1000;
+  }
+
+  void markBackupExported({DateTime? now}) {
+    lastBackupExportMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    save();
   }
 
   Quality _quality(dynamic v, Quality fallback) =>
@@ -2597,6 +2622,7 @@ class Store extends ChangeNotifier {
         'onboarded': onboarded,
         'lineConfigVersion': lineConfigVersion,
         'lineConfigDismissedVersion': lineConfigDismissedVersion,
+        'lastBackupExportMs': lastBackupExportMs,
         'diagnostics': diagnostics,
       };
 
@@ -2962,8 +2988,26 @@ class PlayerCtl extends ChangeNotifier {
   Future<void> playQueue(List<Song> songs, int start) async {
     if (songs.isEmpty || start < 0 || start >= songs.length) return;
     queue = List.of(songs);
+    Soda30Data.instance.recordEvent(SodaEventType.queueChanged, songs[start],
+        source: 'replace:${songs.length}');
     saveState();
     await _playAt(start);
+  }
+
+  /// Replace the queue without restarting playback (radio
+  /// refill / regenerate / dislike): same queueChanged record
+  /// as every other queue mutation, listeners told at once.
+  void setQueue(List<Song> songs, {required String source, int? index}) {
+    queue = List.of(songs);
+    if (index != null) this.index = index;
+    Soda30Data.instance.recordEvent(
+        SodaEventType.queueChanged,
+        this.index >= 0 && this.index < queue.length
+            ? queue[this.index]
+            : null,
+        source: '$source:${songs.length}');
+    saveState();
+    _notify();
   }
 
   void _onStreamError(Object e) {
@@ -4736,7 +4780,10 @@ class _ShellState extends State<Shell> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _remindLineUpdate());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _remindLineUpdate();
+      await _remindBackup();
+    });
   }
 
   /// When a newer line configuration is published, remind the
@@ -4783,6 +4830,36 @@ class _ShellState extends State<Shell> {
       store.lineConfigDismissedVersion = latest;
       store.save();
     }
+  }
+
+  bool _backupCheckDone = false;
+
+  /// Monthly backup reminder: the export entry lives on the
+  /// 我的 tab (index 4 in the Soda 5.0 order), so that is
+  /// where the reminder sends the user.
+  Future<void> _remindBackup() async {
+    if (_backupCheckDone || !mounted) return;
+    _backupCheckDone = true;
+    if (!widget.store.onboarded || !widget.store.backupDue()) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('该备份歌单了'),
+        content: const Text(
+            '已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在我的 → 通用里导出。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('稍后'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('去我的导出'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && go == true) _select(4);
   }
 
   void _select(int i) => setState(() => tab = i);
@@ -5928,10 +6005,13 @@ class _SearchPageState extends State<SearchPage> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final accent = context.sodaAccent;
     final searched = results.isNotEmpty || bundle != null;
+    // Typed text counts too: back must clear a half-typed or
+    // still-loading search instead of leaving the app.
+    final hasSearch = searched || controller.text.trim().isNotEmpty;
     return PopScope(
       // Android back clears the search first, then the shell's
       // own back handling (tab / exit) takes over.
-      canPop: !widget.isActive || !searched,
+      canPop: !widget.isActive || !hasSearch,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         controller.clear();
@@ -6935,6 +7015,8 @@ class LibraryPage extends StatelessWidget {
     try {
       final playlist = await ApiExtra.importAny(link);
       store.playlists.insert(0, playlist);
+      Soda30Data.instance.recordEvent(SodaEventType.playlistCreated, null,
+          source: playlist.name);
       await store.save();
       if (context.mounted) {
         toast(context, '已导入「${playlist.name}」${playlist.songs.length} 首');
@@ -7475,6 +7557,7 @@ class _SettingsPageState extends State<SettingsPage> {
       allowedExtensions: ['json'],
       bytes: Uint8List.fromList(utf8.encode(data)),
     );
+    store.markBackupExported();
     if (path == null) {
       await Share.share(data, subject: 'Soda歌单备份');
     } else if (context.mounted) {
@@ -7732,6 +7815,22 @@ void sodaShowQueueSheet(
                     ],
                   ),
                 ),
+                if (player.index >= 0 && player.queue.isNotEmpty) ...[
+                  SodaChip(
+                    title: '定位当前',
+                    icon: CupertinoIcons.location_fill,
+                    onTap: () {
+                      if (!scroll.hasClients) return;
+                      final target =
+                          (max(0, player.index - 2) * SodaLayout.rowHeight)
+                              .clamp(0.0, scroll.position.maxScrollExtent);
+                      scroll.animateTo(target,
+                          duration: const Duration(milliseconds: 350),
+                          curve: Curves.easeOut);
+                    },
+                  ),
+                  const SizedBox(width: SodaLayout.sm),
+                ],
                 SodaChip(
                   title: 'Cover Flow',
                   icon: CupertinoIcons.square_stack_3d_up,
@@ -7887,6 +7986,25 @@ class _PlayerPageState extends State<PlayerPage> {
                 player.next(),
             const SingleActivator(LogicalKeyboardKey.mediaTrackPrevious):
                 player.previous,
+            // The shell's Windows chords keep working here:
+            // Ctrl+Q queue, Ctrl+L lyrics, Ctrl+Space play,
+            // Ctrl+arrows next/previous and volume.
+            const SingleActivator(LogicalKeyboardKey.keyQ, control: true): () =>
+                _queue(context),
+            const SingleActivator(LogicalKeyboardKey.keyL, control: true): () =>
+                setState(() => showLyrics = !showLyrics),
+            const SingleActivator(LogicalKeyboardKey.space, control: true):
+                player.toggle,
+            const SingleActivator(LogicalKeyboardKey.arrowRight, control: true):
+                () => player.next(),
+            const SingleActivator(LogicalKeyboardKey.arrowLeft, control: true):
+                player.previous,
+            const SingleActivator(LogicalKeyboardKey.arrowUp, control: true): () =>
+                player.setVolume(
+                    (player.volume + 0.1).clamp(0.0, 1.0).toDouble()),
+            const SingleActivator(LogicalKeyboardKey.arrowDown, control: true):
+                () => player.setVolume(
+                    (player.volume - 0.1).clamp(0.0, 1.0).toDouble()),
           },
           child: Focus(
             autofocus: true,

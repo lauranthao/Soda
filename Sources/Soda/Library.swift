@@ -322,12 +322,23 @@ struct SodaBackup: Codable {
     var playlists: [Playlist] = []
     var recent: [Song] = []
     var stats: [PlayStat] = []
+    /// Favourited artists / albums and the dated records DNA,
+    /// Memories and Insights read. Optional so v1/v2 files
+    /// written before these fields existed still decode; a
+    /// restore that dropped them would silently erase the
+    /// profile the backup was made to keep.
+    var favouriteArtists: [ArtistHit]? = nil
+    var favouriteAlbums: [AlbumHit]? = nil
+    var playDays: [String: Int]? = nil
+    var playHours: [String: Int]? = nil
+    var playHistory: [PlayHistoryEntry]? = nil
     /// SHA-256 of the backup encoded without this field (v2+).
     /// Absent in v1 files, which still import.
     var checksum: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case app, version, exportedAt, liked, playlists, recent, stats, checksum
+        case favouriteArtists, favouriteAlbums, playDays, playHours, playHistory
     }
     init(exportedAt: String, liked: [Song], playlists: [Playlist],
          recent: [Song], stats: [PlayStat]) {
@@ -343,6 +354,11 @@ struct SodaBackup: Codable {
         playlists = try c.decodeIfPresent([Playlist].self, forKey: .playlists) ?? []
         recent = try c.decodeIfPresent([Song].self, forKey: .recent) ?? []
         stats = try c.decodeIfPresent([PlayStat].self, forKey: .stats) ?? []
+        favouriteArtists = try c.decodeIfPresent([ArtistHit].self, forKey: .favouriteArtists)
+        favouriteAlbums = try c.decodeIfPresent([AlbumHit].self, forKey: .favouriteAlbums)
+        playDays = try c.decodeIfPresent([String: Int].self, forKey: .playDays)
+        playHours = try c.decodeIfPresent([String: Int].self, forKey: .playHours)
+        playHistory = try c.decodeIfPresent([PlayHistoryEntry].self, forKey: .playHistory)
         checksum = try c.decodeIfPresent(String.self, forKey: .checksum)
     }
 
@@ -404,6 +420,13 @@ extension Library {
         var backup = SodaBackup(exportedAt: f.string(from: Date()),
                                 liked: clean(liked), playlists: cleanPlaylists,
                                 recent: clean(recent), stats: cleanStats)
+        backup.favouriteArtists = favouriteArtists
+        backup.favouriteAlbums = favouriteAlbums
+        backup.playDays = playDays
+        backup.playHours = playHours
+        backup.playHistory = playHistory.map {
+            PlayHistoryEntry(song: clean([$0.song])[0], day: $0.day)
+        }
         backup.version = 2
         backup.checksum = backup.computedChecksum()
         let encoder = JSONEncoder()
@@ -446,6 +469,8 @@ extension Library {
             recentCount: backup.recent.count,
             statsCount: backup.stats.count,
             newLikedCount: newLiked,
+            favouriteArtistCount: backup.favouriteArtists?.count ?? 0,
+            favouriteAlbumCount: backup.favouriteAlbums?.count ?? 0,
             conflictingPlaylists: conflicts,
             checksumPresent: backup.checksum != nil,
             checksumValid: backup.checksumIsValid)
@@ -534,6 +559,46 @@ extension Library {
             } else {
                 statIndex[stat.song.id] = stats.count
                 stats.append(stat); newStats += 1
+            }
+        }
+
+        // Favourites and dated records merge like stats do:
+        // union / per-key max, so restoring the same backup
+        // twice never doubles a day or duplicates a favourite.
+        // 以备份为准 replaces favourites with the backup's when
+        // the file carries them; older files leave them alone.
+        if let incoming = backup.favouriteArtists {
+            if strategy == .replaceCollections {
+                favouriteArtists = incoming
+            } else {
+                let known = Set(favouriteArtists.map(\.id))
+                favouriteArtists += incoming.filter { !known.contains($0.id) }
+            }
+        }
+        if let incoming = backup.favouriteAlbums {
+            if strategy == .replaceCollections {
+                favouriteAlbums = incoming
+            } else {
+                let known = Set(favouriteAlbums.map(\.id))
+                favouriteAlbums += incoming.filter { !known.contains($0.id) }
+            }
+        }
+        for (day, count) in backup.playDays ?? [:] {
+            playDays[day] = max(playDays[day] ?? 0, count)
+        }
+        for (hour, count) in backup.playHours ?? [:] {
+            playHours[hour] = max(playHours[hour] ?? 0, count)
+        }
+        if let incoming = backup.playHistory {
+            var known = Set(playHistory.map { $0.day + "|" + $0.song.id })
+            for entry in incoming
+            where known.insert(entry.day + "|" + entry.song.id).inserted {
+                playHistory.append(PlayHistoryEntry(
+                    song: clean([entry.song])[0], day: entry.day))
+            }
+            playHistory.sort { $0.day < $1.day }
+            if playHistory.count > 3000 {
+                playHistory = Array(playHistory.suffix(3000))
             }
         }
 

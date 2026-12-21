@@ -1,108 +1,10 @@
 import SwiftUI
 
-// Soda 3.0 discovery surfaces: hub, Smart Discovery, Soda Radio
+// Soda 3.0 discovery surfaces: Smart Discovery, Soda Radio
 // and Mood. Candidates come from the same Roam engine and public
 // search the rest of the app uses, seeded by what is actually
 // played and liked on this device. Feedback is stored locally
 // and filters later lists.
-
-struct Soda30HubView: View {
-    @EnvironmentObject var library: Library
-    @EnvironmentObject var player: Player
-    @State private var route: Soda30Route?
-    @State private var showVisualizer = false
-
-    private enum Soda30Route: String, Identifiable {
-        case discovery, radio, mood, dna, memories, intelligence
-        case audioLab, smartLibrary, backup
-        var id: String { rawValue }
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 4.0", title: "发现",
-                               subtitle: "电台、心情、音乐基因和音频实验室，都从你自己的听歌记录出发。")
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: SodaSpacing.md)],
-                          spacing: SodaSpacing.md) {
-                    entry(.discovery, "智能发现", "每日推荐与相似歌曲", "sparkles", emphasized: true)
-                    entry(.radio, "Soda 电台", "一直播下去", "dot.radiowaves.left.and.right")
-                    entry(.mood, "心情", "按现在的心情选歌", "face.smiling")
-                    Button { showVisualizer = true } label: {
-                        SodaQuickAction(title: "律动工坊", detail: "跟着真实声音律动",
-                                        icon: "waveform")
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    entry(.dna, "音乐基因", "你的听歌画像", "waveform.path.ecg")
-                    entry(.memories, "音乐回忆", "以前听过的歌", "clock.arrow.circlepath")
-                    entry(.intelligence, "听歌洞察", "日周月趋势", "chart.bar.fill")
-                    entry(.audioLab, "音频实验室", "音质信息与均衡器", "slider.horizontal.3")
-                    entry(.smartLibrary, "智能资料库", "整理与智能歌单", "music.note.list")
-                    entry(.backup, "备份", "导出、预览与恢复", "externaldrive.fill")
-                }
-                if let current = player.current {
-                    VStack(alignment: .leading, spacing: SodaSpacing.md) {
-                        SodaSectionHeader(title: "正在播放", subtitle: "点开律动工坊看声音的样子")
-                        HStack(spacing: SodaSpacing.lg) {
-                            CoverView(song: current, size: 56)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(current.name).font(.headline).lineLimit(1)
-                                Text(current.artist).font(.subheadline)
-                                    .foregroundStyle(.secondary).lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                            SodaIconButton(icon: player.isPlaying ? "pause.fill" : "play.fill",
-                                           label: player.isPlaying ? "暂停" : "播放",
-                                           filled: true, diameter: 48) {
-                                player.toggle()
-                            }
-                        }
-                        .padding(SodaSpacing.lg)
-                        .background(Color.primary.opacity(0.04),
-                                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
-                    }
-                }
-                Color.clear.frame(height: 96)
-            }
-            .padding(.horizontal, SodaLayout.inset)
-            .padding(.top, SodaSpacing.sm)
-        }
-        .themeBackground()
-        .navigationTitle("发现")
-        .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(isPresented: Binding(
-            get: { route != nil },
-            set: { if !$0 { route = nil } }
-        )) {
-            switch route ?? .discovery {
-            case .discovery: SodaDiscoveryView()
-            case .radio: SodaRadioView()
-            case .mood: SodaMoodView()
-            case .dna: SodaDNAView()
-            case .memories: SodaMemoriesView()
-            case .intelligence: SodaIntelligenceView()
-            case .audioLab: SodaAudioLabView()
-            case .smartLibrary: SodaSmartLibraryView()
-            case .backup: SodaBackupView()
-            }
-        }
-        .fullScreenCover(isPresented: $showVisualizer) {
-            SodaVisualizerView()
-                .environmentObject(player)
-                .environmentObject(library)
-        }
-    }
-
-    private func entry(_ target: Soda30Route, _ title: String,
-                       _ detail: String, _ icon: String,
-                       emphasized: Bool = false) -> some View {
-        return Button { route = target } label: {
-            SodaQuickAction(title: title, detail: detail, icon: icon,
-                            emphasized: emphasized)
-                .contentShape(Rectangle())
-        }.buttonStyle(.plain)
-    }
-}
 
 /// Feedback menu attached to recommendation rows.
 struct Soda30FeedbackMenu: View {
@@ -152,12 +54,14 @@ struct Soda30SongSection: View {
                 SodaEmptyState(title: "暂时没有歌", icon: "music.note",
                                message: "多播几首，或换一批再看看。")
             } else {
-                PlayShuffleActions(songs: songs)
+                PlayShuffleActions(songs: songs,
+                                   recommendationSource: "recommendation")
                 VStack(spacing: SodaSpacing.sm) {
                     ForEach(items) { item in
                         HStack(spacing: 0) {
                             VStack(alignment: .leading, spacing: 0) {
-                                SongRow(song: item.song, list: songs)
+                                SongRow(song: item.song, list: songs,
+                                    recommendationSource: "recommendation")
                                 if !item.reason.isEmpty {
                                     Text(item.reason).font(.caption2)
                                         .foregroundStyle(.tertiary).lineLimit(1)
@@ -314,10 +218,17 @@ struct SodaDiscoveryView: View {
             await loadDaily()
             await loadSimilar()
             applyFeedback()
-            // Never recommend what is already queued or liked in
-            // the discovery lists.
+            // Rank every discovery list with the 4.0 profile
+            // scorer (event weights + feedback + queue exclusion
+            // + same-recording dedupe). Daily stays date-seeded
+            // from the user's own library by design.
             let queued = Set(player.queue.map(\.id))
-            roamItems = roamItems.filter { !queued.contains($0.song.id) }
+            roamItems = SodaRecommender.ranked(
+                roamItems, library: library, queueIDs: queued,
+                limit: 50, artistCap: 2)
+            similarItems = SodaRecommender.ranked(
+                similarItems, library: library, queueIDs: queued,
+                limit: 20, artistCap: 5)
             loading = false
         }
     }
@@ -367,9 +278,9 @@ struct SodaDiscoveryView: View {
                 Soda30Logic.normalize($0.artist)
                     .contains(Soda30Logic.normalize(artist))
             }
-            artistItems = songs.prefix(30).map {
-                RoamItem(song: $0, reason: "你常听 \(artist)")
-            }
+            artistItems = SodaRecommender.ranked(
+                songs.map { RoamItem(song: $0, reason: "你常听 \(artist)") },
+                library: library, limit: 30, artistCap: 30)
             applyFeedback()
         }
     }
@@ -382,6 +293,20 @@ struct SodaRadioView: View {
     @EnvironmentObject var player: Player
     @ObservedObject private var feedbackStore = SodaFeedbackStore.shared
     @State private var stationName: String?
+    /// Which station is running, so 重新生成 and the refill
+    /// fetch more of the same station instead of silently
+    /// falling back to the personal mix for every station.
+    private enum StationKind {
+        case mine, similar, artist, album
+        case style(String), mood(SodaMood)
+        var artistCap: Int {
+            switch self {
+            case .artist, .album: return 30
+            default: return 3
+            }
+        }
+    }
+    @State private var stationKind: StationKind = .mine
     @State private var savedQueue: [Song] = []
     @State private var savedCurrent: Song?
     @State private var loading = false
@@ -472,16 +397,16 @@ struct SodaRadioView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: SodaSpacing.md)],
                       spacing: SodaSpacing.md) {
                 stationCard("我的电台", "按常听的歌一直播", "person.wave.2.fill") {
-                    start(name: "我的电台") { await roamCandidates() }
+                    start(name: "我的电台", kind: .mine) { await roamCandidates() }
                 }
                 stationCard("相似电台", "和正在播放的歌相近", "waveform") {
-                    start(name: "相似电台") { await similarCandidates() }
+                    start(name: "相似电台", kind: .similar) { await similarCandidates() }
                 }
                 stationCard("歌手电台", "常听歌手的歌", "person.fill") {
-                    start(name: "歌手电台") { await artistCandidates() }
+                    start(name: "歌手电台", kind: .artist) { await artistCandidates() }
                 }
                 stationCard("专辑电台", "正在播放的专辑", "square.stack.fill") {
-                    start(name: "专辑电台") { await albumCandidates() }
+                    start(name: "专辑电台", kind: .album) { await albumCandidates() }
                 }
             }
             if loading {
@@ -497,7 +422,7 @@ struct SodaRadioView: View {
                       spacing: SodaSpacing.sm) {
                 ForEach(styles, id: \.self) { style in
                     Button {
-                        start(name: "\(style)电台") {
+                        start(name: "\(style)电台", kind: .style(style)) {
                             await searchCandidates(style + " 歌曲")
                         }
                     } label: {
@@ -517,7 +442,7 @@ struct SodaRadioView: View {
                       spacing: SodaSpacing.sm) {
                 ForEach(SodaMood.allCases) { mood in
                     Button {
-                        start(name: "\(mood.title)电台") {
+                        start(name: "\(mood.title)电台", kind: .mood(mood)) {
                             await moodCandidates(mood)
                         }
                     } label: {
@@ -541,14 +466,28 @@ struct SodaRadioView: View {
         .disabled(loading)
     }
 
-    private func start(name: String,
+    private func candidates(for kind: StationKind) async -> [Song] {
+        switch kind {
+        case .mine: return await roamCandidates()
+        case .similar: return await similarCandidates()
+        case .artist: return await artistCandidates()
+        case .album: return await albumCandidates()
+        case .style(let style):
+            return await searchCandidates(style + " 歌曲")
+        case .mood(let mood): return await moodCandidates(mood)
+        }
+    }
+
+    private func start(name: String, kind: StationKind,
                        candidates: @escaping () async -> [Song]) {
         guard !loading else { return }
         loading = true
         message = nil
         Task { @MainActor in
-            let songs = feedbackStore.feedback.filterSongs(
-                Soda30Logic.deduped(await candidates()), now: Date())
+            let songs = SodaRecommender.rankedSongs(
+                feedbackStore.feedback.filterSongs(
+                    Soda30Logic.deduped(await candidates()), now: Date()),
+                library: library, artistCap: kind.artistCap)
             loading = false
             guard let first = songs.first else {
                 message = "这个电台暂时没找着歌，先播几首再来。"
@@ -559,6 +498,10 @@ struct SodaRadioView: View {
                 savedCurrent = player.current
             }
             stationName = name
+            stationKind = kind
+            SodaEventStore.shared.record(.recommendationAccepted,
+                                         song: first, detail: name,
+                                         source: "radio")
             let window = SodaRadioLogic.refill(queue: [], candidates: songs)
             player.play(first, in: window)
         }
@@ -569,13 +512,19 @@ struct SodaRadioView: View {
         batch += 1
         loading = true
         Task { @MainActor in
-            let songs = feedbackStore.feedback.filterSongs(
-                Soda30Logic.deduped(await roamCandidates()), now: Date())
+            let songs = SodaRecommender.rankedSongs(
+                feedbackStore.feedback.filterSongs(
+                    Soda30Logic.deduped(
+                        await candidates(for: stationKind)), now: Date()),
+                library: library, artistCap: stationKind.artistCap)
             loading = false
             guard let first = songs.first else {
                 message = "没找着新歌，电台继续播现在的。"
                 return
             }
+            SodaEventStore.shared.record(.recommendationAccepted,
+                                         song: first, detail: name,
+                                         source: "radio")
             let window = SodaRadioLogic.refill(queue: [], candidates: songs)
             player.play(first, in: window)
             message = "\(name) 已重新生成。"
@@ -588,7 +537,7 @@ struct SodaRadioView: View {
             player.play(savedCurrent, in: savedQueue.isEmpty ? [savedCurrent] : savedQueue)
             message = "已退出电台，恢复原来的队列。"
         } else {
-            player.queue = savedQueue
+            player.setQueue(savedQueue, source: "radio")
             message = "已退出电台。"
         }
         savedQueue = []
@@ -605,14 +554,20 @@ struct SodaRadioView: View {
         loading = true
         Task { @MainActor in
             batch += 1
-            let songs = feedbackStore.feedback.filterSongs(
-                Soda30Logic.deduped(await roamCandidates()), now: Date())
+            let songs = SodaRecommender.rankedSongs(
+                feedbackStore.feedback.filterSongs(
+                    Soda30Logic.deduped(
+                        await candidates(for: stationKind)), now: Date()),
+                library: library,
+                queueIDs: Set(player.queue.map(\.id)),
+                artistCap: stationKind.artistCap)
             // Keep a finite window: drop already-played songs
             // before the current one, then top up.
             let played = Array(player.queue.prefix(index))
             let remaining = Array(player.queue.dropFirst(index))
             let topped = SodaRadioLogic.refill(queue: remaining, candidates: songs)
-            player.queue = played.suffix(5) + topped
+            player.setQueue(Array(played.suffix(5)) + topped,
+                            source: "radio")
             loading = false
         }
     }
@@ -793,8 +748,11 @@ struct SodaMoodDetailView: View {
                 }
             }
             var seen = Set<String>()
-            items = collected.filter { seen.insert($0.song.id).inserted }
-            items = Array(items.prefix(50))
+            let unique = collected.filter { seen.insert($0.song.id).inserted }
+            items = SodaRecommender.ranked(
+                unique, library: library,
+                queueIDs: Set(player.queue.map(\.id)),
+                limit: 50, artistCap: 3)
             applyFeedback()
             loading = false
         }

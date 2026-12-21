@@ -822,7 +822,7 @@ struct SodaBackupView: View {
             Text("备份预览").font(.headline)
             Text("版本 v\(preview.version) · 导出于 \(preview.exportedAt.isEmpty ? "未知" : preview.exportedAt)")
                 .font(.subheadline).foregroundStyle(.secondary)
-            Text("我喜欢 \(preview.likedCount) 首（新增 \(preview.newLikedCount) 首）· 歌单 \(preview.playlistCount) 个共 \(preview.playlistSongCount) 首 · 最近播放 \(preview.recentCount) 首 · 听歌记录 \(preview.statsCount) 首")
+            Text("我喜欢 \(preview.likedCount) 首（新增 \(preview.newLikedCount) 首）· 歌单 \(preview.playlistCount) 个共 \(preview.playlistSongCount) 首 · 最近播放 \(preview.recentCount) 首 · 听歌记录 \(preview.statsCount) 首 · 收藏歌手 \(preview.favouriteArtistCount) 位 · 收藏专辑 \(preview.favouriteAlbumCount) 张")
                 .font(.subheadline)
             if preview.checksumPresent {
                 Label(preview.checksumValid ? "校验和正确，文件完整" : "校验和不对，文件可能损坏",

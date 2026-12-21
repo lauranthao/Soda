@@ -2164,11 +2164,19 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
           }
           final candidates =
               await soda30SearchMerged(freshArtists.take(4).toList());
+          // Same shared scorer as every other discovery tab:
+          // negative feedback filtered, one artist capped.
           picks = [
-            for (final song in soda30Dedupe(candidates)
-                .where((s) => !data.isDisliked(s))
-                .take(30))
-              DiscoveryPick(song, '你还没听过的歌手：${song.artist}'),
+            for (final pick in recommendSongs(
+              candidates: candidates
+                  .where((s) => !data.isDisliked(s))
+                  .toList(),
+              store: store,
+              data: data,
+              take: 30,
+            ))
+              DiscoveryPick(
+                  pick.song, '你还没听过的歌手：${pick.song.artist}'),
           ];
         case _DiscoveryTab.cold:
           final candidates = await _candidates();
@@ -2344,7 +2352,7 @@ class _RadioPageState extends State<RadioPage> {
         final added = session.refill(ranked);
         if (added > 0) {
           // Extend the live queue without restarting playback.
-          player.queue = List.of(session.window);
+          player.setQueue(session.window, source: 'radio-refill');
           setState(() {});
         }
       });
@@ -2448,8 +2456,14 @@ class _RadioPageState extends State<RadioPage> {
         };
       } else if (regenerate && session.active) {
         session.regenerate(candidates, keepCurrent: player.current);
-        player.queue = List.of(session.window);
-        player.index = 0;
+        if (player.current == null) {
+          // Nothing sounding to keep: start the fresh window
+          // instead of pointing the index at a silent song.
+          await player.playQueue(session.window, 0);
+        } else {
+          player.setQueue(session.window,
+              source: 'radio-regenerate', index: 0);
+        }
       } else {
         session.start(candidates,
             currentQueue: player.queue, currentIndex: player.index);
@@ -2479,7 +2493,7 @@ class _RadioPageState extends State<RadioPage> {
         source: 'radio');
     data.dislike(current);
     session.remove(current);
-    player.queue = List.of(session.window);
+    player.setQueue(session.window, source: 'radio-dislike');
     toast(context, '已跳过并减少这类推荐');
     player.next();
     setState(() {});

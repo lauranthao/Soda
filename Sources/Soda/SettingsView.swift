@@ -453,10 +453,12 @@ struct SettingsView: View {
                     Button { exportBackup() } label: {
                         Label("导出歌单数据", systemImage: "square.and.arrow.up")
                     }
-                    Button { pickBackupFile() } label: {
+                    NavigationLink {
+                        SodaBackupView()
+                    } label: {
                         Label("导入歌单数据", systemImage: "square.and.arrow.down")
                     }
-                    Text("导出包含我喜欢、本地歌单、最近播放和听歌记录，存成文件换手机也不丢。导入是合并去重，不覆盖现有数据。")
+                    Text("导出包含我喜欢、本地歌单、最近播放、听歌记录和收藏的歌手专辑，存成文件换手机也不丢。导入先预览校验，再合并去重，不覆盖现有数据。")
                         .font(.caption).foregroundStyle(.secondary)
                     } label: {
                         sectionLabel("通用", "gearshape.fill")
@@ -601,28 +603,6 @@ struct SettingsView: View {
             showExportShare = true
         } catch {
             message = "导出失败：\(error.localizedDescription)"
-        }
-    }
-    // Same route as local audio import: the system picker copies the
-    // file into the sandbox first (iCloud files included). The SwiftUI
-    // fileImporter stacked with the share sheet, car-mode cover and
-    // alert on this page swallowed the pick, so the backup never read.
-    private func pickBackupFile() {
-        LocalAudioPicker.present(types: [.json, .plainText, .data],
-                                 multiple: false) { urls in
-            guard let url = urls.first else { return }
-            Task { @MainActor in
-                // Let the picker finish dismissing before the alert,
-                // or the result dialog is swallowed with it.
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                do {
-                    let data = try Data(contentsOf: url)
-                    let outcome = try Library.shared.importBackup(data: data)
-                    message = outcome.summary
-                } catch {
-                    message = "导入失败：\(error.localizedDescription)"
-                }
-            }
         }
     }
     private func checkForUpdate() {

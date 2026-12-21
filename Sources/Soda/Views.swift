@@ -399,6 +399,11 @@ struct SongRow: View {
     @EnvironmentObject var player: Player
     let song: Song; let list: [Song]
     var index: Int? = nil // album style: track number instead of artwork
+    /// Set only on recommendation surfaces (discovery / mood /
+    /// roam): tapping the row is accepting that recommendation,
+    /// recorded once in the event stream. Plain lists leave it
+    /// nil so library plays never inflate the profile.
+    var recommendationSource: String? = nil
     @State private var message: String?
     // One sheet slot for the whole row: three separate sheet
     // modifiers on every row made long lists carry hundreds of
@@ -414,6 +419,14 @@ struct SongRow: View {
         }
     }
     @State private var rowSheet: RowSheet?
+    private func playRow() {
+        if let recommendationSource {
+            SodaEventStore.shared.record(.recommendationAccepted,
+                                         song: song,
+                                         source: recommendationSource)
+        }
+        player.play(song, in: list)
+    }
     var body: some View {
         HStack(spacing: 12) {
             if let index {
@@ -474,7 +487,7 @@ struct SongRow: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { player.play(song, in: list) }
+        .onTapGesture { playRow() }
         // A tap gesture alone is invisible to VoiceOver: give
         // the row button semantics and an explicit action. The
         // like button inside stays its own element.
@@ -484,7 +497,7 @@ struct SongRow: View {
         .accessibilityValue(player.current?.id == song.id
                             ? (player.isPlaying ? "正在播放" : "已暂停") : "")
         .accessibilityHint("点按播放")
-        .accessibilityAction { player.play(song, in: list) }
+        .accessibilityAction { playRow() }
         .contextMenu {
             Button { player.playNext(song); message = "已设为下一首播放" } label: {
                 Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")

@@ -345,11 +345,13 @@ struct RoamView: View {
                     load()
                 }
             } else {
-                PlayShuffleActions(songs: songs)
+                PlayShuffleActions(songs: songs,
+                                   recommendationSource: "roam")
                 VStack(spacing: SodaSpacing.sm) {
                     ForEach(items) { item in
                         VStack(alignment: .leading, spacing: 0) {
-                            SongRow(song: item.song, list: songs)
+                            SongRow(song: item.song, list: songs,
+                                    recommendationSource: "roam")
                             Text(item.reason).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
                                 .padding(.leading, SodaLayout.trackArtwork + 22).padding(.bottom, 4)
                         }
@@ -374,7 +376,12 @@ struct RoamView: View {
             stats: library.stats, liked: library.liked,
             recent: library.recent, downloads: library.downloads, batch: batch)
         if !result.items.isEmpty {
-            items = result.items
+            let queued = Set(player.queue.map(\.id))
+            items = await MainActor.run {
+                SodaRecommender.ranked(result.items, library: library,
+                                       queueIDs: queued,
+                                       limit: 50, artistCap: 2)
+            }
             artists = result.artists
             failed = false
         } else if items.isEmpty {

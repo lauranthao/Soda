@@ -414,6 +414,52 @@ enum SodaRecommender {
     }
 }
 
+extension SodaRecommender {
+    /// Rank recommendation rows for a surface: profile from the
+    /// one event stream plus library history, feedback from the
+    /// one feedback store. The surface's own reason stays first;
+    /// the scoring reason is appended only when a real artist
+    /// weight moved the song, so rows never claim a signal that
+    /// does not exist. `artistCap` is per surface: an artist
+    /// station must not be capped at two songs by the discovery
+    /// anti-flood rule.
+    @MainActor
+    static func ranked(_ items: [RoamItem], library: Library,
+                       queueIDs: Set<String> = [],
+                       limit: Int = 30, artistCap: Int = 2) -> [RoamItem] {
+        let profile = MusicProfile.derive(
+            events: SodaEventStore.shared.events,
+            stats: library.stats, playDays: library.playDays,
+            playHours: library.playHours)
+        var reasonByID: [String: String] = [:]
+        for item in items where reasonByID[item.song.id] == nil {
+            reasonByID[item.song.id] = item.reason
+        }
+        return score(candidates: items.map(\.song), profile: profile,
+                     feedback: SodaFeedbackStore.shared.feedback,
+                     queueIDs: queueIDs, limit: limit,
+                     artistCap: artistCap).map { ranked in
+            let own = reasonByID[ranked.song.id] ?? ""
+            let moved = ranked.reason.hasPrefix("你常听")
+            let reason = own.isEmpty ? ranked.reason
+                : (moved && !own.contains(ranked.reason)
+                   ? own + " · " + ranked.reason : own)
+            return RoamItem(song: ranked.song, reason: reason)
+        }
+    }
+
+    /// Same ranking for bare candidate songs (radio windows).
+    @MainActor
+    static func rankedSongs(_ songs: [Song], library: Library,
+                            queueIDs: Set<String> = [],
+                            limit: Int = 60,
+                            artistCap: Int = 3) -> [Song] {
+        return ranked(songs.map { RoamItem(song: $0, reason: "") },
+                      library: library, queueIDs: queueIDs,
+                      limit: limit, artistCap: artistCap).map(\.song)
+    }
+}
+
 // MARK: - Soda Now
 
 /// Status centre: what is playing, what comes next, how today

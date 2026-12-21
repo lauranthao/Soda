@@ -219,16 +219,32 @@ struct PlayShuffleActions: View {
     @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
     let songs: [Song]
+    /// Recommendation surfaces pass their name so play-all /
+    /// shuffle also record the accepted recommendation.
+    var recommendationSource: String? = nil
+    private func recordAccepted(_ song: Song) {
+        if let recommendationSource {
+            SodaEventStore.shared.record(.recommendationAccepted,
+                                         song: song,
+                                         source: recommendationSource)
+        }
+    }
     var body: some View {
         HStack(spacing: SodaSpacing.md) {
             SodaButton(title: "播放全部", icon: "play.fill", style: .primary) {
                 player.shuffle = false
-                if let first = songs.first { player.play(first, in: songs) }
+                if let first = songs.first {
+                    recordAccepted(first)
+                    player.play(first, in: songs)
+                }
             }
             .disabled(songs.isEmpty)
             SodaButton(title: "随机播放", icon: "shuffle", style: .secondary) {
                 player.shuffle = true
-                if let song = songs.randomElement() { player.play(song, in: songs) }
+                if let song = songs.randomElement() {
+                    recordAccepted(song)
+                    player.play(song, in: songs)
+                }
             }
             .disabled(songs.isEmpty)
         }

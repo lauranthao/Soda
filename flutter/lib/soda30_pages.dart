@@ -1081,11 +1081,12 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
     var added = 0;
     for (final song in _all.where((s) => selectedIds.contains(s.id))) {
       if (!store.isLiked(song)) {
-        store.liked.insert(0, song);
+        // Through toggleLiked so each like lands in the
+        // unified event log like a single tap does.
+        store.toggleLiked(song);
         added++;
       }
     }
-    store.save();
     toast(context, '已加入我喜欢 $added 首');
     setState(() {
       selecting = false;
@@ -1589,6 +1590,7 @@ class _BackupPageState extends State<BackupPage> {
       allowedExtensions: ['json'],
       bytes: Uint8List.fromList(utf8.encode(text)),
     );
+    store.markBackupExported();
     if (path == null) {
       await Share.share(text, subject: 'Soda 完整备份');
     } else if (mounted) {

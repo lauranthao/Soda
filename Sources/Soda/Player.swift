@@ -812,8 +812,22 @@ final class Player: ObservableObject {
         startStallWatchdog()
     }
 
+    /// Replace the queue outside play() (radio refill / exit):
+    /// same queueChanged record as every other queue mutation,
+    /// so the event stream sees the whole queue history.
+    func setQueue(_ songs: [Song], source: String) {
+        queue = songs
+        SodaEventStore.shared.record(.queueChanged,
+                                     detail: "\(songs.count)",
+                                     source: source)
+        savePlaybackState()
+    }
+
     func play(_ song: Song, in list: [Song]) {
         queue = list.isEmpty ? [song] : list
+        SodaEventStore.shared.record(.queueChanged,
+                                     detail: "\(queue.count)",
+                                     source: "player")
         // A manual tap clears failure memory: negative
         // entries and host cooldowns from an old outage must
         // not refuse a line that has recovered.
@@ -827,6 +841,8 @@ final class Player: ObservableObject {
         if let i = queue.firstIndex(where: { $0.id == current?.id }) {
             queue.insert(song, at: i + 1)
         } else { queue.insert(song, at: 0) }
+        SodaEventStore.shared.record(.queueChanged, song: song,
+                                     detail: "playNext", source: "player")
         clearPreparedNext()
         savePlaybackState()
     }
@@ -836,6 +852,8 @@ final class Player: ObservableObject {
         guard !valid.isEmpty else { return }
         queue.move(fromOffsets: valid,
                    toOffset: min(max(destination, 0), queue.count))
+        SodaEventStore.shared.record(.queueChanged,
+                                     detail: "move", source: "player")
         clearPreparedNext()
         savePlaybackState()
     }
@@ -845,6 +863,8 @@ final class Player: ObservableObject {
         where queue.indices.contains(i) && queue[i].id != current?.id {
             queue.remove(at: i)
         }
+        SodaEventStore.shared.record(.queueChanged,
+                                     detail: "remove", source: "player")
         clearPreparedNext()
         savePlaybackState()
     }
@@ -858,6 +878,8 @@ final class Player: ObservableObject {
         } else {
             queue = []
         }
+        SodaEventStore.shared.record(.queueChanged,
+                                     detail: "clear", source: "player")
         clearPreparedNext()
         savePlaybackState()
     }

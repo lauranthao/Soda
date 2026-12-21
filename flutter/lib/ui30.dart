@@ -922,10 +922,12 @@ class SodaSideNav extends StatelessWidget {
   }
 }
 
-/// Wide-window queue panel: current song highlighted with the equalizer,
-/// tap to jump, trailing button removes. Reordering stays in the player
-/// queue sheet, where drag handles already live.
-class SodaQueuePanel extends StatelessWidget {
+/// Wide-window queue panel: numbered rows, current song
+/// highlighted with the equalizer, tap to jump, trailing
+/// button removes, and a locate button scrolls back to the
+/// playing song. Reordering stays in the player queue sheet,
+/// where drag handles already live.
+class SodaQueuePanel extends StatefulWidget {
   const SodaQueuePanel({
     super.key,
     required this.songs,
@@ -944,7 +946,46 @@ class SodaQueuePanel extends StatelessWidget {
   final VoidCallback onClose;
 
   @override
+  State<SodaQueuePanel> createState() => _SodaQueuePanelState();
+}
+
+class _SodaQueuePanelState extends State<SodaQueuePanel> {
+  late final ScrollController _scroll;
+
+  double _rowExtent(BuildContext context) =>
+      SodaLayout.rowHeight *
+      MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5);
+
+  @override
+  void initState() {
+    super.initState();
+    // Open on the playing song, not the queue head.
+    _scroll = ScrollController(
+      initialScrollOffset:
+          (widget.currentIndex - 2).clamp(0, 1 << 30) * SodaLayout.rowHeight,
+    );
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _locateCurrent() {
+    if (!_scroll.hasClients || widget.currentIndex < 0) return;
+    final target = ((widget.currentIndex - 2).clamp(0, 1 << 30) *
+            _rowExtent(context))
+        .clamp(0.0, _scroll.position.maxScrollExtent);
+    _scroll.animateTo(target,
+        duration: const Duration(milliseconds: 350), curve: Curves.easeOut);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final songs = widget.songs;
+    final currentIndex = widget.currentIndex;
+    final playing = widget.playing;
     final scheme = Theme.of(context).colorScheme;
     return SodaSurface(
       radius: 0,
@@ -968,11 +1009,18 @@ class SodaQueuePanel extends StatelessWidget {
                   ],
                 ),
               ),
+              if (currentIndex >= 0 && songs.isNotEmpty)
+                SodaRoundIconButton(
+                  icon: CupertinoIcons.location_fill,
+                  size: 15,
+                  semanticLabel: '定位当前歌曲',
+                  onTap: _locateCurrent,
+                ),
               SodaRoundIconButton(
                 icon: CupertinoIcons.xmark,
                 size: 17,
                 semanticLabel: '关闭队列',
-                onTap: onClose,
+                onTap: widget.onClose,
               ),
             ],
           ),
@@ -985,16 +1033,18 @@ class SodaQueuePanel extends StatelessWidget {
                     message: '播放任意歌曲后，队列会出现在这里',
                   )
                 : ListView.builder(
+                    controller: _scroll,
                     itemCount: songs.length,
-                    itemExtent: SodaLayout.rowHeight * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5),
+                    itemExtent: _rowExtent(context),
                     itemBuilder: (context, i) {
                       final song = songs[i];
                       final current = i == currentIndex;
                       return SongRow(
                         song: song,
+                        index: i,
                         playing: current,
                         outerInset: 0,
-                        onTap: () => onTapSong(i),
+                        onTap: () => widget.onTapSong(i),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -1013,7 +1063,7 @@ class SodaQueuePanel extends StatelessWidget {
                               size: 14,
                               semanticLabel: '移出队列',
                               color: scheme.onSurfaceVariant,
-                              onTap: () => onRemove(i),
+                              onTap: () => widget.onRemove(i),
                             ),
                           ],
                         ),

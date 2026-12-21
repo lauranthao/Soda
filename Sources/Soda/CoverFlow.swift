@@ -691,13 +691,14 @@ private struct CoverFlowProgress: View {
 /// mode. Tapping the centred cover (or 打开) enters its detail
 /// page; 播放 starts it without leaving the flow.
 enum LibraryCoverFlowCategory: String, CaseIterable, Identifiable {
-    case albums, playlists, recent
+    case albums, playlists, recent, artists
     var id: String { rawValue }
     var title: String {
         switch self {
         case .albums: return "收藏专辑"
         case .playlists: return "我的歌单"
         case .recent: return "最近播放"
+        case .artists: return "关注歌手"
         }
     }
     var emptyMessage: String {
@@ -705,6 +706,7 @@ enum LibraryCoverFlowCategory: String, CaseIterable, Identifiable {
         case .albums: return "在专辑页点收藏，或先喜欢几首歌，这里就会有专辑封面。"
         case .playlists: return "新建或导入一个歌单，这里就会有歌单封面。"
         case .recent: return "播几首歌，最近播放的封面会出现在这里。"
+        case .artists: return "在歌手页点收藏歌手，这里就会有他们的封面。"
         }
     }
 }
@@ -712,6 +714,7 @@ enum LibraryCoverFlowCategory: String, CaseIterable, Identifiable {
 struct LibraryCoverFlowItem: Identifiable {
     enum Destination {
         case album(AlbumHit)
+        case artist(ArtistHit)
         case localSongs(title: String, subtitle: String?, cover: String?, songs: [Song])
         case liked
         case playlist(id: String, title: String, songs: [Song])
@@ -735,11 +738,41 @@ enum LibraryCoverFlowCatalog {
     static func items(category: LibraryCoverFlowCategory,
                       liked: [Song], playlists: [Playlist],
                       recent: [Song],
-                      favouriteAlbums: [AlbumHit]) -> [LibraryCoverFlowItem] {
+                      favouriteAlbums: [AlbumHit],
+                      favouriteArtists: [ArtistHit] = [])
+        -> [LibraryCoverFlowItem] {
         switch category {
         case .albums: return albumItems(liked: liked, favourites: favouriteAlbums)
         case .playlists: return playlistItems(liked: liked, playlists: playlists)
         case .recent: return recentItems(recent: recent, liked: liked)
+        case .artists:
+            return artistItems(favourites: favouriteArtists,
+                               liked: liked, recent: recent)
+        }
+    }
+
+    /// Followed (favourited) artists, in the order they were
+    /// favourited. Play starts from the copies already owned
+    /// (liked + recent by that artist); 打开 goes to the real
+    /// artist page, which loads the full catalogue.
+    private static func artistItems(favourites: [ArtistHit],
+                                    liked: [Song],
+                                    recent: [Song]) -> [LibraryCoverFlowItem] {
+        var seen = Set<String>()
+        return favourites.compactMap { artist in
+            guard seen.insert(artist.id).inserted else { return nil }
+            let own = Soda30Logic.deduped((liked + recent).filter {
+                Soda30Logic.normalize(
+                    Soda30Logic.primaryArtist($0.artist))
+                    == Soda30Logic.normalize(artist.name)
+            })
+            return LibraryCoverFlowItem(
+                id: "artist-\(artist.id)", title: artist.name,
+                subtitle: own.isEmpty
+                    ? (artist.detail.isEmpty ? "歌手" : artist.detail)
+                    : "资料库里 \(own.count) 首",
+                cover: artist.cover, playSongs: own,
+                destination: .artist(artist))
         }
     }
 
@@ -867,7 +900,8 @@ struct LibraryCoverFlowView: View {
         LibraryCoverFlowCatalog.items(
             category: category, liked: library.liked,
             playlists: library.playlists, recent: library.recent,
-            favouriteAlbums: library.favouriteAlbums)
+            favouriteAlbums: library.favouriteAlbums,
+            favouriteArtists: library.favouriteArtists)
     }
 
     private var centreIndex: Int {
@@ -959,6 +993,8 @@ struct LibraryCoverFlowView: View {
         switch item.destination {
         case .album(let album):
             AlbumView(album: album)
+        case .artist(let artist):
+            ArtistView(artist: artist)
         case .localSongs(let title, let subtitle, let cover, let songs):
             SongListView(title: title, songs: songs, cover: cover,
                          subtitle: subtitle, albumStyle: true)
@@ -999,6 +1035,9 @@ struct LibraryCoverFlowView: View {
     }
 
     private var categoryBar: some View {
+        // Four categories no longer fit a narrow phone in one
+        // fixed row; scroll sideways instead of squeezing.
+        ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 8) {
             ForEach(LibraryCoverFlowCategory.allCases) { item in
                 Button {
@@ -1022,6 +1061,7 @@ struct LibraryCoverFlowView: View {
             }
         }
         .padding(.horizontal, 16)
+        }
     }
 
     private var emptyState: some View {

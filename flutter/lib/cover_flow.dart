@@ -582,7 +582,11 @@ class _CoverFlowPageState extends State<CoverFlowPage>
         // accumulate so trackpad trickles don't skip covers.
         onPointerSignal: (event) {
           if (event is! PointerScrollEvent || _count == 0) return;
-          _wheelAccum += event.scrollDelta.dy;
+          // Vertical wheel, or a horizontal tilt wheel when
+          // that is the axis the mouse reports.
+          _wheelAccum += event.scrollDelta.dy != 0
+              ? event.scrollDelta.dy
+              : event.scrollDelta.dx;
           if (_wheelAccum >= 60) {
             _wheelAccum = 0;
             _step(1);
