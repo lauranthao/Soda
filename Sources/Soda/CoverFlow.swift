@@ -293,7 +293,13 @@ struct CoverFlowView: View {
         .background(CoverFlowKeyCatcher(
             onLeft: { step(-1) }, onRight: { step(1) },
             onSpace: { player.toggle() }).frame(width: 0, height: 0))
-        .onAppear { offset = Double(currentIndex) }
+        .onAppear {
+            SodaOrientationController.enterCoverFlow()
+            offset = Double(currentIndex)
+        }
+        .onDisappear {
+            SodaOrientationController.leaveCoverFlow()
+        }
         .onChange(of: player.current?.id) { _ in
             // External track changes (next/previous, auto-advance,
             // lock-screen controls) move the centre to match.
@@ -1045,10 +1051,14 @@ struct LibraryCoverFlowView: View {
             .tint(sodaColor)
         }
         .onAppear {
+            SodaOrientationController.enterCoverFlow()
             offset = min(savedOffsets[category] ?? 0,
                          Double(max(items.count - 1, 0)))
         }
-        .onDisappear { persistPosition() }
+        .onDisappear {
+            persistPosition()
+            SodaOrientationController.leaveCoverFlow()
+        }
         .onChange(of: category) { newValue in
             offset = min(savedOffsets[newValue] ?? 0,
                          Double(max(items.count - 1, 0)))
