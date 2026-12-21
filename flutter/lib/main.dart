@@ -4236,7 +4236,7 @@ class QuickAction extends StatelessWidget {
         hoverLift: true,
         accented: emphasized,
         child: Container(
-          constraints: const BoxConstraints(minHeight: 112),
+          constraints: const BoxConstraints(minHeight: 120),
           padding: const EdgeInsets.all(SodaLayout.lg),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -4244,8 +4244,8 @@ class QuickAction extends StatelessWidget {
               Row(
                 children: [
                   Container(
-                    width: 38,
-                    height: 38,
+                    width: 40,
+                    height: 40,
                     decoration: BoxDecoration(
                       borderRadius:
                           BorderRadius.circular(SodaLayout.controlRadius),
@@ -4253,25 +4253,39 @@ class QuickAction extends StatelessWidget {
                       color: emphasized
                           ? null
                           : context.sodaAccentSoft
-                              .withValues(alpha: dark ? 0.22 : 0.75),
+                              .withValues(alpha: dark ? 0.24 : 0.78),
                     ),
                     child: Icon(
                       icon,
-                      size: 18,
-                      color: emphasized ? Colors.white : (context.sodaAccent),
+                      size: 19,
+                      color: emphasized ? Colors.white : context.sodaAccent,
                     ),
                   ),
                   const Spacer(),
                   if (count != null)
-                    Text(
-                      '$count',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        color: scheme.onSurfaceVariant,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: scheme.onSurface.withValues(alpha: 0.045),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Text(
+                        '$count',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    CupertinoIcons.arrow_up_right,
+                    size: 13,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.72),
+                  ),
                 ],
               ),
               const SizedBox(height: SodaLayout.md),
@@ -4279,18 +4293,21 @@ class QuickAction extends StatelessWidget {
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 17,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                  color: scheme.onSurface,
                 ),
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 4),
               Text(
                 detail,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12,
+                  height: 1.35,
                   color: scheme.onSurfaceVariant,
                 ),
               ),
@@ -4300,7 +4317,6 @@ class QuickAction extends StatelessWidget {
       ),
     );
   }
-}
 
 /// iOS SodaChip: capsule, 44 min height, gradient when selected.
 /// A null [onTap] disables the chip (dimmed, not tappable).
