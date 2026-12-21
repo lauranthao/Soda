@@ -5,25 +5,28 @@ import UIKit
 /// requests landscape while either native Cover Flow surface is visible.
 enum SodaOrientationController {
     private(set) static var supportedMask: UIInterfaceOrientationMask = .allButUpsideDown
-    private static var activeCoverFlowCount = 0
+    /// Tokens make appearance callbacks idempotent. SwiftUI may call onAppear
+    /// more than once for the same view identity during presentation changes.
+    private static var activeCoverFlowTokens: Set<UUID> = []
     private static var restoreWorkItem: DispatchWorkItem?
 
-    static func enterCoverFlow() {
-        activeCoverFlowCount += 1
+    static func enterCoverFlow(token: UUID) {
+        let wasInactive = activeCoverFlowTokens.isEmpty
+        activeCoverFlowTokens.insert(token)
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
-        apply(.landscape)
+        if wasInactive { apply(.landscape) }
     }
 
-    static func leaveCoverFlow() {
-        activeCoverFlowCount = max(0, activeCoverFlowCount - 1)
-        guard activeCoverFlowCount == 0 else { return }
+    static func leaveCoverFlow(token: UUID) {
+        activeCoverFlowTokens.remove(token)
+        guard activeCoverFlowTokens.isEmpty else { return }
 
         // A library flow can present the queue flow full-screen.
         // Delay restoration slightly so the next Cover Flow surface
         // can acquire the landscape lock without a visible rotation flash.
         let work = DispatchWorkItem {
-            guard activeCoverFlowCount == 0 else { return }
+            guard activeCoverFlowTokens.isEmpty else { return }
             apply(.portrait)
             restoreWorkItem = nil
         }
