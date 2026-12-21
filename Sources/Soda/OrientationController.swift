@@ -1,32 +1,48 @@
 import SwiftUI
 import UIKit
 
+/// A view-identity lease prevents duplicate SwiftUI appearance callbacks from
+/// incrementing/decrementing the orientation lock more than once.
+struct SodaOrientationLeaseState {
+    private var tokens: Set<UUID> = []
+
+    mutating func acquire(_ token: UUID) -> Bool {
+        let wasEmpty = tokens.isEmpty
+        tokens.insert(token)
+        return wasEmpty && !tokens.isEmpty
+    }
+
+    /// Returns true only when a real release removed the final active lease.
+    mutating func release(_ token: UUID) -> Bool {
+        guard tokens.remove(token) != nil else { return false }
+        return tokens.isEmpty
+    }
+
+    var isEmpty: Bool { tokens.isEmpty }
+}
+
 /// Keeps portrait as the normal app orientation and temporarily
 /// requests landscape while either native Cover Flow surface is visible.
 enum SodaOrientationController {
     private(set) static var supportedMask: UIInterfaceOrientationMask = .allButUpsideDown
-    /// Tokens make appearance callbacks idempotent. SwiftUI may call onAppear
-    /// more than once for the same view identity during presentation changes.
-    private static var activeCoverFlowTokens: Set<UUID> = []
+    private static var activeLeases = SodaOrientationLeaseState()
     private static var restoreWorkItem: DispatchWorkItem?
 
     static func enterCoverFlow(token: UUID) {
-        let wasInactive = activeCoverFlowTokens.isEmpty
-        activeCoverFlowTokens.insert(token)
+        let becameActive = activeLeases.acquire(token)
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
-        if wasInactive { apply(.landscape) }
+        if becameActive { apply(.landscape) }
     }
 
     static func leaveCoverFlow(token: UUID) {
-        activeCoverFlowTokens.remove(token)
-        guard activeCoverFlowTokens.isEmpty else { return }
+        guard activeLeases.release(token) else { return }
 
         // A library flow can present the queue flow full-screen.
         // Delay restoration slightly so the next Cover Flow surface
         // can acquire the landscape lock without a visible rotation flash.
         let work = DispatchWorkItem {
-            guard activeCoverFlowTokens.isEmpty else { return }
+            guard activeLeases.isEmpty else { return }
             apply(.portrait)
             restoreWorkItem = nil
         }
