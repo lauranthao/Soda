@@ -44,6 +44,23 @@ enum DetailCatalog {
         Array(songs.prefix(limit))
     }
 
+    /// The artist page opens the full catalogue from inside
+    /// the hot-singles section, so the entry only earns its
+    /// row when songs exist beyond the hot singles; at or
+    /// under the limit the section already is every song.
+    static func hasSongsBeyondHotSingles(total: Int,
+                                         featured: Int) -> Bool {
+        total > featured && featured > 0
+    }
+
+    /// Songs after the hot singles, in catalogue order. Hot
+    /// singles plus this remainder is the whole list, which
+    /// is what the expanded section plays from.
+    static func songsAfterHotSingles(_ songs: [Song],
+                                     featuredCount: Int) -> [Song] {
+        Array(songs.dropFirst(max(featuredCount, 0)))
+    }
+
     struct Collaborator: Identifiable, Equatable {
         var name: String
         var cover: String?
@@ -128,7 +145,7 @@ struct DetailCardShelf<Cards: View>: View {
     var subtitle: String? = nil
     @ViewBuilder var cards: () -> Cards
     var body: some View {
-        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+        VStack(alignment: .leading, spacing: 14) {
             SodaSectionHeader(title: title, subtitle: subtitle)
                 .padding(.horizontal, SodaLayout.inset)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -157,8 +174,8 @@ struct DetailCoverCard: View {
                     .clipShape(Circle())
                     .overlay(Circle().strokeBorder(
                         Color.primary.opacity(0.08), lineWidth: 0.5))
-                    .shadow(color: .black.opacity(0.16),
-                            radius: 10, y: 6)
+                    .shadow(color: .black.opacity(0.14),
+                            radius: 12, y: 6)
                 Text(title)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.primary)
@@ -174,15 +191,17 @@ struct DetailCoverCard: View {
                     .frame(width: 152, height: 152)
                     .clipped()
                     .clipShape(RoundedRectangle(
-                        cornerRadius: 12, style: .continuous))
+                        cornerRadius: SodaLayout.coverRadius,
+                        style: .continuous))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 12,
-                                         style: .continuous)
+                        RoundedRectangle(
+                            cornerRadius: SodaLayout.coverRadius,
+                            style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.08),
-                                          lineWidth: 0.5)
+                                          lineWidth: SodaElevation.hairline)
                     }
-                    .shadow(color: .black.opacity(0.16),
-                            radius: 10, y: 6)
+                    .shadow(color: .black.opacity(0.14),
+                            radius: 12, y: 6)
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -250,7 +269,7 @@ struct ArtistView: View {
                             // page down.
                             Color.clear.frame(height: 56)
                         }
-                        ProgressView("加载歌曲")
+                        SodaLoadingState(text: "加载歌曲")
                     }
                     .padding(.bottom, 110)
                 }
@@ -279,18 +298,18 @@ struct ArtistView: View {
                                 label: library.isFavouriteArtist(artist.id)
                                     ? "已收藏歌手" : "收藏歌手",
                                 toggle: { library.toggleFavouriteArtist(artist) }),
-                             // Artist page order: hot singles,
-                             // albums, EP & singles, then the
-                             // remaining songs. The shelves used
-                             // to sit under the whole song list,
-                             // where nobody reached them.
+                             // Artist page order: hot singles
+                             // (the full catalogue opens from
+                             // inside that section), albums,
+                             // EP & singles, similar artists.
+                             // No remainder list at the bottom.
                              featuredTitle: "热门单曲",
                              featuredSongs: DetailCatalog.hotSingles(songs),
-                             skipFeaturedInList: true,
                              intro: introText,
                              shareText: artist.name,
                              leading: albumSections,
-                             trailing: similarSection)
+                             trailing: similarSection,
+                             featuredExpandsToAll: true)
             }
         }
         .themeBackground()
@@ -376,7 +395,7 @@ struct ArtistView: View {
                                         subtitle: "歌手",
                                         circular: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SodaPressButtonStyle())
                     .disabled(resolvingSimilar)
                 }
             }
@@ -411,7 +430,7 @@ struct ArtistView: View {
                 DetailCoverCard(cover: album.cover, title: album.name,
                                 subtitle: album.detail)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SodaPressButtonStyle())
         } else {
             NavigationLink {
                 AlbumView(album: album)
@@ -419,7 +438,7 @@ struct ArtistView: View {
                 DetailCoverCard(cover: album.cover, title: album.name,
                                 subtitle: album.detail)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SodaPressButtonStyle())
         }
     }
 
@@ -576,7 +595,7 @@ struct AlbumView: View {
                                         title: relatedAlbum.name,
                                         subtitle: relatedAlbum.detail)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SodaPressButtonStyle())
                 }
             }
             .padding(.bottom, SodaSpacing.lg)
@@ -693,7 +712,7 @@ struct PlaylistHitView: View {
                                         title: playlist.name,
                                         subtitle: playlist.detail)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SodaPressButtonStyle())
                 }
             }
             .padding(.bottom, SodaSpacing.lg)
@@ -836,7 +855,7 @@ struct ReportView: View {
                     .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
                     .shadow(color: sodaColor.opacity(0.3), radius: 14, y: 6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SodaPressButtonStyle())
         } else {
             HStack(spacing: 8) {
                 ProgressView()
@@ -1053,7 +1072,7 @@ struct ReportView: View {
                         .padding(.vertical, 10)
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SodaPressButtonStyle())
                     if index < library.topSongs.count - 1 {
                         Divider().padding(.leading, 92)
                     }
@@ -1322,7 +1341,7 @@ struct StorageSpaceView: View {
                             .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
                         if category.key != "appdata" {
                             Button("清除") { pendingClear = category.key }
-                                .buttonStyle(.plain)
+                                .buttonStyle(SodaPressButtonStyle())
                                 .font(.subheadline)
                                 .foregroundStyle(.red)
                                 .disabled(clearing || (sizes[category.key] ?? 0) == 0)

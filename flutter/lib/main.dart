@@ -36,7 +36,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 159;
+const sodaBuild = 160;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -3973,10 +3973,16 @@ class Cover extends StatelessWidget {
         borderRadius: shape,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.14),
-            blurRadius: size > 60 ? 14 : 5,
-            offset: Offset(0, size > 60 ? 8 : 2),
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: size > 60 ? 8 : 4,
+            offset: Offset(0, size > 60 ? 3 : 1),
           ),
+          if (size > 60)
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.16),
+              blurRadius: 22,
+              offset: const Offset(0, 10),
+            ),
         ],
       ),
       child: ClipRRect(
@@ -3998,9 +4004,19 @@ class Cover extends StatelessWidget {
                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                 ),
               ),
+            // Hairline edge plus a faint top highlight, so pale
+            // artwork still separates from a pale page.
             DecoratedBox(
               decoration: BoxDecoration(
                 borderRadius: shape,
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.center,
+                  colors: [
+                    Colors.white.withValues(alpha: 0.10),
+                    Colors.white.withValues(alpha: 0),
+                  ],
+                ),
                 border: Border.all(
                   color: Colors.black.withValues(alpha: 0.07),
                   width: 0.5,
@@ -4062,7 +4078,9 @@ class SongRow extends StatelessWidget {
         radius: 14,
         onTap: onTap,
         semanticLabel: '${song.name}，${song.artist}',
-        child: Container(
+        child: AnimatedContainer(
+          duration: SodaMotion.of(context, SodaMotion.fast),
+          curve: SodaMotion.enter,
           constraints: const BoxConstraints(minHeight: SodaLayout.rowHeight),
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: playing
@@ -4113,18 +4131,21 @@ class SongRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 17,
-                        fontWeight: FontWeight.w500,
+                        fontWeight:
+                            playing ? FontWeight.w600 : FontWeight.w500,
                         letterSpacing: -0.2,
+                        height: 1.25,
                         color: playing ? accent : scheme.onSurface,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     Text(
                       song.artist,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 13,
+                        height: 1.3,
                         color: scheme.onSurfaceVariant,
                       ),
                     ),
@@ -4181,8 +4202,11 @@ class SectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      // Trailing actions sit on the title baseline, not the
+      // top of the two-line block.
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(
           child: Column(
@@ -4192,28 +4216,34 @@ class SectionHeader extends StatelessWidget {
                 title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w700,
-                  letterSpacing: -0.4,
+                  letterSpacing: -0.5,
+                  height: 1.15,
+                  color: scheme.onSurface,
                 ),
               ),
               if (subtitle != null) ...[
-                const SizedBox(height: 2),
+                const SizedBox(height: 3),
                 Text(
                   subtitle!,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    height: 1.35,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
               ],
             ],
           ),
         ),
-        if (trailing != null) trailing!,
+        if (trailing != null) ...[
+          const SizedBox(width: SodaLayout.md),
+          trailing!,
+        ],
       ],
     );
   }
@@ -4518,29 +4548,59 @@ class SodaEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
-      padding: const EdgeInsets.all(SodaLayout.xxl),
+      padding: const EdgeInsets.symmetric(
+          horizontal: SodaLayout.xxl, vertical: SodaLayout.xxxl),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 24, color: context.sodaAccent),
-          const SizedBox(height: SodaLayout.md),
+          // The icon sits on a soft accent disc so an empty
+          // section reads as a designed state, not a gap.
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  context.sodaAccent.withValues(alpha: dark ? 0.30 : 0.18),
+                  context.sodaAccent.withValues(alpha: dark ? 0.16 : 0.08),
+                ],
+              ),
+              border: Border.all(
+                color: context.sodaAccent.withValues(alpha: 0.22),
+                width: 0.5,
+              ),
+            ),
+            child: Icon(icon, size: 24, color: context.sodaAccent),
+          ),
+          const SizedBox(height: SodaLayout.lg),
           Text(
             title,
             textAlign: TextAlign.center,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 17,
               fontWeight: FontWeight.w600,
+              letterSpacing: -0.2,
+              color: scheme.onSurface,
             ),
           ),
           if (message != null) ...[
-            const SizedBox(height: SodaLayout.md),
-            Text(
-              message!,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 15,
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+            const SizedBox(height: SodaLayout.sm),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Text(
+                message!,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.45,
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ),
           ],
@@ -4889,6 +4949,121 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
         color: scheme.onSurface.withValues(alpha: 0.08),
         thickness: 0.5,
         space: 0.5,
+      ),
+      // Material controls that pages still reach for (dialogs,
+      // settings rows, retry buttons, text fields) take the
+      // same radii, hairlines and accent as the Soda widgets,
+      // so no screen falls back to stock Material styling.
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: spec.accent,
+          foregroundColor: scheme.onPrimary,
+          minimumSize: const Size(0, SodaLayout.touchTarget),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: scheme.onSurface,
+          minimumSize: const Size(0, SodaLayout.touchTarget),
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          side: BorderSide(
+            color: scheme.onSurface.withValues(alpha: 0.16),
+            width: 0.5,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: spec.accent,
+          minimumSize: const Size(0, SodaLayout.touchTarget),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+          ),
+        ),
+      ),
+      iconButtonTheme: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          foregroundColor: scheme.onSurfaceVariant,
+          hoverColor: scheme.onSurface.withValues(alpha: 0.05),
+          highlightColor: scheme.onSurface.withValues(alpha: 0.07),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: scheme.surface.withValues(alpha: 0.72),
+        hintStyle: TextStyle(color: scheme.onSurfaceVariant),
+        prefixIconColor: scheme.onSurfaceVariant,
+        suffixIconColor: scheme.onSurfaceVariant,
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(
+            color: scheme.onSurface.withValues(alpha: 0.08),
+            width: 0.5,
+          ),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(
+            color: scheme.onSurface.withValues(alpha: 0.08),
+            width: 0.5,
+          ),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: spec.accent, width: 1.2),
+        ),
+      ),
+      listTileTheme: ListTileThemeData(
+        iconColor: scheme.onSurfaceVariant,
+        textColor: scheme.onSurface,
+        titleTextStyle: TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.w500,
+          letterSpacing: -0.2,
+          color: scheme.onSurface,
+        ),
+        subtitleTextStyle: TextStyle(
+          fontSize: 13,
+          height: 1.35,
+          color: scheme.onSurfaceVariant,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: SodaLayout.lg),
+        minTileHeight: 56,
+      ),
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: spec.accent,
+        linearTrackColor: scheme.onSurface.withValues(alpha: 0.12),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: SegmentedButton.styleFrom(
+          foregroundColor: scheme.onSurfaceVariant,
+          selectedForegroundColor: scheme.onPrimary,
+          selectedBackgroundColor: spec.accent,
+          side: BorderSide(
+            color: scheme.onSurface.withValues(alpha: 0.12),
+            width: 0.5,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+          ),
+          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+        ),
       ),
     );
   }
@@ -5292,11 +5467,17 @@ class _ShellState extends State<Shell> {
           gradient: selected
               ? LinearGradient(
                   colors: [
-                    context.sodaAccent.withValues(alpha: 0.16),
-                    context.sodaAccent.withValues(alpha: 0.07),
+                    context.sodaAccent.withValues(alpha: 0.18),
+                    context.sodaAccent.withValues(alpha: 0.08),
                   ],
                 )
               : null,
+          border: Border.all(
+            color: selected
+                ? context.sodaAccent.withValues(alpha: 0.22)
+                : Colors.transparent,
+            width: 0.5,
+          ),
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -5379,7 +5560,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
         child: Stack(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 4, 6, 9),
+              padding: const EdgeInsets.fromLTRB(10, 4, 6, 9),
               child: Row(
                 children: [
                   Expanded(
@@ -5406,7 +5587,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Cover(url: song.cover, size: 30, radius: 9),
+                            Cover(url: song.cover, size: 34, radius: 10),
                             const SizedBox(width: SodaLayout.sm),
                             if (player.playing) ...[
                               const SodaEqualizer(),
@@ -5422,8 +5603,10 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      fontSize: 12,
+                                      fontSize: 13,
                                       fontWeight: FontWeight.w600,
+                                      letterSpacing: -0.2,
+                                      height: 1.25,
                                     ),
                                   ),
                                   const SizedBox(height: 2),
@@ -5952,19 +6135,7 @@ class _RoamPageState extends State<RoamPage> {
           ),
           const SizedBox(height: SodaLayout.md),
           if (_loading && roamSongs.isEmpty) ...[
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: SodaLayout.xl),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: SodaLayout.md),
-                    Text('正在整理推荐…'),
-                  ],
-                ),
-              ),
-            ),
+            const SodaLoadingState(label: '正在整理推荐…'),
           ] else if (roamSongs.isEmpty) ...[
             SodaEmptyState(
               title: store.offline

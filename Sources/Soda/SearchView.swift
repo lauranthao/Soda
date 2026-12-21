@@ -82,12 +82,15 @@ struct SearchView: View {
                                           systemImage: "magnifyingglass")
                                         .font(.subheadline.weight(.medium))
                                         .lineLimit(1)
-                                        .padding(.horizontal, 12)
+                                        .padding(.horizontal, 14)
                                         .frame(minHeight: SodaLayout.touchTarget)
-                                        .background(Color.primary.opacity(0.05),
+                                        .background(Color.primary.opacity(0.045),
                                                     in: Capsule())
+                                        .overlay(Capsule().strokeBorder(
+                                            Color.primary.opacity(0.06),
+                                            lineWidth: SodaElevation.hairline))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(SodaPressButtonStyle())
                             }
                         }
                         .padding(.horizontal, SodaLayout.inset)
@@ -226,7 +229,10 @@ struct SearchView: View {
                                             .font(.caption).foregroundStyle(sodaColor)
                                     }
                                 }
+                                .frame(minHeight: SodaLayout.touchTarget)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(SodaPressButtonStyle())
                         }
                     } header: {
                         SodaSectionHeader(title: "热门搜索", subtitle: "大家最近在听什么").textCase(nil)
@@ -256,6 +262,7 @@ struct SearchView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .listRowSeparatorTint(Color.primary.opacity(0.07))
             .onAppear { loadHotWords() }
             .refreshable { await refreshHotWords() }
         } else {
@@ -267,7 +274,7 @@ struct SearchView: View {
                     ForEach(artists) { artist in
                         Button { route = .artist(artist) } label: {
                             SodaResultCard(title: artist.name, subtitle: artist.detail, cover: artist.cover, circular: true, badge: "歌手")
-                        }.buttonStyle(.plain).listRowSeparator(.hidden)
+                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
                     }
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 case 2:
@@ -275,7 +282,7 @@ struct SearchView: View {
                     ForEach(albums) { album in
                         Button { route = .album(album) } label: {
                             SodaResultCard(title: album.name, subtitle: album.artist + " · " + album.detail, cover: album.cover, badge: "专辑")
-                        }.buttonStyle(.plain).listRowSeparator(.hidden)
+                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
                     }
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 case 3:
@@ -283,7 +290,7 @@ struct SearchView: View {
                     ForEach(playlists) { hit in
                         Button { route = .playlist(hit) } label: {
                             SodaResultCard(title: hit.name, subtitle: hit.detail, cover: hit.cover, badge: "歌单")
-                        }.buttonStyle(.plain).listRowSeparator(.hidden)
+                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
                     }
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 default:
@@ -327,6 +334,7 @@ struct SearchView: View {
               .listRowBackground(Color.clear)
             }.listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .listRowSeparatorTint(Color.primary.opacity(0.07))
         }
     }
     @ViewBuilder

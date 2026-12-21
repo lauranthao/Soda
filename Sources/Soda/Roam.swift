@@ -294,7 +294,7 @@ struct RoamView: View {
             .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SodaPressButtonStyle())
         .accessibilityHint("打开搜索")
     }
 
@@ -342,7 +342,7 @@ struct RoamView: View {
                             }
                             .frame(width: 118, alignment: .leading)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SodaPressButtonStyle())
                     }
                 }
                 .padding(.vertical, 2)

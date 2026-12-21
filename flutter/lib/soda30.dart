@@ -2452,10 +2452,7 @@ class _DiscoveryPageState extends State<DiscoveryPage> {
               soda30Note(context, '推荐按你的播放次数、喜欢和不喜欢记录排序；点拇指会记住并减少这类推荐。'),
               const SizedBox(height: SodaLayout.lg),
               if (loading)
-                const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Center(child: CircularProgressIndicator()),
-                )
+                const SodaLoadingState()
               else if (songs.isEmpty)
                 Column(
                   children: [
@@ -3306,10 +3303,7 @@ class _MoodDetailPageState extends State<MoodDetailPage> {
               ),
               const SizedBox(height: SodaLayout.lg),
               if (loading)
-                const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Center(child: CircularProgressIndicator()),
-                )
+                const SodaLoadingState()
               else if (songs.isEmpty)
                 Column(children: [
                   SodaEmptyState(

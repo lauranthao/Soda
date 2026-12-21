@@ -1758,6 +1758,37 @@ final class Soda60DetailTests: XCTestCase {
         XCTAssertTrue(DetailCatalog.hotSingles([]).isEmpty)
     }
 
+    func testDetailCatalogAllSongsEntryOnlyBeyondHotSingles() {
+        // The entry lives inside the hot-singles section and
+        // only appears when it would reveal more songs.
+        XCTAssertFalse(DetailCatalog.hasSongsBeyondHotSingles(
+            total: 10, featured: 10))
+        XCTAssertFalse(DetailCatalog.hasSongsBeyondHotSingles(
+            total: 3, featured: 3))
+        XCTAssertFalse(DetailCatalog.hasSongsBeyondHotSingles(
+            total: 0, featured: 0))
+        XCTAssertTrue(DetailCatalog.hasSongsBeyondHotSingles(
+            total: 11, featured: 10))
+        XCTAssertTrue(DetailCatalog.hasSongsBeyondHotSingles(
+            total: 60, featured: 10))
+    }
+
+    func testDetailCatalogSongsAfterHotSinglesCompletesCatalogue() {
+        let songs = (1...12).map { song("歌\($0)", "歌手", handle: "\($0)") }
+        let hot = DetailCatalog.hotSingles(songs)
+        let rest = DetailCatalog.songsAfterHotSingles(
+            songs, featuredCount: hot.count)
+        XCTAssertEqual(rest.map(\.name), ["歌11", "歌12"])
+        // Hot singles plus the expanded remainder is the
+        // whole catalogue, in order, with nothing repeated.
+        XCTAssertEqual((hot + rest).map(\.name), songs.map(\.name))
+        // At or under the hot limit there is no remainder.
+        XCTAssertTrue(DetailCatalog.songsAfterHotSingles(
+            Array(songs.prefix(3)), featuredCount: 3).isEmpty)
+        XCTAssertTrue(DetailCatalog.songsAfterHotSingles(
+            [], featuredCount: 0).isEmpty)
+    }
+
     func testDetailCatalogCollaboratorsExcludeSelfAndRankByFrequency() {
         let songs = [
             song("甲", "主唱 / 嘉宾一", handle: "1"),

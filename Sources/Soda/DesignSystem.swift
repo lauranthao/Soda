@@ -106,15 +106,34 @@ struct SodaSectionHeader: View {
     var subtitle: String? = nil
     var actionTitle: String? = nil
     var action: (() -> Void)? = nil
+    var actionIcon = "chevron.right"
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .center, spacing: 8) {
                 Text(title).font(.title2.bold()).tracking(-0.4).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
                 if let actionTitle, let action {
-                    Button(actionTitle, action: action)
-                        .font(.caption.weight(.semibold))
-                        .frame(minHeight: SodaLayout.touchTarget)
+                    // A soft pill, not bare caption text: the
+                    // action reads as tappable at a glance and
+                    // keeps a full-height touch target.
+                    Button(action: action) {
+                        HStack(spacing: 3) {
+                            Text(actionTitle)
+                            Image(systemName: actionIcon)
+                                .font(.caption2.weight(.bold))
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(sodaAccentText)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 34)
+                        .background(SodaThemeTokens.accentSoft
+                            .opacity(scheme == .dark ? 0.28 : 0.85),
+                            in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(SodaPressButtonStyle())
+                    .frame(minHeight: SodaLayout.touchTarget)
                 }
             }
             if let subtitle {
@@ -126,6 +145,7 @@ struct SodaSectionHeader: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -181,15 +201,15 @@ struct DetailHero<Actions: View>: View {
                         .accessibilityHidden(true)
                 }
                 Text(title)
-                    .font(.system(size: 26, weight: .bold))
-                    .tracking(-0.5)
+                    .font(.system(size: 28, weight: .bold))
+                    .tracking(-0.6)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .minimumScaleFactor(0.8)
                     .shadow(color: titleShadow, radius: 8, y: 2)
                     .accessibilityAddTraits(.isHeader)
-                    .padding(.top, circular ? 14 : 24)
+                    .padding(.top, circular ? 16 : 24)
                     .padding(.horizontal, SodaLayout.inset)
                 if let subtitle, !subtitle.isEmpty {
                     if let onSubtitleTap {
@@ -230,11 +250,14 @@ struct DetailHero<Actions: View>: View {
                         .padding(.horizontal, SodaLayout.inset)
                 }
                 actions()
-                    .padding(.top, 16)
+                    .padding(.top, 18)
                     .padding(.horizontal, SodaLayout.inset)
             }
             .frame(maxWidth: .infinity)
-            .padding(.bottom, 10)
+            // Room for the artwork fade to finish before the
+            // first section header, so hero and list read as
+            // one surface instead of two stacked blocks.
+            .padding(.bottom, 18)
         }
         .frame(maxWidth: .infinity)
         .frame(height: heroHeight)
@@ -371,7 +394,10 @@ struct PlayShuffleActions: View {
                     .frame(width: 56, height: 56)
                     .background(.ultraThinMaterial, in: Circle())
                     .overlay(Circle().strokeBorder(
-                        Color.primary.opacity(0.10), lineWidth: 0.5))
+                        Color.primary.opacity(0.10),
+                        lineWidth: SodaElevation.hairline))
+                    .shadow(color: .black.opacity(0.10),
+                            radius: 10, y: 4)
                     .contentShape(Circle())
             }
             .buttonStyle(SodaPressButtonStyle())
@@ -391,7 +417,10 @@ struct PlayShuffleActions: View {
                     .frame(height: 56)
                     .foregroundStyle(sodaPalette.background)
                     .background(sodaPalette.text, in: Capsule())
-                    .shadow(color: .black.opacity(0.22),
+                    .overlay(Capsule().strokeBorder(
+                        Color.primary.opacity(0.08),
+                        lineWidth: SodaElevation.hairline))
+                    .shadow(color: .black.opacity(0.18),
                             radius: 14, y: 6)
                     .contentShape(Capsule())
             }
@@ -441,16 +470,95 @@ struct SodaCard<Content: View>: View {
     @ViewBuilder var content: () -> Content
     var body: some View { content().background(SodaThemeTokens.card(scheme), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)).overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(SodaThemeTokens.separator(scheme), lineWidth: SodaElevation.hairline)).shadow(color: .black.opacity(SodaElevation.cardShadowOpacity), radius: SodaElevation.cardShadowRadius, y: SodaElevation.cardShadowY) }
 }
+/// Shared centred state treatment: the symbol sits in a
+/// soft accent disc, title and message stack at reading
+/// width. Empty, loading and error pages all land the same
+/// way instead of each inventing its own spacing.
+private struct SodaStateDisc<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
+    @ViewBuilder var content: () -> Content
+    var body: some View {
+        content()
+            .frame(width: 64, height: 64)
+            .background(SodaThemeTokens.accentSoft
+                .opacity(scheme == .dark ? 0.26 : 0.8),
+                in: Circle())
+            .overlay(Circle().strokeBorder(
+                Color.primary.opacity(0.05),
+                lineWidth: SodaElevation.hairline))
+    }
+}
 struct SodaEmptyState: View {
     @Environment(\.sodaPalette) private var sodaPalette
     let title: String; let icon: String; var message: String? = nil
-    var body: some View { VStack(spacing: SodaSpacing.md) { Image(systemName: icon).font(.title2).foregroundStyle(sodaColor); Text(title).font(.headline); if let message { Text(message).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center) } }.padding(SodaSpacing.xxl).frame(maxWidth: .infinity) }
+    var body: some View {
+        VStack(spacing: SodaSpacing.md) {
+            SodaStateDisc {
+                Image(systemName: icon)
+                    .font(.title2.weight(.medium))
+                    .foregroundStyle(sodaAccentText)
+            }
+            Text(title)
+                .font(.headline.weight(.semibold)).tracking(-0.2)
+                .multilineTextAlignment(.center)
+            if let message {
+                Text(message)
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+                    .frame(maxWidth: 320)
+            }
+        }
+        .padding(.horizontal, SodaSpacing.xxl)
+        .padding(.vertical, SodaSpacing.xxxl)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
 }
-struct SodaLoadingState: View { var text = "正在加载"; var body: some View { VStack(spacing: SodaSpacing.md) { ProgressView(); Text(text).font(.subheadline).foregroundStyle(.secondary) }.frame(maxWidth: .infinity).padding(SodaSpacing.xxl) } }
+struct SodaLoadingState: View {
+    @Environment(\.sodaPalette) private var sodaPalette
+    var text = "正在加载"
+    var body: some View {
+        VStack(spacing: SodaSpacing.md) {
+            SodaStateDisc {
+                ProgressView().tint(sodaColor)
+            }
+            Text(text)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, SodaSpacing.xxl)
+        .padding(.vertical, SodaSpacing.xxxl)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(text)
+    }
+}
 struct SodaErrorState: View {
     @Environment(\.sodaPalette) private var sodaPalette
     let message: String; var retry: (() -> Void)? = nil
-    var body: some View { VStack(spacing: SodaSpacing.md) { Image(systemName: "exclamationmark.triangle").foregroundStyle(sodaColor); Text(message).font(.subheadline).multilineTextAlignment(.center); if let retry { SodaButton(title: "重试", icon: "arrow.clockwise", kind: .secondary, expands: false, action: retry) } }.padding(SodaSpacing.xxl).frame(maxWidth: .infinity) }
+    var body: some View {
+        VStack(spacing: SodaSpacing.md) {
+            SodaStateDisc {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.title2.weight(.medium))
+                    .foregroundStyle(sodaAccentText)
+            }
+            Text(message)
+                .font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .lineSpacing(3)
+                .frame(maxWidth: 320)
+            if let retry {
+                SodaButton(title: "重试", icon: "arrow.clockwise",
+                           kind: .secondary, expands: false,
+                           action: retry)
+            }
+        }
+        .padding(.horizontal, SodaSpacing.xxl)
+        .padding(.vertical, SodaSpacing.xxxl)
+        .frame(maxWidth: .infinity)
+    }
 }
 
 // MARK: - UI 2.0 page components
@@ -555,7 +663,7 @@ struct SodaQuickAction: View {
             }
         }
         .padding(SodaSpacing.lg)
-        .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 114, alignment: .leading)
         .background {
             if emphasized {
                 shape.fill(sodaGradient)
@@ -583,9 +691,10 @@ struct SodaQuickAction: View {
         .clipShape(shape)
         .shadow(
             color: emphasized ? sodaDeep.opacity(0.20)
-                : Color.black.opacity(scheme == .dark ? 0.12 : 0.035),
-            radius: emphasized ? 16 : 9,
-            x: 0, y: emphasized ? 8 : 4)
+                : Color.black.opacity(scheme == .dark
+                    ? SodaElevation.cardShadowOpacity : 0.04),
+            radius: emphasized ? 16 : SodaElevation.cardShadowRadius,
+            x: 0, y: emphasized ? 8 : SodaElevation.cardShadowY)
         .contentShape(shape)
     }
 }
@@ -629,11 +738,16 @@ struct SodaResultCard: View {
             }
             Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
         }
-        .padding(SodaSpacing.md)
+        .padding(14)
         .background(SodaThemeTokens.card(scheme).opacity(0.88),
                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-            .strokeBorder(SodaThemeTokens.separator(scheme), lineWidth: 0.5))
+            .strokeBorder(SodaThemeTokens.separator(scheme),
+                          lineWidth: SodaElevation.hairline))
+        .shadow(color: .black.opacity(scheme == .dark
+                    ? SodaElevation.cardShadowOpacity : 0.04),
+                radius: SodaElevation.cardShadowRadius,
+                y: SodaElevation.cardShadowY)
         .contentShape(Rectangle())
     }
 }
@@ -900,8 +1014,8 @@ struct SodaArtwork: View {
                         .accessibilityHidden(true)
                 }
             }
-            .shadow(color: .black.opacity(size > 60 ? 0.16 : 0.08),
-                    radius: size > 60 ? 14 : 5,
+            .shadow(color: .black.opacity(size > 60 ? 0.16 : 0.07),
+                    radius: size > 60 ? 14 : 4,
                     y: size > 60 ? 8 : 2)
             .accessibilityHidden(true)
     }
@@ -1093,6 +1207,7 @@ struct SodaSegmentedControl: View {
 /// Label / value row used across settings and detail metadata.
 struct SodaSettingsRow: View {
     @Environment(\.sodaPalette) private var sodaPalette
+    @Environment(\.colorScheme) private var scheme
     let title: String
     var value: String? = nil
     var icon: String? = nil
@@ -1101,9 +1216,14 @@ struct SodaSettingsRow: View {
         HStack(spacing: SodaSpacing.md) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(sodaColor)
-                    .frame(width: 28)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(sodaAccentText)
+                    .frame(width: 30, height: 30)
+                    .background(SodaThemeTokens.accentSoft
+                        .opacity(scheme == .dark ? 0.28 : 0.85),
+                        in: RoundedRectangle(
+                            cornerRadius: SodaRadius.control,
+                            style: .continuous))
                     .accessibilityHidden(true)
             }
             Text(title).foregroundStyle(.primary).lineLimit(1)

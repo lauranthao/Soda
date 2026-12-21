@@ -281,7 +281,7 @@ struct SettingsView: View {
                                     }.frame(maxWidth: .infinity).padding(.vertical, 8)
                                     .background(playerStyleRaw == style.rawValue ? SodaThemeTokens.accentSoft.opacity(0.7) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(playerStyleRaw == style.rawValue ? sodaColor : Color.primary.opacity(0.08), lineWidth: playerStyleRaw == style.rawValue ? 1.5 : 0.5))
-                                }.buttonStyle(.plain).accessibilityLabel("播放器样式 \(style.name)").accessibilityAddTraits(playerStyleRaw == style.rawValue ? [.isSelected] : [])
+                                }.buttonStyle(SodaPressButtonStyle()).accessibilityLabel("播放器样式 \(style.name)").accessibilityAddTraits(playerStyleRaw == style.rawValue ? [.isSelected] : [])
                             }
                         }
                     }
@@ -588,7 +588,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.white)
                                 .background(sodaGradient, in: Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SodaPressButtonStyle())
                     }
                     SodaButton(title: "关闭", kind: .ghost, expands: false) {
                         showExportShare = false
@@ -791,7 +791,7 @@ struct ThemePreviewCell: View {
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SodaPressButtonStyle())
         .accessibilityLabel("主题 \(name)")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }

@@ -946,12 +946,16 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
         final filtering = _query.trim().isNotEmpty;
         // Artist pages lead with the hot tracks; the rest unfold
         // on request instead of burying the shelves below.
-        final hotLimit = widget.kind == SodaDetailKind.artist &&
-                !filtering &&
-                _sort == SodaSongSort.original &&
-                !_showAllHot
-            ? 10
-            : visible.length;
+        // The all-songs toggle lives inside the hot-singles
+        // section, right under the list: expanding unfolds the
+        // rest there and pushes the shelves down, instead of
+        // sending the reader past every shelf to find it.
+        final canToggleAllHot = widget.kind == SodaDetailKind.artist &&
+            !filtering &&
+            _sort == SodaSongSort.original &&
+            visible.length > 10;
+        final hotLimit =
+            canToggleAllHot && !_showAllHot ? 10 : visible.length;
         final shown = visible.take(hotLimit).toList();
         return CallbackShortcuts(
           bindings: {
@@ -1102,21 +1106,14 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                     onTap: () => player.playQueue(visible, i),
                                   ),
                                 )),
+                              if (canToggleAllHot)
+                                centred(SliverToBoxAdapter(
+                                  child: _allSongsToggle(
+                                      context, visible.length),
+                                )),
                             ] else if (_loading)
                               centred(const SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: EdgeInsets.all(SodaLayout.xxxl),
-                                  child: Center(
-                                    child: Column(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        CircularProgressIndicator(),
-                                        SizedBox(height: SodaLayout.md),
-                                        Text('正在整理歌曲…'),
-                                      ],
-                                    ),
-                                  ),
-                                ),
+                                child: SodaLoadingState(label: '正在整理歌曲…'),
                               ))
                             else
                               centred(SliverToBoxAdapter(
@@ -1143,23 +1140,10 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                   ],
                                 ),
                               )),
-                            // Artist order: hot singles, albums,
-                            // EP & singles, then the rest of the
-                            // songs behind the expand button.
+                            // Artist order: hot singles (with the
+                            // all-songs toggle inside that section),
+                            // then the album / EP shelves below it.
                             ..._shelves(context, all, sidePad: sidePad),
-                            if (shown.length < visible.length)
-                              centred(SliverToBoxAdapter(
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: SodaLayout.inset,
-                                      vertical: SodaLayout.sm),
-                                  child: OutlinedButton(
-                                    onPressed: () =>
-                                        setState(() => _showAllHot = true),
-                                    child: Text('展开全部 ${visible.length} 首'),
-                                  ),
-                                ),
-                              )),
                             const SliverToBoxAdapter(
                                 child: SizedBox(height: SodaLayout.xxxl)),
                           ],
@@ -1174,6 +1158,89 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           ),
         );
       },
+    );
+  }
+
+  /// All-songs entry inside the hot-singles section: one quiet
+  /// full-width pill under the list. Collapsed it reads as the
+  /// way into every song; expanded the rest unfold above it
+  /// and the same pill folds them back to the hot ten.
+  Widget _allSongsToggle(BuildContext context, int total) {
+    final scheme = Theme.of(context).colorScheme;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final label = _showAllHot ? '收起，只看热门 10 首' : '全部歌曲 · 共 $total 首';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+          SodaLayout.inset, SodaLayout.md, SodaLayout.inset, SodaLayout.xs),
+      child: SodaPressable(
+        key: const ValueKey('soda-artist-all-songs-toggle'),
+        radius: 999,
+        semanticLabel: label,
+        selected: _showAllHot,
+        onTap: () => setState(() => _showAllHot = !_showAllHot),
+        child: AnimatedContainer(
+          duration: SodaMotion.of(context, SodaMotion.fast),
+          curve: SodaMotion.enter,
+          constraints:
+              const BoxConstraints(minHeight: SodaLayout.touchTarget + 4),
+          padding: const EdgeInsets.symmetric(
+              horizontal: SodaLayout.lg, vertical: SodaLayout.md),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            gradient: _showAllHot
+                ? LinearGradient(colors: [
+                    context.sodaAccent.withValues(alpha: dark ? 0.26 : 0.15),
+                    context.sodaAccent.withValues(alpha: dark ? 0.14 : 0.07),
+                  ])
+                : null,
+            color: _showAllHot
+                ? null
+                : (dark ? Colors.white : Colors.black)
+                    .withValues(alpha: 0.055),
+            border: Border.all(
+              color: _showAllHot
+                  ? context.sodaAccent.withValues(alpha: 0.28)
+                  : scheme.onSurface.withValues(alpha: 0.08),
+              width: 0.5,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                CupertinoIcons.music_note_list,
+                size: 17,
+                color: context.sodaAccent,
+              ),
+              const SizedBox(width: SodaLayout.sm),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.2,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ),
+              const SizedBox(width: SodaLayout.xs),
+              AnimatedRotation(
+                turns: _showAllHot ? 0.5 : 0,
+                duration: SodaMotion.of(context, SodaMotion.fast),
+                curve: SodaMotion.enter,
+                child: Icon(
+                  CupertinoIcons.chevron_down,
+                  size: 15,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -1274,7 +1341,6 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   /// as the list scrolls under it.
   Widget _hero(BuildContext context, List<Song> all, List<Song> visible,
       {bool filtering = false}) {
-    final scheme = Theme.of(context).colorScheme;
     final cover = widget.cover ??
         all
             .map((s) => s.cover)
@@ -1469,10 +1535,14 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                         Colors.black.withValues(alpha: 0.42),
                         Colors.transparent,
                         Colors.transparent,
-                        Colors.black.withValues(alpha: 0.55),
-                        scheme.surface,
+                        Colors.black.withValues(alpha: 0.60),
+                        // Melt into the page background itself,
+                        // not the card colour: the search bar
+                        // below sits on the background, and a
+                        // card-coloured band showed as a seam.
+                        context.sodaPalette.background,
                       ],
-                      stops: const [0, 0.22, 0.42, 0.78, 1],
+                      stops: const [0, 0.22, 0.45, 0.82, 1],
                     ),
                   ),
                 ),
@@ -1849,16 +1919,19 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Cover(url: item.cover, size: 136, radius: 16),
-              const SizedBox(height: SodaLayout.sm),
+              Cover(url: item.cover, size: 136, radius: 18),
+              const SizedBox(height: 10),
               Text(
                 item.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style:
-                    const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.2,
+                    height: 1.3),
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 3),
               Text(
                 item.subtitle.isEmpty ? '专辑' : item.subtitle,
                 maxLines: 1,

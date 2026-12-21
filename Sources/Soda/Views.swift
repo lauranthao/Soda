@@ -25,7 +25,10 @@ struct ContentView: View {
     var body: some View {
         tabInterface
         .background { ThemeBackground() }
-        .toolbarBackground(themeStore.palette.background, for: .tabBar)
+        // Translucent theme tint: the bar stays glass over
+        // scrolling content while keeping each theme's hue.
+        .toolbarBackground(themeStore.palette.background.opacity(0.88),
+                           for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .overlay(alignment: .top) {
             if let song = player.downloadSongs.values
@@ -45,6 +48,13 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity).padding(.horizontal, 16)
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(
+                    Color.primary.opacity(0.08),
+                    lineWidth: SodaElevation.hairline))
+                .shadow(color: .black.opacity(
+                            SodaElevation.floatingShadowOpacity),
+                        radius: SodaElevation.floatingShadowRadius,
+                        y: SodaElevation.floatingShadowY)
                 .padding(.top, 6)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("正在下载\(song.name)")
@@ -426,6 +436,8 @@ struct SongRow: View {
         }
     }
     @State private var rowSheet: RowSheet?
+    @State private var pressed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private func playRow() {
         if let recommendationSource {
             SodaEventStore.shared.record(.recommendationAccepted,
@@ -449,7 +461,7 @@ struct SongRow: View {
                 SodaArtwork(cover: song.cover, size: SodaLayout.trackArtwork,
                             isPlaying: player.current?.id == song.id && player.isPlaying)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(song.name).font(.body.weight(.medium)).tracking(-0.2).lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundStyle(player.current?.id == song.id ? sodaAccentText : .primary)
@@ -485,16 +497,36 @@ struct SongRow: View {
         .frame(minHeight: SodaLayout.rowHeight)
         .padding(.horizontal, 10)
         .background {
-            if player.current?.id == song.id {
+            if pressed {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.primary.opacity(0.055))
+            } else if player.current?.id == song.id {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(LinearGradient(colors: [sodaColor.opacity(0.11), sodaColor.opacity(0.04)],
                                          startPoint: .leading, endPoint: .trailing))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(sodaColor.opacity(0.18), lineWidth: 0.5))
+                        .strokeBorder(sodaColor.opacity(0.18),
+                                      lineWidth: SodaElevation.hairline))
             }
         }
+        .scaleEffect(pressed && !reduceMotion ? 0.992 : 1)
+        .animation(SodaMotion.animation(reduceMotion: reduceMotion,
+                                        kind: .press),
+                   value: pressed)
         .contentShape(Rectangle())
         .onTapGesture { playRow() }
+        // Press feedback for a tap-gesture row: highlight only
+        // while the touch stays put, so scrolling a long list
+        // never flashes rows and the gesture never blocks the
+        // scroll, swipe or context menu.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    pressed = abs(value.translation.width) < 12
+                        && abs(value.translation.height) < 12
+                }
+                .onEnded { _ in pressed = false })
+        .onDisappear { pressed = false }
         // A tap gesture alone is invisible to VoiceOver: give
         // the row button semantics and an explicit action. The
         // like button inside stays its own element.

@@ -78,20 +78,20 @@ struct SodaHomeView: View {
                     } ?? "现在听什么，一眼看清",
                     icon: "waveform.circle.fill", emphasized: true)
                     .contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(SodaPressButtonStyle())
             grid {
                 NavigationLink { SodaDiscoveryView() } label: {
                     SodaQuickAction(title: "智能发现",
                                     detail: "每日推荐与相似歌曲",
                                     icon: "sparkles")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
                 NavigationLink { SodaRadioView() } label: {
                     SodaQuickAction(title: "Soda 电台",
                                     detail: "一直播下去",
                                     icon: "dot.radiowaves.left.and.right")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
             }
         }
     }
@@ -106,13 +106,13 @@ struct SodaHomeView: View {
                                     detail: "按现在的心情选歌",
                                     icon: "face.smiling")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
                 Button { cover = .visualizer } label: {
                     SodaQuickAction(title: "律动工坊",
                                     detail: "跟着真实声音律动",
                                     icon: "waveform")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
             }
         }
     }
@@ -127,19 +127,19 @@ struct SodaHomeView: View {
                                     detail: "你的听歌画像",
                                     icon: "waveform.path.ecg")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
                 NavigationLink { SodaIntelligenceView() } label: {
                     SodaQuickAction(title: "听歌洞察",
                                     detail: "日周月趋势",
                                     icon: "chart.bar.fill")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
                 NavigationLink { ReportView() } label: {
                     SodaQuickAction(title: "听歌报告",
                                     detail: "你的听歌足迹",
                                     icon: "chart.bar.doc.horizontal.fill")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
             }
         }
     }
@@ -154,7 +154,7 @@ struct SodaHomeView: View {
                                     detail: "以前听过的歌",
                                     icon: "clock.arrow.circlepath")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
             }
         }
     }
@@ -169,7 +169,7 @@ struct SodaHomeView: View {
                                     detail: "音质信息与均衡器",
                                     icon: "slider.horizontal.3")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
                 // AutoMix is a switch, not a page: the card
                 // itself toggles it, no trip into settings.
                 VStack(alignment: .leading, spacing: SodaSpacing.md) {
@@ -193,7 +193,7 @@ struct SodaHomeView: View {
                     }
                 }
                 .padding(SodaSpacing.lg)
-                .frame(maxWidth: .infinity, minHeight: 112,
+                .frame(maxWidth: .infinity, minHeight: 114,
                        alignment: .leading)
                 .background(Color.primary.opacity(0.04),
                             in: RoundedRectangle(
@@ -201,8 +201,11 @@ struct SodaHomeView: View {
                                 style: .continuous))
                 .overlay(RoundedRectangle(
                     cornerRadius: SodaRadius.card, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08),
-                                  lineWidth: 0.5))
+                    .strokeBorder(Color.primary.opacity(0.07),
+                                  lineWidth: SodaElevation.hairline))
+                .shadow(color: .black.opacity(0.04),
+                        radius: SodaElevation.cardShadowRadius,
+                        y: SodaElevation.cardShadowY)
             }
         }
     }
@@ -217,13 +220,13 @@ struct SodaHomeView: View {
                                     detail: "整理与智能歌单",
                                     icon: "music.note.list")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
                 NavigationLink { SodaBackupView() } label: {
                     SodaQuickAction(title: "备份",
                                     detail: "导出、预览与恢复",
                                     icon: "externaldrive.fill")
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle())
             }
         }
     }

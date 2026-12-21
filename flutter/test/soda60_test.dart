@@ -250,10 +250,14 @@ void main() {
       await finish(tester);
     });
 
-    testWidgets('artist detail: hot ten, album shelf, similar artists',
-        (tester) async {
+    testWidgets(
+        'artist detail: all-songs entry inside hot section, '
+        'before the shelves, expands and collapses', (tester) async {
       tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(1200, 900);
+      // Tall enough that hero, hot list, toggle and shelves are
+      // all built at once, so their order can be compared by
+      // position instead of by scrolling.
+      tester.view.physicalSize = const Size(1200, 2600);
       addTearDown(() {
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
@@ -287,33 +291,72 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.text('热门单曲'), findsOneWidget);
-      expect(find.byType(SongRow), findsWidgets);
-      // Albums shelf sits between hot singles and the rest.
-      await tester.scrollUntilVisible(find.text('相关专辑名'), 200,
-          scrollable: find
-              .descendant(
-                  of: find.byType(CustomScrollView),
-                  matching: find.byType(Scrollable))
-              .first);
-      await tester.pump();
-      expect(find.text('专辑'), findsWidgets);
-      await tester.scrollUntilVisible(find.text('展开全部 12 首'), 200,
-          scrollable: find
-              .descendant(
-                  of: find.byType(CustomScrollView),
-                  matching: find.byType(Scrollable))
-              .first);
-      await tester.pump();
-      await tester.tap(find.text('展开全部 12 首'));
-      await tester.pump();
+      // Collapsed: only the hot ten, the eleventh song is not
+      // in the list yet, and there is no bottom expand button.
+      expect(find.byType(SongRow), findsNWidgets(10));
+      expect(find.text('歌10'), findsNothing);
       expect(find.text('展开全部 12 首'), findsNothing);
-      await tester.drag(
-          find.byType(CustomScrollView), const Offset(0, -1400));
-      await tester.pump(const Duration(milliseconds: 600));
-      expect(find.text('专辑'), findsWidgets);
+      // The all-songs entry sits right under the hot list,
+      // above the album shelf — not below every shelf.
+      final toggle =
+          find.byKey(const ValueKey('soda-artist-all-songs-toggle'));
+      expect(toggle, findsOneWidget);
+      expect(find.text('全部歌曲 · 共 12 首'), findsOneWidget);
+      final toggleY = tester.getCenter(toggle).dy;
+      final lastHotY = tester.getCenter(find.byType(SongRow).last).dy;
+      final shelfY = tester.getCenter(find.text('专辑').first).dy;
+      expect(toggleY, greaterThan(lastHotY));
+      expect(toggleY, lessThan(shelfY));
       expect(find.text('相关专辑名'), findsOneWidget);
+      // Tapping it unfolds every song inside the hot section;
+      // the shelves stay below the expanded list.
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(find.byType(SongRow), findsNWidgets(12));
+      expect(find.text('歌10'), findsOneWidget);
+      expect(find.text('歌11'), findsOneWidget);
+      expect(find.text('全部歌曲 · 共 12 首'), findsNothing);
+      expect(find.text('收起，只看热门 10 首'), findsOneWidget);
+      expect(tester.getCenter(toggle).dy,
+          greaterThan(tester.getCenter(find.byType(SongRow).last).dy));
+      expect(tester.getCenter(toggle).dy,
+          lessThan(tester.getCenter(find.text('专辑').first).dy));
+      // And it folds back to the hot ten.
+      await tester.tap(toggle);
+      await tester.pump();
+      expect(find.byType(SongRow), findsNWidgets(10));
+      expect(find.text('歌10'), findsNothing);
+      expect(find.text('全部歌曲 · 共 12 首'), findsOneWidget);
       expect(find.text('相似歌手'), findsOneWidget);
       expect(find.text('相似的歌手'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await finish(tester);
+    });
+
+    testWidgets('playlist detail: every song shown, no all-songs toggle',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1200, 2600);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      await tester.pumpWidget(MaterialApp(
+        home: SodaDetailPage(
+          store: store,
+          player: player,
+          title: '一张歌单',
+          subtitle: '歌单',
+          kind: SodaDetailKind.playlist,
+          initialSongs: [for (var i = 0; i < 12; i++) song('$i')],
+        ),
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('歌单歌曲'), findsOneWidget);
+      expect(find.byType(SongRow), findsNWidgets(12));
+      expect(find.byKey(const ValueKey('soda-artist-all-songs-toggle')),
+          findsNothing);
       expect(tester.takeException(), isNull);
       await finish(tester);
     });
