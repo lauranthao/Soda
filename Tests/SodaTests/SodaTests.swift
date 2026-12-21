@@ -1430,9 +1430,9 @@ final class Soda30Tests: XCTestCase {
     }
 
     func testDNAStatistics() {
-        let a = song("甲", "歌手一", album: "专辑一", handle: "a")
-        let b = song("乙", "歌手一", album: "专辑一", handle: "b")
-        let c = song("丙", "歌手二", album: "专辑二", handle: "c")
+        let a = song("甲", "歌手一", handle: "a", album: "专辑一")
+        let b = song("乙", "歌手一", handle: "b", album: "专辑一")
+        let c = song("丙", "歌手二", handle: "c", album: "专辑二")
         let stats = [PlayStat(song: a, count: 5, lastMS: 1),
                      PlayStat(song: b, count: 1, lastMS: 2),
                      PlayStat(song: c, count: 1, lastMS: 3)]
