@@ -365,7 +365,7 @@ struct SodaQuickAction: View {
                     Text("\(count)")
                         .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(emphasized
-                            ? sodaOnAccent.opacity(0.88) : .secondary)
+                            ? sodaOnAccent.opacity(0.88) : Color.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(
@@ -376,18 +376,18 @@ struct SodaQuickAction: View {
                 Image(systemName: "arrow.up.right")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(emphasized
-                        ? sodaOnAccent.opacity(0.72) : .tertiary)
+                        ? sodaOnAccent.opacity(0.72) : Color.secondary.opacity(0.65))
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.headline.weight(.semibold))
                     .tracking(-0.2)
-                    .foregroundStyle(emphasized ? sodaOnAccent : .primary)
+                    .foregroundStyle(emphasized ? sodaOnAccent : Color.primary)
                     .lineLimit(1)
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(emphasized
-                        ? sodaOnAccent.opacity(0.78) : .secondary)
+                        ? sodaOnAccent.opacity(0.78) : Color.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
