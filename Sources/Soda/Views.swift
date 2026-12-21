@@ -28,7 +28,9 @@ struct ContentView: View {
         .toolbarBackground(themeStore.palette.background, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .overlay(alignment: .top) {
-            if let song = player.downloadSongs.values.first,
+            if let song = player.downloadSongs.values
+                .sorted(by: { $0.id < $1.id })
+                .first(where: { player.downloadProgress[$0.id] != nil }),
                let fraction = player.downloadProgress[song.id] {
                 HStack(spacing: 8) {
                     if fraction >= 0 {
@@ -44,6 +46,11 @@ struct ContentView: View {
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding(.top, 6)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("正在下载\(song.name)")
+                .accessibilityValue(fraction >= 0
+                    ? "\(Int(min(max(fraction, 0), 1) * 100))%"
+                    : "正在获取下载进度")
             }
         }
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
