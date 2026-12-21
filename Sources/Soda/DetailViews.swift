@@ -171,6 +171,17 @@ struct ArtistView: View {
     private var collaborators: [DetailCatalog.Collaborator] {
         DetailCatalog.collaborators(songs: songs, excluding: artist.name)
     }
+    /// Alias line plus biography, only what the source carried.
+    private var introText: String? {
+        var parts: [String] = []
+        if let alias = artist.alias, !alias.isEmpty {
+            parts.append("又名：\(alias)")
+        }
+        if let bio = artist.bio, !bio.isEmpty {
+            parts.append(bio)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
     var body: some View {
         Group {
             if songs.isEmpty && loading {
@@ -198,6 +209,9 @@ struct ArtistView: View {
                                 toggle: { library.toggleFavouriteArtist(artist) }),
                              featuredTitle: "热门歌曲",
                              featuredSongs: Array(songs.prefix(5)),
+                             skipFeaturedInList: true,
+                             intro: introText,
+                             shareText: artist.name,
                              trailing: trailingSections)
             }
         }
@@ -325,6 +339,10 @@ struct AlbumView: View {
     @State private var songs: [Song] = []
     @State private var loading = true
     @State private var related: [AlbumHit] = []
+    @State private var metaPublishTime: Int?
+    @State private var metaType: String?
+    @State private var artistTarget: ArtistHit?
+    @State private var resolvingArtist = false
     init(album: AlbumHit, fixtureSongs: [Song]? = nil) {
         self.album = album
         self.fixtureSongs = fixtureSongs
@@ -348,20 +366,75 @@ struct AlbumView: View {
                                 label: library.isFavouriteAlbum(album.id)
                                     ? "已收藏专辑" : "收藏专辑",
                                 toggle: { library.toggleFavouriteAlbum(album) }),
+                             shareText: album.artist.isEmpty
+                                ? album.name
+                                : "\(album.name) · \(album.artist)",
+                             metadataLine: metadataLine,
+                             onSubtitleTap: album.artist.isEmpty
+                                ? nil : { openArtist() },
                              trailing: relatedSection)
             }
         }
         .themeBackground()
         .navigationTitle(album.name)
+        .navigationDestination(isPresented: Binding(
+            get: { artistTarget != nil },
+            set: { if !$0 { artistTarget = nil } }
+        )) {
+            if let artistTarget {
+                ArtistView(artist: artistTarget)
+            }
+        }
         .task {
             guard fixtureSongs == nil else { return }
             songs = await SearchService.albumSongs(album.id); loading = false
+            if album.publishTime == nil || album.type == nil {
+                let meta = await SearchService.albumMeta(album.id)
+                if !Task.isCancelled {
+                    metaPublishTime = meta.publishTime
+                    metaType = meta.type
+                }
+            }
         }
         .task(id: "related-\(album.id)") {
             guard fixtureSongs == nil, !album.artist.isEmpty else { return }
             let found = await SearchService.searchAlbums(album.artist)
                 .filter { $0.id != album.id && $0.name != album.name }
             if !Task.isCancelled { related = Array(found.prefix(12)) }
+        }
+    }
+
+    /// Date · kind · tracks · total length, each part only
+    /// when the data behind it exists.
+    private var metadataLine: String {
+        var parts: [String] = []
+        if let publishTime = album.publishTime ?? metaPublishTime,
+           publishTime > 0 {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd"
+            parts.append(f.string(from: Date(
+                timeIntervalSince1970: Double(publishTime) / 1000)))
+        }
+        if let type = album.type ?? metaType, !type.isEmpty {
+            parts.append(type)
+        }
+        parts.append("\(songs.count) 首")
+        let minutes = songs.reduce(0) { $0 + $1.durationMS } / 60000
+        if minutes > 0 {
+            parts.append(minutes >= 60
+                         ? "\(minutes / 60) 小时 \(minutes % 60) 分钟"
+                         : "\(minutes) 分钟")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func openArtist() {
+        guard !resolvingArtist, !album.artist.isEmpty else { return }
+        resolvingArtist = true
+        Task {
+            let hit = await SearchService.resolveArtist(album.artist)
+            resolvingArtist = false
+            if let hit { artistTarget = hit }
         }
     }
 
@@ -397,6 +470,7 @@ struct PlaylistHitView: View {
     @State private var songs: [Song] = []
     @State private var loading = true
     @State private var related: [PlaylistHit] = []
+    @State private var loaded: Playlist?
     init(hit: PlaylistHit, fixtureSongs: [Song]? = nil) {
         self.hit = hit
         self.fixtureSongs = fixtureSongs
@@ -404,9 +478,37 @@ struct PlaylistHitView: View {
         _loading = State(initialValue: fixtureSongs == nil)
     }
     @State private var saved = false
+    private var creatorText: String? {
+        return loaded?.creator ?? hit.creator
+    }
+    private var descriptionText: String? {
+        return loaded?.description ?? hit.description
+    }
+    private var createdText: String? {
+        guard let createdAt = loaded?.createdAt ?? hit.createdAt,
+              createdAt > 0 else { return nil }
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date(
+            timeIntervalSince1970: Double(createdAt) / 1000))
+    }
+    private var subtitleText: String {
+        var parts: [String] = []
+        if let creatorText, !creatorText.isEmpty {
+            parts.append(creatorText)
+        }
+        if let createdText {
+            parts.append(createdText)
+        }
+        parts.append(hit.detail)
+        return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
     private func collect() {
         guard !saved else { return }
-        library.addPlaylist(name: hit.name, songs: songs)
+        library.addPlaylist(Playlist(
+            name: hit.name, songs: songs,
+            creator: creatorText, description: descriptionText,
+            createdAt: loaded?.createdAt ?? hit.createdAt))
         saved = true
     }
     var body: some View {
@@ -420,11 +522,15 @@ struct PlaylistHitView: View {
             else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "music.note.list", message: "这个歌单暂时没有可播放歌曲。").frame(maxHeight: .infinity) }
             else {
                 SongListView(title: hit.name, songs: songs, cover: hit.cover,
-                             subtitle: hit.detail,
+                             subtitle: subtitleText,
                              favourite: .init(
                                 isOn: saved,
                                 label: saved ? "已收藏到我的歌单" : "收藏到我的歌单",
                                 toggle: { collect() }),
+                             intro: descriptionText,
+                             shareText: creatorText.map {
+                                "\(hit.name) · \($0)"
+                             } ?? hit.name,
                              trailing: relatedSection)
                     .safeAreaInset(edge: .bottom) {
                         SodaButton(title: saved ? "已收藏到我的歌单" : "收藏到我的歌单",
@@ -442,7 +548,8 @@ struct PlaylistHitView: View {
         .navigationTitle(hit.name)
         .task {
             guard fixtureSongs == nil else { return }
-            songs = (try? await SearchService.neteasePlaylist(hit.id))?.songs ?? []
+            loaded = try? await SearchService.neteasePlaylist(hit.id)
+            songs = loaded?.songs ?? []
             loading = false
         }
         .task(id: "related-playlists-\(hit.id)") {

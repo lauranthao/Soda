@@ -107,6 +107,19 @@ List<CoverFlowLibraryItem> soda60AlbumGroups(List<Song> songs) {
   ];
 }
 
+/// Splits catalog albums into 专辑 and EP·单曲 by their reported
+/// type. Albums with no type data stay with 专辑; when nothing
+/// carries a type the EP list is empty and the page shows one
+/// unsplit shelf instead of inventing a split.
+(List<AlbumItem>, List<AlbumItem>) soda60SplitAlbums(List<AlbumItem> albums) {
+  final full = <AlbumItem>[];
+  final eps = <AlbumItem>[];
+  for (final album in albums) {
+    (album.isEpOrSingle ? eps : full).add(album);
+  }
+  return (full, eps);
+}
+
 // ------------------------- dynamic backdrop -------------------------------
 
 /// Cover-tinted backdrop shared by the player and detail heroes:
@@ -244,23 +257,26 @@ class _SodaDynamicBackdropState extends State<SodaDynamicBackdrop> {
 
 enum CoverFlowMode { queue, library }
 
-enum CoverFlowLibraryCategory { albums, playlists, recent }
+enum CoverFlowLibraryCategory { albums, artists, playlists, recent }
 
 extension CoverFlowLibraryCategoryName on CoverFlowLibraryCategory {
   String get label => switch (this) {
         CoverFlowLibraryCategory.albums => '收藏专辑',
+        CoverFlowLibraryCategory.artists => '关注歌手',
         CoverFlowLibraryCategory.playlists => '收藏歌单',
         CoverFlowLibraryCategory.recent => '最近',
       };
 
   String get emptyTitle => switch (this) {
         CoverFlowLibraryCategory.albums => '还没有收藏专辑',
+        CoverFlowLibraryCategory.artists => '还没有关注歌手',
         CoverFlowLibraryCategory.playlists => '还没有歌单',
         CoverFlowLibraryCategory.recent => '还没有最近播放',
       };
 
   String get emptyMessage => switch (this) {
         CoverFlowLibraryCategory.albums => '搜一张专辑，打开详情点「收藏」，它就会出现在这里。',
+        CoverFlowLibraryCategory.artists => '搜一位歌手，打开详情点「关注」，它就会出现在这里。',
         CoverFlowLibraryCategory.playlists => '新建或收藏一个歌单，它就会出现在这里。',
         CoverFlowLibraryCategory.recent => '播放几首歌，最近听过的专辑会出现在这里。',
       };
@@ -277,6 +293,7 @@ class CoverFlowLibraryItem {
     this.cover,
     this.badge = '',
     this.album,
+    this.artist,
     this.playlistItem,
     this.localPlaylist,
     this.songs,
@@ -287,12 +304,13 @@ class CoverFlowLibraryItem {
   final String? cover;
   final String badge;
   final AlbumItem? album;
+  final ArtistItem? artist;
   final PlaylistItem? playlistItem;
   final Playlist? localPlaylist;
   final List<Song>? songs;
 
   String get key =>
-      '${album?.id ?? playlistItem?.id ?? localPlaylist?.id ?? title}|$subtitle';
+      '${album?.id ?? artist?.id ?? playlistItem?.id ?? localPlaylist?.id ?? title}|$subtitle';
 }
 
 /// Library Cover Flow contents per category, straight from the
@@ -312,6 +330,17 @@ List<CoverFlowLibraryItem> soda60LibraryItems(
             cover: album.cover,
             badge: '专辑',
             album: album,
+          ),
+      ];
+    case CoverFlowLibraryCategory.artists:
+      return [
+        for (final artist in store.favoriteArtists)
+          CoverFlowLibraryItem(
+            title: artist.name,
+            subtitle: '已关注的歌手',
+            cover: artist.cover,
+            badge: '歌手',
+            artist: artist,
           ),
       ];
     case CoverFlowLibraryCategory.playlists:
@@ -377,6 +406,9 @@ void soda60OpenLibraryItem(
   if (item.album != null) {
     page =
         SodaDetailPage.album(store: store, player: player, album: item.album!);
+  } else if (item.artist != null) {
+    page = SodaDetailPage.artist(
+        store: store, player: player, artist: item.artist!);
   } else if (item.playlistItem != null) {
     page = SodaDetailPage.playlist(
         store: store, player: player, item: item.playlistItem!);
@@ -402,6 +434,7 @@ void soda60OpenLibraryItem(
 Future<List<Song>> soda60LibraryItemSongs(CoverFlowLibraryItem item) async {
   if (item.songs != null) return item.songs!;
   if (item.album != null) return ApiExtra.albumSongs(item.album!);
+  if (item.artist != null) return ApiExtra.artistSongs(item.artist!);
   if (item.playlistItem != null) {
     return ApiExtra.playlistSongs(item.playlistItem!);
   }
@@ -413,10 +446,15 @@ Future<List<Song>> soda60LibraryItemSongs(CoverFlowLibraryItem item) async {
 /// Related shelves for a detail page (artist albums + similar
 /// artists, or an album's related albums).
 class SodaRelated {
-  const SodaRelated({this.albums = const [], this.artists = const []});
+  const SodaRelated({
+    this.albums = const [],
+    this.artists = const [],
+    this.playlists = const [],
+  });
   final List<AlbumItem> albums;
   final List<ArtistItem> artists;
-  bool get isEmpty => albums.isEmpty && artists.isEmpty;
+  final List<PlaylistItem> playlists;
+  bool get isEmpty => albums.isEmpty && artists.isEmpty && playlists.isEmpty;
 }
 
 /// Soda 6.0 detail page for artists, albums, playlists and
@@ -554,11 +592,22 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   String _query = '';
   SodaSongSort _sort = SodaSongSort.original;
   bool _showAllHot = false;
+  String _relatedSubtitle = '';
+
+  // Batch download progress (detail hero chip).
+  bool _batchRunning = false;
+  bool _batchCancel = false;
+  int _batchDone = 0;
+  int _batchTotal = 0;
 
   Store get store => widget.store;
   PlayerCtl get player => widget.player;
 
   List<Song> get _allSongs => widget.liveSongs?.call() ?? _songs;
+
+  /// Live title: a renamed local playlist shows its new name at
+  /// once, everywhere on the page.
+  String get _title => widget.localPlaylist?.name ?? widget.title;
 
   @override
   void initState() {
@@ -588,6 +637,9 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
         _loading = false;
         _loadFailed = songs.isEmpty;
       });
+      if (widget.kind == SodaDetailKind.playlist && songs.isNotEmpty) {
+        _loadRelatedPlaylists(songs);
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -629,13 +681,124 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
         store.toggleFavoritePlaylist(widget.playlistItem!),
       _ => false,
     };
-    toast(context, now ? '已收藏「${widget.title}」' : '已取消收藏「${widget.title}」');
+    if (widget.kind == SodaDetailKind.artist) {
+      toast(context, now ? '已关注「$_title」' : '已取消关注「$_title」');
+    } else {
+      toast(context, now ? '已收藏「$_title」' : '已取消收藏「$_title」');
+    }
+  }
+
+  /// Related playlists for a playlist page, seeded by the
+  /// artist who appears most in it (falling back to its name).
+  Future<void> _loadRelatedPlaylists(List<Song> songs) async {
+    if (store.offline) return;
+    final counts = <String, int>{};
+    for (final song in songs) {
+      final artist = song.artist.split('/').first.trim();
+      if (artist.isNotEmpty) counts[artist] = (counts[artist] ?? 0) + 1;
+    }
+    var topArtist = '';
+    var topCount = 0;
+    counts.forEach((artist, count) {
+      if (count > topCount) {
+        topArtist = artist;
+        topCount = count;
+      }
+    });
+    try {
+      final playlists = await ApiExtra.relatedPlaylists(
+        name: _title,
+        artist: topArtist,
+        excludeId: widget.playlistItem?.id ?? '',
+      );
+      if (!mounted || playlists.isEmpty) return;
+      setState(() {
+        _related = SodaRelated(playlists: playlists);
+        _relatedSubtitle =
+            topArtist.isNotEmpty ? '按歌单里常出现的歌手「$topArtist」和歌单名搜索' : '按歌单名搜索';
+      });
+    } catch (_) {
+      // Shelf is decoration; the song list stands without it.
+    }
+  }
+
+  /// Share chip for artist / album / playlist pages: the system
+  /// share sheet, falling back to the clipboard where sharing
+  /// is unavailable.
+  Future<void> _share(List<Song> songs) async {
+    final text = switch (widget.kind) {
+      SodaDetailKind.artist => '歌手「$_title」· Soda',
+      SodaDetailKind.album =>
+        '专辑「$_title」${widget.album!.artist.isEmpty ? '' : ' - ${widget.album!.artist}'} · Soda',
+      _ => '歌单「$_title」· ${songs.length} 首 · Soda',
+    };
+    try {
+      await Share.share(text);
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) toast(context, '已复制到剪贴板');
+    }
+  }
+
+  Future<void> _renameLocalPlaylist() async {
+    final playlist = widget.localPlaylist;
+    if (playlist == null) return;
+    final controller = TextEditingController(text: playlist.name);
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('重命名歌单'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(context, v.trim()),
+          decoration: const InputDecoration(hintText: '歌单名'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, controller.text.trim()),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    sodaDisposeLater(controller);
+    if (name == null || name.isEmpty || name == playlist.name) return;
+    setState(() => playlist.name = name);
+    await store.save();
+    if (mounted) toast(context, '已改名为「$name」');
+  }
+
+  void _removeFromLocalPlaylist(Song song) {
+    final playlist = widget.localPlaylist;
+    if (playlist == null) return;
+    final at = playlist.songs.indexWhere((s) => identical(s, song));
+    if (at < 0) return;
+    setState(() => playlist.songs.removeAt(at));
+    store.save();
+    toast(context, '已从歌单移除「${song.name}」');
+  }
+
+  void _reorderLocalPlaylist(int from, int to) {
+    final playlist = widget.localPlaylist;
+    if (playlist == null) return;
+    // onReorderItem already adjusts `to` for the removed item.
+    setState(() {
+      final song = playlist.songs.removeAt(from);
+      playlist.songs.insert(to, song);
+    });
+    store.save();
   }
 
   void _collectAsPlaylist(List<Song> songs) {
     if (songs.isEmpty) return;
     if (store.playlists
-        .any((p) => p.name == widget.title && p.songs.length == songs.length)) {
+        .any((p) => p.name == _title && p.songs.length == songs.length)) {
       toast(context, '已经收藏过了');
       return;
     }
@@ -643,12 +806,12 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
       0,
       Playlist(
         id: '${DateTime.now().millisecondsSinceEpoch}',
-        name: widget.title,
+        name: _title,
         songs: List.of(songs),
       ),
     );
     Soda30Data.instance
-        .recordEvent(SodaEventType.playlistCreated, null, source: widget.title);
+        .recordEvent(SodaEventType.playlistCreated, null, source: _title);
     store.save();
     toast(context, '已收藏到我的歌单');
   }
@@ -693,18 +856,38 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   }
 
   Future<void> _downloadAll(List<Song> songs) async {
+    if (_batchRunning || songs.isEmpty) return;
+    setState(() {
+      _batchRunning = true;
+      _batchCancel = false;
+      _batchDone = 0;
+      _batchTotal = songs.length;
+    });
     var done = 0;
     var failed = 0;
     for (final song in songs) {
+      // Cancel takes effect between songs; the one already
+      // downloading finishes rather than leaving a partial file.
+      if (_batchCancel) break;
       try {
         await player.downloadSong(song);
         done++;
       } catch (_) {
         failed++;
       }
+      if (mounted) setState(() => _batchDone = done + failed);
     }
+    final cancelled = _batchCancel;
     if (mounted) {
-      toast(context, failed == 0 ? '已下载 $done 首' : '已下载 $done 首，$failed 首失败');
+      setState(() => _batchRunning = false);
+      toast(
+        context,
+        cancelled
+            ? '已取消批量下载，已下载 $done 首'
+            : failed == 0
+                ? '已下载 $done 首'
+                : '已下载 $done 首，$failed 首失败',
+      );
     }
   }
 
@@ -758,7 +941,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                           backgroundColor: Colors.transparent,
                           pinned: true,
                           title: Text(
-                            widget.title,
+                            _title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -796,7 +979,10 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                 },
                                 subtitle: filtering
                                     ? '找到 ${visible.length} 首，点一首直接播放'
-                                    : '共 ${all.length} 首，点一首直接播放',
+                                    : widget.localPlaylist != null &&
+                                            _sort == SodaSongSort.original
+                                        ? '共 ${all.length} 首，拖动排序，点移除移出歌单'
+                                        : '共 ${all.length} 首，点一首直接播放',
                               ),
                             ),
                           ),
@@ -806,6 +992,50 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                 title: '没有匹配的歌曲',
                                 icon: CupertinoIcons.search,
                                 message: '换个关键词，或清空搜索看全部。',
+                              ),
+                            )
+                          else if (widget.localPlaylist != null &&
+                              !filtering &&
+                              _sort == SodaSongSort.original)
+                            // Local playlist, plain order: drag to
+                            // reorder, remove per row. Filtering or
+                            // sorting falls back to the plain list
+                            // (remove still works there).
+                            SliverReorderableList(
+                              itemCount: shown.length,
+                              onReorderItem: _reorderLocalPlaylist,
+                              itemBuilder: (context, i) => SongRow(
+                                key: ValueKey('local-$i-${shown[i].id}'),
+                                song: shown[i],
+                                index: i,
+                                playing: player.current?.id == shown[i].id,
+                                equalizerPlaying: player.playing,
+                                liked: store.isLiked(shown[i]),
+                                onLike: () => store.toggleLiked(shown[i]),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      tooltip: '移出歌单',
+                                      icon: const Icon(
+                                          CupertinoIcons.minus_circle,
+                                          size: 20),
+                                      onPressed: () =>
+                                          _removeFromLocalPlaylist(shown[i]),
+                                    ),
+                                    ReorderableDragStartListener(
+                                      index: i,
+                                      child: const Padding(
+                                        padding: EdgeInsets.symmetric(
+                                            horizontal: 6, vertical: 10),
+                                        child: Icon(
+                                            CupertinoIcons.line_horizontal_3,
+                                            size: 18),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                onTap: () => player.playQueue(visible, i),
                               ),
                             )
                           else
@@ -818,6 +1048,16 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                 equalizerPlaying: player.playing,
                                 liked: store.isLiked(shown[i]),
                                 onLike: () => store.toggleLiked(shown[i]),
+                                trailing: widget.localPlaylist == null
+                                    ? null
+                                    : IconButton(
+                                        tooltip: '移出歌单',
+                                        icon: const Icon(
+                                            CupertinoIcons.minus_circle,
+                                            size: 20),
+                                        onPressed: () =>
+                                            _removeFromLocalPlaylist(shown[i]),
+                                      ),
                                 onTap: () => player.playQueue(visible, i),
                               ),
                             ),
@@ -932,10 +1172,16 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
               children: [
                 if (_canFavorite)
                   SodaChip(
-                    title: _isFavorite ? '已收藏' : '收藏',
-                    icon: _isFavorite
-                        ? CupertinoIcons.heart_fill
-                        : CupertinoIcons.heart,
+                    title: widget.kind == SodaDetailKind.artist
+                        ? (_isFavorite ? '已关注' : '关注')
+                        : (_isFavorite ? '已收藏' : '收藏'),
+                    icon: widget.kind == SodaDetailKind.artist
+                        ? (_isFavorite
+                            ? CupertinoIcons.checkmark_circle_fill
+                            : CupertinoIcons.person_add)
+                        : (_isFavorite
+                            ? CupertinoIcons.heart_fill
+                            : CupertinoIcons.heart),
                     selected: _isFavorite,
                     onTap: _toggleFavorite,
                   )
@@ -943,13 +1189,35 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                   SodaChip(
                     title: '收藏',
                     icon: CupertinoIcons.heart,
-                    onTap: () => _collectAsPlaylist(all),
+                    onTap: all.isEmpty ? null : () => _collectAsPlaylist(all),
+                  ),
+                if (widget.kind != SodaDetailKind.collection)
+                  SodaChip(
+                    title: '分享',
+                    icon: CupertinoIcons.share,
+                    onTap: () => _share(all),
+                  ),
+                if (widget.localPlaylist != null)
+                  SodaChip(
+                    title: '重命名',
+                    icon: CupertinoIcons.pencil,
+                    onTap: _renameLocalPlaylist,
                   ),
                 SodaChip(
-                  title: '批量下载',
+                  title:
+                      _batchRunning ? '下载中 $_batchDone/$_batchTotal' : '批量下载',
                   icon: CupertinoIcons.arrow_down_circle,
-                  onTap: all.isEmpty ? () {} : () => _downloadAll(all),
+                  selected: _batchRunning,
+                  onTap: all.isEmpty || _batchRunning
+                      ? null
+                      : () => _downloadAll(all),
                 ),
+                if (_batchRunning)
+                  SodaChip(
+                    title: '取消下载',
+                    icon: CupertinoIcons.xmark_circle,
+                    onTap: () => setState(() => _batchCancel = true),
+                  ),
                 if (widget.localPlaylist != null)
                   SodaChip(
                     title: '删除歌单',
@@ -1015,7 +1283,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                         const SizedBox(height: SodaLayout.xs),
                       ],
                       Text(
-                        widget.title,
+                        _title,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         textAlign: wide ? TextAlign.start : TextAlign.center,
@@ -1152,29 +1420,60 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     );
   }
 
+  CoverFlowLibraryItem _albumItem(AlbumItem album) => CoverFlowLibraryItem(
+        title: album.name,
+        subtitle: [
+          if (album.artist.isNotEmpty) album.artist,
+          if (album.year != null) '${album.year}',
+        ].join(' · '),
+        cover: album.cover,
+        badge: album.isEpOrSingle ? 'EP·单曲' : '专辑',
+        album: album,
+      );
+
   List<Widget> _shelves(BuildContext context, List<Song> all) {
     final shelves = <Widget>[];
     if (widget.kind == SodaDetailKind.artist) {
-      final albumItems = _related.albums.isNotEmpty
-          ? [
-              for (final album in _related.albums)
-                CoverFlowLibraryItem(
-                  title: album.name,
-                  subtitle: album.artist,
-                  cover: album.cover,
-                  badge: '专辑',
-                  album: album,
-                ),
-            ]
-          : soda60AlbumGroups(all);
-      if (albumItems.isNotEmpty) {
-        shelves.add(_shelf(
-          context,
-          title: '专辑',
-          subtitle: '横着滑，点一张打开',
-          itemCount: albumItems.length,
-          itemBuilder: (context, i) => _albumCard(context, albumItems[i]),
-        ));
+      if (_related.albums.isNotEmpty) {
+        // Split EP·单曲 out only when the catalog actually
+        // reported types; otherwise one honest 专辑 shelf.
+        final (full, eps) = soda60SplitAlbums(_related.albums);
+        final untyped = full.where((a) => a.type == null).length;
+        if (full.isNotEmpty) {
+          final items = [for (final album in full) _albumItem(album)];
+          shelves.add(_shelf(
+            context,
+            title: '专辑',
+            subtitle: eps.isEmpty
+                ? '横着滑，点一张打开'
+                : untyped > 0
+                    ? '含未标注类型的专辑，横着滑点一张打开'
+                    : '横着滑，点一张打开',
+            itemCount: items.length,
+            itemBuilder: (context, i) => _albumCard(context, items[i]),
+          ));
+        }
+        if (eps.isNotEmpty) {
+          final items = [for (final album in eps) _albumItem(album)];
+          shelves.add(_shelf(
+            context,
+            title: 'EP·单曲',
+            subtitle: '横着滑，点一张打开',
+            itemCount: items.length,
+            itemBuilder: (context, i) => _albumCard(context, items[i]),
+          ));
+        }
+      } else {
+        final albumItems = soda60AlbumGroups(all);
+        if (albumItems.isNotEmpty) {
+          shelves.add(_shelf(
+            context,
+            title: '专辑',
+            subtitle: '按热门歌曲里的专辑整理，横着滑点一张打开',
+            itemCount: albumItems.length,
+            itemBuilder: (context, i) => _albumCard(context, albumItems[i]),
+          ));
+        }
       }
       if (_related.artists.isNotEmpty) {
         shelves.add(_shelf(
@@ -1194,16 +1493,30 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
         title: '相关专辑',
         subtitle: '同一歌手的其他专辑',
         itemCount: _related.albums.length,
-        itemBuilder: (context, i) => _albumCard(
-          context,
-          CoverFlowLibraryItem(
-            title: _related.albums[i].name,
-            subtitle: _related.albums[i].artist,
-            cover: _related.albums[i].cover,
-            badge: '专辑',
-            album: _related.albums[i],
-          ),
-        ),
+        itemBuilder: (context, i) =>
+            _albumCard(context, _albumItem(_related.albums[i])),
+      ));
+    }
+    if (widget.kind == SodaDetailKind.playlist &&
+        _related.playlists.isNotEmpty) {
+      shelves.add(_shelf(
+        context,
+        title: '相关歌单',
+        subtitle: _relatedSubtitle,
+        itemCount: _related.playlists.length,
+        itemBuilder: (context, i) {
+          final item = _related.playlists[i];
+          return _albumCard(
+            context,
+            CoverFlowLibraryItem(
+              title: item.name,
+              subtitle: item.count > 0 ? '歌单 · ${item.count} 首' : '歌单',
+              cover: item.cover,
+              badge: '歌单',
+              playlistItem: item,
+            ),
+          );
+        },
       ));
     }
     return shelves;

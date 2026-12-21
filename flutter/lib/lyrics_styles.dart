@@ -919,6 +919,7 @@ class _LyricsViewState extends State<LyricsView> {
     BuildContext context,
     Song? song, {
     required bool instrumental,
+    bool loading = false,
   }) {
     final tint = Theme.of(context).colorScheme.onSurface;
     return Center(
@@ -945,8 +946,20 @@ class _LyricsViewState extends State<LyricsView> {
               ),
             ),
             const SizedBox(height: 12),
+            if (loading && song != null) ...[
+              const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(height: 10),
+            ],
             Text(
-              song == null ? '还没有播放歌曲' : (instrumental ? '纯音乐，请欣赏' : '暂无歌词'),
+              song == null
+                  ? '还没有播放歌曲'
+                  : loading
+                      ? '歌词加载中…'
+                      : (instrumental ? '纯音乐，请欣赏' : '暂无歌词'),
               style: TextStyle(
                 fontSize: 15,
                 color: tint.withValues(alpha: instrumental ? 0.55 : 0.45),
@@ -982,7 +995,8 @@ class _LyricsViewState extends State<LyricsView> {
         final lines = player.lyricLines;
         if (lines.isEmpty) {
           return _empty(context, player.current,
-              instrumental: player.lyricsInstrumental);
+              instrumental: player.lyricsInstrumental,
+              loading: player.lyricsLoading);
         }
         if (_keys.length != lines.length) {
           _keys = List.generate(lines.length, (_) => GlobalKey());
@@ -1141,7 +1155,9 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
                               Expanded(
                                 child: lines.isEmpty
                                     ? Text(
-                                        '这首歌还没有歌词',
+                                        player.lyricsLoading
+                                            ? '歌词加载中…'
+                                            : '这首歌还没有歌词',
                                         style: TextStyle(
                                           fontSize: 15,
                                           color: Theme.of(context)

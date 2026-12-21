@@ -576,8 +576,16 @@ enum SearchService {
         }
         guard !songs.isEmpty else { throw SodaError.message("歌单为空或无法读取") }
         let name = Net.str(playlist["name"])
+        let creator = Net.str(Net.dict(playlist["creator"])["nickname"])
+            .trimmingCharacters(in: .whitespaces)
+        let description = Net.str(playlist["description"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let createdAt = Net.int(playlist["createTime"])
         return Playlist(name: name.isEmpty ? "导入歌单" : name, songs: songs,
-                        importDropped: ids.isEmpty ? nil : max(ids.count - songs.count, 0))
+                        importDropped: ids.isEmpty ? nil : max(ids.count - songs.count, 0),
+                        creator: creator.isEmpty ? nil : creator,
+                        description: description.isEmpty ? nil : description,
+                        createdAt: createdAt > 0 ? createdAt : nil)
     }
 
     static func qqPlaylist(_ id: String) async throws -> Playlist {
@@ -860,21 +868,33 @@ enum SearchService {
             let embedded = await embeddedLyrics(path: local.path)
             if !embedded.isEmpty { return embedded }
         }
+        var failed = false
         if song.platform == .netease, NativeSourceConfig.current.isEnabled("lyricsWy") {
             let loaded = await neteaseLyrics(id: song.handle)
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
+            failed = loaded.loadFailed
         } else if song.platform == .qq, NativeSourceConfig.current.isEnabled("lyricsTx") {
             let loaded = await qqLyrics(mid: song.handle)
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
+            failed = loaded.loadFailed
         }
         guard let match = await onlineMatch(for: song) else {
-            return SodaLyrics()
+            // No same-song match is "no lyrics", unless the direct
+            // request already failed, which stays a failure.
+            var out = SodaLyrics()
+            out.loadFailed = failed
+            return out
         }
         if match.platform == .qq {
             let loaded = await qqLyrics(mid: match.handle)
             if !loaded.isEmpty { return loaded }
+            failed = failed || loaded.loadFailed
         }
-        return await neteaseLyrics(id: match.handle)
+        var loaded = await neteaseLyrics(id: match.handle)
+        if loaded.isEmpty, !loaded.isInstrumental {
+            loaded.loadFailed = loaded.loadFailed || failed
+        }
+        return loaded
     }
 
     /// Title with file-name decoration stripped: track numbers,
@@ -1076,7 +1096,11 @@ enum SearchService {
                               [("id", id), ("lv", "-1"), ("kv", "-1"),
                                ("tv", "-1"), ("rv", "-1")])
         guard let json = try? await Net.json(classic, headers: NativeSourceConfig.current.mergedHeaders("wy"))
-        else { return SodaLyrics() }
+        else {
+            var out = SodaLyrics()
+            out.loadFailed = true
+            return out
+        }
         return SodaLyricsParser.parse(
             lrc: Net.str(Net.dict(json["lrc"])["lyric"]),
             yrc: Net.str(Net.dict(json["yrc"])["lyric"]),
@@ -1090,7 +1114,11 @@ enum SearchService {
                            ("g_tk", "5381")])
         guard let json = try? await Net.json(
             url, headers: NativeSourceConfig.current.mergedHeaders("txLegacy"))
-        else { return SodaLyrics() }
+        else {
+            var out = SodaLyrics()
+            out.loadFailed = true
+            return out
+        }
         return SodaLyricsParser.parse(
             lrc: Net.str(json["lyric"]), yrc: "",
             translation: readableTranslation(json["trans"]))
@@ -1130,9 +1158,20 @@ extension SearchService {
                           [("s", keyword), ("type", "100"), ("offset", "0"), ("limit", "50")])
         let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5))
         return Net.list(Net.dict(json["result"])["artists"]).map { item in
-            ArtistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),
-                      cover: Net.str(item["img1v1Url"]).isEmpty ? Net.str(item["picUrl"]) : Net.str(item["img1v1Url"]),
-                      detail: "\(Net.int(item["musicSize"])) 首 · \(Net.int(item["albumSize"])) 张专辑")
+            // alias arrives as a string list, briefDesc as plain
+            // text; either may be absent, and absent stays nil
+            // instead of becoming an invented biography.
+            let aliases = (item["alias"] as? [Any] ?? [])
+                .map { Net.str($0).trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            let bio = Net.str(item["briefDesc"])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return ArtistHit(
+                id: Net.str(item["id"]), name: Net.str(item["name"]),
+                cover: Net.str(item["img1v1Url"]).isEmpty ? Net.str(item["picUrl"]) : Net.str(item["img1v1Url"]),
+                detail: "\(Net.int(item["musicSize"])) 首 · \(Net.int(item["albumSize"])) 张专辑",
+                alias: aliases.isEmpty ? nil : aliases.joined(separator: " / "),
+                bio: bio.isEmpty ? nil : bio)
         }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
     }
 
@@ -1163,9 +1202,14 @@ extension SearchService {
         let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5))
         return Net.list(Net.dict(json["result"])["albums"]).map { item in
             let artist = Net.str(Net.dict(item["artist"])["name"])
+            let publishTime = Net.int(item["publishTime"])
+            let type = Net.str(item["type"])
+                .trimmingCharacters(in: .whitespaces)
             return AlbumHit(id: Net.str(item["id"]), name: Net.str(item["name"]), artist: artist,
                             cover: Net.str(item["picUrl"]).isEmpty ? nil : Net.str(item["picUrl"]),
-                            detail: "\(Net.int(item["size"])) 首")
+                            detail: "\(Net.int(item["size"])) 首",
+                            publishTime: publishTime > 0 ? publishTime : nil,
+                            type: type.isEmpty ? nil : type)
         }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
     }
 
@@ -1181,9 +1225,18 @@ extension SearchService {
                           [("s", keyword), ("type", "1000"), ("offset", "0"), ("limit", "50")])
         let json = try await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"), timeout: NativeSourceConfig.current.timeout("search", 5))
         return Net.list(Net.dict(json["result"])["playlists"]).map { item in
-            PlaylistHit(id: Net.str(item["id"]), name: Net.str(item["name"]),
-                        cover: Net.str(item["coverImgUrl"]).isEmpty ? nil : Net.str(item["coverImgUrl"]),
-                        detail: "\(Net.int(item["trackCount"])) 首")
+            let creator = Net.str(Net.dict(item["creator"])["nickname"])
+                .trimmingCharacters(in: .whitespaces)
+            let description = Net.str(item["description"])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let createdAt = Net.int(item["createTime"])
+            return PlaylistHit(
+                id: Net.str(item["id"]), name: Net.str(item["name"]),
+                cover: Net.str(item["coverImgUrl"]).isEmpty ? nil : Net.str(item["coverImgUrl"]),
+                detail: "\(Net.int(item["trackCount"])) 首",
+                creator: creator.isEmpty ? nil : creator,
+                description: description.isEmpty ? nil : description,
+                createdAt: createdAt > 0 ? createdAt : nil)
         }.filter { !$0.id.isEmpty && !$0.name.isEmpty }
     }
 
@@ -1282,6 +1335,22 @@ extension SearchService {
         let url = URL(string: NativeSourceConfig.current.endpoint("wyAlbum", "https://music.163.com/api/album/{id}").replacingOccurrences(of: "{id}", with: id))!
         guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy")) else { return [] }
         return Net.list(Net.dict(json["album"])["songs"]).map(neteaseSong).filter { !$0.handle.isEmpty }
+    }
+
+    /// Release date / kind from the album detail itself, for
+    /// hits that arrived without them (older favourites). Nil
+    /// fields mean the source did not carry them.
+    static func albumMeta(_ id: String) async
+        -> (publishTime: Int?, type: String?) {
+        let url = URL(string: NativeSourceConfig.current.endpoint("wyAlbum", "https://music.163.com/api/album/{id}").replacingOccurrences(of: "{id}", with: id))!
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("wy"))
+        else { return (nil, nil) }
+        let album = Net.dict(json["album"])
+        let publishTime = Net.int(album["publishTime"])
+        let type = Net.str(album["type"])
+            .trimmingCharacters(in: .whitespaces)
+        return (publishTime > 0 ? publishTime : nil,
+                type.isEmpty ? nil : type)
     }
 
     static func comments(for song: Song) async -> [SongComment] {

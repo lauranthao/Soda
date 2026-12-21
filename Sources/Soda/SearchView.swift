@@ -72,6 +72,27 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, SodaLayout.inset)
                 .padding(.bottom, SodaSpacing.md)
+                if !suggestions.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: SodaSpacing.sm) {
+                            ForEach(suggestions, id: \.self) { word in
+                                Button { pickWord(word) } label: {
+                                    Label(word,
+                                          systemImage: "magnifyingglass")
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 12)
+                                        .frame(minHeight: SodaLayout.touchTarget)
+                                        .background(Color.primary.opacity(0.05),
+                                                    in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, SodaLayout.inset)
+                    }
+                    .padding(.bottom, SodaSpacing.sm)
+                }
                 if searched {
                     SodaSegmentedControl(
                         titles: ["单曲", "歌手", "专辑", "歌单"],
@@ -121,6 +142,31 @@ struct SearchView: View {
                 loadMoreTask?.cancel()
             }
         }
+    }
+    /// Input suggestions from history + hot words: prefix
+    /// matches first, then contains matches, never the exact
+    /// text already typed. Hidden once results for this exact
+    /// keyword are on screen.
+    private var suggestions: [String] {
+        let key = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, searchedKeyword != key || searching
+        else { return [] }
+        let lowered = key.lowercased()
+        var seen = Set<String>()
+        var prefix: [String] = []
+        var contains: [String] = []
+        for word in history + hotWords {
+            let candidate = word.trimmingCharacters(in: .whitespaces)
+            guard !candidate.isEmpty, candidate != key,
+                  seen.insert(candidate.lowercased()).inserted
+            else { continue }
+            if candidate.lowercased().hasPrefix(lowered) {
+                prefix.append(candidate)
+            } else if candidate.lowercased().contains(lowered) {
+                contains.append(candidate)
+            }
+        }
+        return Array((prefix + contains).prefix(8))
     }
     @ViewBuilder private var content: some View {
         if searching && results.isEmpty && artists.isEmpty {
@@ -177,6 +223,14 @@ struct SearchView: View {
                         SodaSectionHeader(title: "热门搜索", subtitle: "正在整理").textCase(nil)
                     }
                     .listRowBackground(Color.clear)
+                } else if history.isEmpty {
+                    Section {
+                        SodaEmptyState(title: "搜一首歌开始听",
+                                       icon: "magnifyingglass",
+                                       message: "输入歌名或歌手，搜索历史和热门搜索会出现在这里。")
+                            .listRowSeparator(.hidden)
+                    }
+                    .listRowBackground(Color.clear)
                 }
                 Color.clear.frame(height: 90).listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
@@ -196,6 +250,7 @@ struct SearchView: View {
                             SodaResultCard(title: artist.name, subtitle: artist.detail, cover: artist.cover, circular: true, badge: "歌手")
                         }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
+                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 case 2:
                     if albums.isEmpty && !searching { metaEmptyState(title: "没搜到专辑", icon: "square.stack", message: "换个专辑名再试。") }
                     ForEach(albums) { album in
@@ -203,6 +258,7 @@ struct SearchView: View {
                             SodaResultCard(title: album.name, subtitle: album.artist + " · " + album.detail, cover: album.cover, badge: "专辑")
                         }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
+                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 case 3:
                     if playlists.isEmpty && !searching { metaEmptyState(title: "没搜到歌单", icon: "music.note.list", message: "换个关键词再试。") }
                     ForEach(playlists) { hit in
@@ -210,6 +266,7 @@ struct SearchView: View {
                             SodaResultCard(title: hit.name, subtitle: hit.detail, cover: hit.cover, badge: "歌单")
                         }.buttonStyle(.plain).listRowSeparator(.hidden)
                     }
+                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
                 default:
                     if results.isEmpty && !searching { SodaEmptyState(title: "没搜到歌曲", icon: "magnifyingglass", message: "检查关键词，或去掉 Live、伴奏等后缀。") }
                     if searching && !results.isEmpty {

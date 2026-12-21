@@ -1858,4 +1858,55 @@ final class Soda60DetailAndCoverFlowTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(ArtistHit.self, from: artistData), artist)
         XCTAssertEqual(try JSONDecoder().decode(AlbumHit.self, from: albumData), album)
     }
+
+    func testDetailHitsDecodeLegacyJSONWithoutNewFields() throws {
+        // Stores written before alias / bio / publishTime / type /
+        // creator existed must still decode, with nil new fields.
+        let artist = try JSONDecoder().decode(
+            ArtistHit.self,
+            from: Data(#"{"id":"1","name":"歌手","detail":"3 首"}"#.utf8))
+        XCTAssertNil(artist.alias)
+        XCTAssertNil(artist.bio)
+        let album = try JSONDecoder().decode(
+            AlbumHit.self,
+            from: Data(#"{"id":"2","name":"专辑","artist":"歌手","detail":"10 首"}"#.utf8))
+        XCTAssertNil(album.publishTime)
+        XCTAssertNil(album.type)
+        let hit = try JSONDecoder().decode(
+            PlaylistHit.self,
+            from: Data(#"{"id":"3","name":"歌单","detail":"5 首"}"#.utf8))
+        XCTAssertNil(hit.creator)
+        XCTAssertNil(hit.description)
+        XCTAssertNil(hit.createdAt)
+        let playlist = try JSONDecoder().decode(
+            Playlist.self,
+            from: Data(#"{"id":"4","name":"我的","songs":[]}"#.utf8))
+        XCTAssertNil(playlist.creator)
+        XCTAssertNil(playlist.description)
+        XCTAssertNil(playlist.createdAt)
+    }
+
+    func testDetailHitsRoundTripNewFields() throws {
+        let artist = ArtistHit(id: "1", name: "歌手", cover: nil,
+                               detail: "3 首", alias: "别名", bio: "简介")
+        let album = AlbumHit(id: "2", name: "专辑", artist: "歌手",
+                             cover: nil, detail: "10 首",
+                             publishTime: 1_700_000_000_000, type: "专辑")
+        let hit = PlaylistHit(id: "3", name: "歌单", cover: nil,
+                              detail: "5 首", creator: "创建者",
+                              description: "说明",
+                              createdAt: 1_700_000_000_000)
+        XCTAssertEqual(
+            try JSONDecoder().decode(
+                ArtistHit.self, from: JSONEncoder().encode(artist)),
+            artist)
+        XCTAssertEqual(
+            try JSONDecoder().decode(
+                AlbumHit.self, from: JSONEncoder().encode(album)),
+            album)
+        XCTAssertEqual(
+            try JSONDecoder().decode(
+                PlaylistHit.self, from: JSONEncoder().encode(hit)),
+            hit)
+    }
 }

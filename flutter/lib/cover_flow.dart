@@ -163,6 +163,7 @@ class _CoverFlowPageState extends State<CoverFlowPage>
   bool _dragging = false;
   bool _settlingToPlay = false;
   double? _scrubValue;
+  double _wheelAccum = 0;
   final FocusNode _focus = FocusNode();
 
   bool get _isQueue => _mode == CoverFlowMode.queue;
@@ -575,62 +576,78 @@ class _CoverFlowPageState extends State<CoverFlowPage>
         _isQueue ? (_centreSong?.name ?? '') : (_centreItem?.title ?? '');
     return Semantics(
       label: 'Cover Flow，当前 $centreLabel',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onHorizontalDragStart: (_) {
-          _settle.stop();
-          _dragging = true;
-        },
-        onHorizontalDragUpdate: (details) {
-          final before = _centreIndex;
-          setState(() {
-            _offset = CoverFlowMath.rubberBanded(
-              _offset - details.delta.dx / spacing,
-              _count,
-            );
-          });
-          if (_centreIndex != before) {
-            HapticFeedback.selectionClick();
-            _precacheNeighbours(_centreIndex);
+      child: Listener(
+        // Mouse wheel flips covers one at a time and snaps to
+        // the centre (same settle as a drag release). Deltas
+        // accumulate so trackpad trickles don't skip covers.
+        onPointerSignal: (event) {
+          if (event is! PointerScrollEvent || _count == 0) return;
+          _wheelAccum += event.scrollDelta.dy;
+          if (_wheelAccum >= 60) {
+            _wheelAccum = 0;
+            _step(1);
+          } else if (_wheelAccum <= -60) {
+            _wheelAccum = 0;
+            _step(-1);
           }
         },
-        onHorizontalDragCancel: () {
-          _dragging = false;
-          _settleTo(_centreIndex);
-        },
-        onHorizontalDragEnd: (details) {
-          _dragging = false;
-          final velocity = -(details.primaryVelocity ?? 0) / spacing;
-          _settleTo(CoverFlowMath.snapTarget(
-            offset: _offset,
-            velocityItemsPerSecond: velocity,
-            count: _count,
-          ));
-        },
-        onTapUp: (details) {
-          final dx = (details.localPosition.dx - width / 2) / spacing;
-          final tapped = (_offset + dx).round().clamp(0, _count - 1);
-          if (tapped == _centreIndex && _offset == tapped.toDouble()) {
-            // Centre tap: queue toggles playback, library opens
-            // the item's detail page.
-            if (_isQueue) {
-              widget.player.toggle();
-            } else {
-              _openCentreItem();
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (_) {
+            _settle.stop();
+            _dragging = true;
+          },
+          onHorizontalDragUpdate: (details) {
+            final before = _centreIndex;
+            setState(() {
+              _offset = CoverFlowMath.rubberBanded(
+                _offset - details.delta.dx / spacing,
+                _count,
+              );
+            });
+            if (_centreIndex != before) {
+              HapticFeedback.selectionClick();
+              _precacheNeighbours(_centreIndex);
             }
-          } else {
-            _settleTo(tapped);
-          }
-        },
-        child: SizedBox(
-          width: width,
-          height: cover * 1.42,
-          child: Stack(
-            alignment: Alignment.topCenter,
-            clipBehavior: Clip.none,
-            children: [
-              for (final index in indices) _coverItem(context, index, cover),
-            ],
+          },
+          onHorizontalDragCancel: () {
+            _dragging = false;
+            _settleTo(_centreIndex);
+          },
+          onHorizontalDragEnd: (details) {
+            _dragging = false;
+            final velocity = -(details.primaryVelocity ?? 0) / spacing;
+            _settleTo(CoverFlowMath.snapTarget(
+              offset: _offset,
+              velocityItemsPerSecond: velocity,
+              count: _count,
+            ));
+          },
+          onTapUp: (details) {
+            final dx = (details.localPosition.dx - width / 2) / spacing;
+            final tapped = (_offset + dx).round().clamp(0, _count - 1);
+            if (tapped == _centreIndex && _offset == tapped.toDouble()) {
+              // Centre tap: queue toggles playback, library opens
+              // the item's detail page.
+              if (_isQueue) {
+                widget.player.toggle();
+              } else {
+                _openCentreItem();
+              }
+            } else {
+              _settleTo(tapped);
+            }
+          },
+          child: SizedBox(
+            width: width,
+            height: cover * 1.42,
+            child: Stack(
+              alignment: Alignment.topCenter,
+              clipBehavior: Clip.none,
+              children: [
+                for (final index in indices) _coverItem(context, index, cover),
+              ],
+            ),
           ),
         ),
       ),

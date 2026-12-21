@@ -37,6 +37,7 @@ struct LibraryView: View {
     // one route and a single navigationDestination pushes it.
     private enum LibraryRoute: String, Identifiable {
         case liked, recent, downloads, report
+        case favouriteArtists, favouriteAlbums
         var id: String { rawValue }
     }
     @State private var route: LibraryRoute?
@@ -69,6 +70,14 @@ struct LibraryView: View {
                                 SodaQuickAction(title: "听歌报告", detail: "你的听歌足迹", icon: "chart.bar.fill")
                                     .contentShape(Rectangle())
                             }.buttonStyle(.plain)
+                            Button { route = .favouriteArtists } label: {
+                                SodaQuickAction(title: "收藏歌手", detail: "收藏的歌手", icon: "person.crop.circle.fill", count: library.favouriteArtists.count)
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                            Button { route = .favouriteAlbums } label: {
+                                SodaQuickAction(title: "收藏专辑", detail: "收藏的专辑", icon: "square.stack.fill", count: library.favouriteAlbums.count)
+                                    .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
                         }
                     }
                     .listRowSeparator(.hidden)
@@ -83,7 +92,17 @@ struct LibraryView: View {
                             .listRowSeparator(.hidden)
                     }
                     ForEach(library.playlists) { playlist in
-                        NavigationLink { SongListView(title: playlist.name, songs: playlist.songs, live: .playlist(playlist.id)) } label: {
+                        NavigationLink {
+                            SongListView(
+                                title: playlist.name, songs: playlist.songs,
+                                live: .playlist(playlist.id),
+                                cover: playlist.coverFile.map {
+                                    Library.coverURL($0).path
+                                } ?? playlist.songs.first?.cover,
+                                subtitle: playlist.creator,
+                                intro: playlist.description,
+                                shareText: playlist.name)
+                        } label: {
                             HStack(spacing: 12) {
                                 if let coverFile = playlist.coverFile {
                                     // Cached loader, not a synchronous
@@ -228,6 +247,10 @@ struct LibraryView: View {
                     DownloadsView()
                 case .report:
                     ReportView()
+                case .favouriteArtists:
+                    FavouriteArtistsView()
+                case .favouriteAlbums:
+                    FavouriteAlbumsView()
                 }
             }
             .sheet(isPresented: $showImport) { ImportView().sodaBottomSheet(.medium) }
@@ -547,6 +570,20 @@ struct SongListView: View {
     /// Ranked hot songs above the full list (artist page).
     var featuredTitle: String? = nil
     var featuredSongs: [Song] = []
+    /// Artist page: the full list starts after the featured
+    /// songs instead of repeating them. Searching / sorting
+    /// still covers every song.
+    var skipFeaturedInList = false
+    /// Introduction under the hero (artist bio, playlist
+    /// description). Nil or empty shows nothing.
+    var intro: String? = nil
+    /// Text offered by the toolbar share action. Nil hides it.
+    var shareText: String? = nil
+    /// Full metadata line replacing the default count line
+    /// (album page: date · kind · tracks · total length).
+    var metadataLine: String? = nil
+    /// Tappable hero subtitle (album page artist name).
+    var onSubtitleTap: (() -> Void)? = nil
     /// Extra sections under the songs (albums row, related
     /// albums, similar artists). Hidden while searching so the
     /// results stay the whole page.
@@ -564,7 +601,17 @@ struct SongListView: View {
         live != nil && query.isEmpty && sort == .original
     }
     private var rows: [SongListFilter.Row] {
-        SongListFilter.apply(liveSongs, query: query, sort: sort)
+        // Featured songs already show above; repeating them at
+        // the top of the full list reads as duplicates. Only
+        // while unfiltered, and never for owned lists whose row
+        // offsets map back to stored positions.
+        if skipFeaturedInList, live == nil, !isFiltering,
+           liveSongs.count > featuredSongs.count, !featuredSongs.isEmpty {
+            return SongListFilter.apply(
+                Array(liveSongs.dropFirst(featuredSongs.count)),
+                query: query, sort: sort)
+        }
+        return SongListFilter.apply(liveSongs, query: query, sort: sort)
     }
     private var isFiltering: Bool {
         !query.trimmingCharacters(in: .whitespaces).isEmpty || sort != .original
@@ -587,8 +634,10 @@ struct SongListView: View {
                     Section {
                         DetailHero(cover: cover ?? liveSongs.first?.cover, title: displayTitle,
                                    subtitle: subtitle,
-                                   metadata: "\(liveSongs.count) 首歌曲\(totalDurationText)",
-                                   circular: circular) {
+                                   metadata: metadataLine
+                                       ?? "\(liveSongs.count) 首歌曲\(totalDurationText)",
+                                   circular: circular,
+                                   onSubtitleTap: onSubtitleTap) {
                             VStack(spacing: SodaSpacing.sm) {
                                 PlayShuffleActions(songs: liveSongs)
                                 if let favourite {
@@ -612,7 +661,24 @@ struct SongListView: View {
                         .listRowInsets(EdgeInsets())
                     }
                     .listRowBackground(Color.clear)
-                    if liveSongs.count >= 8 {
+                    if let intro, !intro.isEmpty, !isFiltering {
+                        Section {
+                            VStack(alignment: .leading, spacing: SodaSpacing.sm) {
+                                SodaSectionHeader(title: "简介")
+                                Text(intro)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .listRowSeparator(.hidden)
+                            .listRowInsets(EdgeInsets(top: SodaSpacing.sm,
+                                                      leading: SodaLayout.inset,
+                                                      bottom: SodaSpacing.md,
+                                                      trailing: SodaLayout.inset))
+                        }
+                        .listRowBackground(Color.clear)
+                    }
+                    if liveSongs.count >= 2 {
                         Section {
                             searchSortBar
                                 .listRowSeparator(.hidden)
@@ -732,6 +798,17 @@ struct SongListView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if let shareText, !shareText.isEmpty {
+                        ShareLink(item: shareText) {
+                            Label("分享", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    if let favourite {
+                        Button(action: favourite.toggle) {
+                            Label(favourite.label,
+                                  systemImage: favourite.isOn ? "heart.fill" : "heart")
+                        }
+                    }
                     if canEdit {
                         Button {
                             withAnimation { editing.toggle() }
@@ -924,6 +1001,93 @@ struct DownloadsView: View {
     }
 }
 
+struct FavouriteArtistsView: View {
+    @EnvironmentObject var library: Library
+    var body: some View {
+        Group {
+            if library.favouriteArtists.isEmpty {
+                SodaEmptyState(title: "还没有收藏歌手", icon: "person.crop.circle",
+                               message: "在歌手页点「收藏歌手」，就会出现在这里。")
+                    .frame(maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(library.favouriteArtists) { artist in
+                        NavigationLink { ArtistView(artist: artist) } label: {
+                            HStack(spacing: 12) {
+                                SodaArtwork(cover: artist.cover,
+                                            size: SodaLayout.trackArtwork,
+                                            circular: true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(artist.name).lineLimit(1)
+                                    Text(artist.alias ?? artist.detail)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }.padding(.vertical, 2)
+                        }
+                        .listRowBackground(Color.clear)
+                    }
+                    .onDelete { offsets in
+                        let artists = offsets.map { library.favouriteArtists[$0] }
+                        artists.forEach { library.toggleFavouriteArtist($0) }
+                    }
+                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }.listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .themeBackground()
+        .navigationTitle("收藏歌手")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct FavouriteAlbumsView: View {
+    @EnvironmentObject var library: Library
+    var body: some View {
+        Group {
+            if library.favouriteAlbums.isEmpty {
+                SodaEmptyState(title: "还没有收藏专辑", icon: "square.stack",
+                               message: "在专辑页点「收藏专辑」，就会出现在这里。")
+                    .frame(maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(library.favouriteAlbums) { album in
+                        NavigationLink { AlbumView(album: album) } label: {
+                            HStack(spacing: 12) {
+                                SodaArtwork(cover: album.cover,
+                                            size: SodaLayout.trackArtwork)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(album.name).lineLimit(1)
+                                    Text(album.artist.isEmpty
+                                         ? album.detail
+                                         : "\(album.artist) · \(album.detail)")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                            }.padding(.vertical, 2)
+                        }
+                        .listRowBackground(Color.clear)
+                    }
+                    .onDelete { offsets in
+                        let albums = offsets.map { library.favouriteAlbums[$0] }
+                        albums.forEach { library.toggleFavouriteAlbum($0) }
+                    }
+                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }.listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .themeBackground()
+        .navigationTitle("收藏专辑")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct ImportView: View {
     @Environment(\.sodaPalette) private var sodaPalette
     @Environment(\.dismiss) var dismiss
@@ -949,7 +1113,7 @@ struct ImportView: View {
                     Task {
                         do {
                             let playlist = try await SearchService.importPlaylist(text)
-                            library.addPlaylist(name: playlist.name, songs: playlist.songs)
+                            library.addPlaylist(playlist)
                             let dropped = playlist.importDropped ?? 0
                             imported = dropped > 0
                                 ? "已导入「\(playlist.name)」\(playlist.songs.count) 首，有 \(dropped) 首没读进来。"

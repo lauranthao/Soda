@@ -227,6 +227,23 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                     Toggle("歌词翻译", isOn: $showTranslation).controlSize(.small)
                     Toggle("歌词罗马音", isOn: $showRomaji).controlSize(.small)
+                    Stepper(value: Binding(
+                        get: { player.lyricOffset },
+                        set: { player.setLyricOffset($0) }),
+                            in: -5...5, step: 0.5) {
+                        HStack {
+                            Text("歌词偏移")
+                            Spacer()
+                            Text(player.lyricOffset == 0
+                                 ? "无偏移"
+                                 : String(format: "%+.1f 秒",
+                                          player.lyricOffset))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                    Text("歌词对不上时微调：正数让歌词提前，负数让歌词延后，每步 0.5 秒。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Menu {
                         Button("15 分钟") { player.setSleep(minutes: 15) }
                         Button("30 分钟") { player.setSleep(minutes: 30) }

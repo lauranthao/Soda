@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:ui';
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart';
@@ -36,7 +37,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 150;
+const sodaBuild = 151;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -555,13 +556,24 @@ class Api {
 
   /// Unified search: three lines in parallel, line two first (same
   /// order as the iOS build), duplicates removed.
-  static Future<List<Song>> search(String keyword) async {
+  static Future<List<Song>> search(String keyword) async =>
+      (await searchTracked(keyword)).$1;
+
+  /// Same merge as [search], plus whether every line failed —
+  /// an all-lines failure is a network failure, not an empty
+  /// result, and the search page must be able to tell them apart.
+  static Future<(List<Song>, bool)> searchTracked(String keyword) async {
+    var failures = 0;
+    Future<List<Song>> guard(Future<List<Song>> f) => f.catchError((_) {
+          failures++;
+          return <Song>[];
+        });
     final results = await Future.wait([
-      _qq(keyword).catchError((_) => <Song>[]),
-      _netease(keyword).catchError((_) => <Song>[]),
-      _kugou(keyword).catchError((_) => <Song>[]),
+      guard(_qq(keyword)),
+      guard(_netease(keyword)),
+      guard(_kugou(keyword)),
     ]);
-    return mergeSearchResults(results);
+    return (mergeSearchResults(results), failures == 3);
   }
 
   /// Merges per-line results in order. Only the exact same entry
@@ -2072,6 +2084,18 @@ class Api {
 
 // ------------------------------- store -------------------------------------
 
+/// The equalizer effect only exists on Android; on Windows the
+/// gains can be saved but never take effect, and the UI says so
+/// instead of pretending the switch works.
+bool get sodaEqSupported => Platform.isAndroid;
+
+/// Dialog text controllers must outlive the dialog's exit
+/// animation; disposing the moment showDialog returns rebuilds
+/// the closing TextField with a dead controller.
+void sodaDisposeLater(TextEditingController controller) {
+  Future<void>.delayed(const Duration(milliseconds: 400), controller.dispose);
+}
+
 class Store extends ChangeNotifier {
   List<Song> liked = [];
   List<Song> recent = [];
@@ -2110,6 +2134,9 @@ class Store extends ChangeNotifier {
   bool eqEnabled = true;
   bool smartAudio = true;
   bool loudnessNormalize = true;
+
+  /// AutoMix crossfade between tracks; off unless turned on.
+  bool autoMix = false;
   Map<String, int> playCounts = {};
   Map<String, Song> playedSongs = {};
   List<Song> downloads = [];
@@ -2154,6 +2181,7 @@ class Store extends ChangeNotifier {
     'eqEnabled',
     'smartAudio',
     'loudnessNormalize',
+    'autoMix',
     'playCounts',
     'playedSongs',
     'downloads',
@@ -2424,6 +2452,7 @@ class Store extends ChangeNotifier {
     smartAudio = j['smartAudio'] is bool ? j['smartAudio'] as bool : true;
     loudnessNormalize =
         j['loudnessNormalize'] is bool ? j['loudnessNormalize'] as bool : true;
+    autoMix = j['autoMix'] is bool ? j['autoMix'] as bool : false;
     playCounts = _playCounts(j['playCounts']);
     playedSongs = _playedSongs(j['playedSongs']);
     downloads = _songs(j['downloads']);
@@ -2561,6 +2590,7 @@ class Store extends ChangeNotifier {
         'eqEnabled': eqEnabled,
         'smartAudio': smartAudio,
         'loudnessNormalize': loudnessNormalize,
+        'autoMix': autoMix,
         'playCounts': playCounts,
         'playedSongs': playedSongs.map((k, v) => MapEntry(k, v.toJson())),
         'downloads': downloads.map((s) => s.toJson()).toList(),
@@ -2817,6 +2847,10 @@ class PlayerCtl extends ChangeNotifier {
   bool _startedSounding = false;
   final List<int> _history = [];
   bool lyricsInstrumental = false;
+
+  /// True while this song's lyrics are still being fetched, so
+  /// the lyrics surface shows loading instead of 暂无歌词.
+  bool lyricsLoading = false;
   bool _wantsPlay = false;
   bool _recovering = false;
   int _recoveryAttempts = 0;
@@ -2828,6 +2862,7 @@ class PlayerCtl extends ChangeNotifier {
   String? _prefetchedAddress;
   Quality? _prefetchedQuality;
   Quality activeQuality = Quality.master;
+  int _autoMixFiredTicket = -1;
 
   double get _effectiveVolume {
     final song = current;
@@ -2964,6 +2999,15 @@ class PlayerCtl extends ChangeNotifier {
       Quality? qualityOverride,
       bool countPlay = true}) async {
     if (_disposed || i < 0 || i >= queue.length) return;
+    // AutoMix: a track change while the old song is sounding
+    // fades the old one out (once the new address is resolved,
+    // so resolving never leaves silence) and fades the new one
+    // in. Recovery restarts and resumes never fade.
+    final crossfade = store.autoMix &&
+        countPlay &&
+        resumeAt == Duration.zero &&
+        _startedSounding &&
+        playing;
     index = i;
     final song = queue[i];
     final ticket = ++_generation;
@@ -2977,6 +3021,7 @@ class PlayerCtl extends ChangeNotifier {
     activeQuality = qualityOverride ?? store.quality;
     lyricLines = [];
     lyricsInstrumental = false;
+    lyricsLoading = debugResolve == null && !store.offline;
     position = resumeAt;
     _lastAdvancePosition = resumeAt;
     _lastAdvanceAt = DateTime.now();
@@ -2989,6 +3034,12 @@ class PlayerCtl extends ChangeNotifier {
         if (ticket == _generation && !_disposed) {
           lyricLines = sheet.lines;
           lyricsInstrumental = sheet.isInstrumental;
+          lyricsLoading = false;
+          _notify();
+        }
+      }).catchError((_) {
+        if (ticket == _generation && !_disposed) {
+          lyricsLoading = false;
           _notify();
         }
       });
@@ -3039,6 +3090,10 @@ class PlayerCtl extends ChangeNotifier {
             ? null
             : Uri.tryParse(song.cover!),
       );
+      if (crossfade) {
+        await _rampVolume(_effectiveVolume, 0, ticket, song);
+        if (ticket != _generation || _disposed) return;
+      }
       Future<void> load(String addr) => _stage(
             'setAudioSource',
             song,
@@ -3059,8 +3114,8 @@ class PlayerCtl extends ChangeNotifier {
         await load(address);
       }
       if (ticket != _generation || _disposed) return;
-      await _stage(
-          'setVolume', song, () => _player.setVolume(_effectiveVolume));
+      await _stage('setVolume', song,
+          () => _player.setVolume(crossfade ? 0 : _effectiveVolume));
       if (ticket != _generation || _disposed) return;
       await _stage('setSpeed', song, () => _player.setSpeed(speed));
       if (ticket != _generation || _disposed) return;
@@ -3084,6 +3139,9 @@ class PlayerCtl extends ChangeNotifier {
       if (countPlay && _recordedTicket != ticket) {
         _recordedTicket = ticket;
         store.recordPlay(song);
+      }
+      if (crossfade) {
+        unawaited(_rampVolume(0, _effectiveVolume, ticket, song));
       }
     } catch (e) {
       if (ticket != _generation || _disposed) return;
@@ -3126,6 +3184,26 @@ class PlayerCtl extends ChangeNotifier {
     throw lastError ?? Exception('resolve failed');
   }
 
+  /// Volume ramp for AutoMix on the single existing player:
+  /// ten steps over half a second, abandoned the moment a newer
+  /// attempt (or a pause) supersedes this ticket.
+  Future<void> _rampVolume(
+      double from, double to, int ticket, Song song) async {
+    const steps = 10;
+    for (var step = 1; step <= steps; step++) {
+      if (ticket != _generation || _disposed) return;
+      try {
+        final value = from + (to - from) * step / steps;
+        await _stage('setVolume', song, () => _player.setVolume(value));
+      } catch (_) {
+        return;
+      }
+      if (step < steps) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    }
+  }
+
   void _ensureStallTimer() {
     _stallTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
       _stallTick();
@@ -3139,6 +3217,26 @@ class PlayerCtl extends ChangeNotifier {
 
   void _stallTick() {
     if (_disposed || !_wantsPlay || _recovering || current == null) return;
+    // AutoMix: start the next track inside the last second so
+    // the fade-out overlaps the tail instead of cutting in after
+    // a silent gap. Once per attempt, never for repeat-one,
+    // sleep-after-song, or a queue with nowhere to go.
+    if (store.autoMix &&
+        playing &&
+        !sleepAfterSong &&
+        repeat != RepeatMode.one &&
+        queue.length > 1 &&
+        (shuffle || index + 1 < queue.length || repeat == RepeatMode.all) &&
+        duration > Duration.zero &&
+        _autoMixFiredTicket != _generation) {
+      final remaining = duration - position;
+      if (remaining > Duration.zero &&
+          remaining <= const Duration(milliseconds: 900)) {
+        _autoMixFiredTicket = _generation;
+        next(auto: true);
+        return;
+      }
+    }
     if ((position - _lastAdvancePosition).abs() >=
         const Duration(milliseconds: 250)) {
       _lastAdvancePosition = position;
@@ -3276,6 +3374,9 @@ class PlayerCtl extends ChangeNotifier {
         await _player.seek(Duration.zero);
         position = Duration.zero;
       }
+      try {
+        await _player.setVolume(_effectiveVolume);
+      } catch (_) {}
       await _player.play();
       _startedSounding = true;
     }
@@ -3378,6 +3479,7 @@ class PlayerCtl extends ChangeNotifier {
       buffering = false;
       lyricLines = [];
       lyricsInstrumental = false;
+      lyricsLoading = false;
       position = Duration.zero;
       _player.stop();
     }
@@ -4101,6 +4203,7 @@ class QuickAction extends StatelessWidget {
 }
 
 /// iOS SodaChip: capsule, 44 min height, gradient when selected.
+/// A null [onTap] disables the chip (dimmed, not tappable).
 class SodaChip extends StatelessWidget {
   const SodaChip({
     super.key,
@@ -4110,7 +4213,7 @@ class SodaChip extends StatelessWidget {
     this.selected = false,
   });
   final String title;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final IconData? icon;
   final bool selected;
 
@@ -4123,37 +4226,41 @@ class SodaChip extends StatelessWidget {
       onTap: onTap,
       semanticLabel: title,
       selected: selected,
-      child: AnimatedContainer(
+      child: AnimatedOpacity(
         duration: SodaMotion.of(context, SodaMotion.fast),
-        curve: SodaMotion.enter,
-        constraints: const BoxConstraints(minHeight: SodaLayout.touchTarget),
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(999),
-          gradient: selected ? context.sodaAccentGradient : null,
-          color: selected ? null : scheme.surface.withValues(alpha: 0.9),
-          border: Border.all(
-            color: selected ? Colors.transparent : scheme.outline,
-            width: 0.5,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 13, color: fg),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              title,
-              maxLines: 1,
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w500,
-                color: fg,
-              ),
+        opacity: onTap == null ? 0.45 : 1,
+        child: AnimatedContainer(
+          duration: SodaMotion.of(context, SodaMotion.fast),
+          curve: SodaMotion.enter,
+          constraints: const BoxConstraints(minHeight: SodaLayout.touchTarget),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            gradient: selected ? context.sodaAccentGradient : null,
+            color: selected ? null : scheme.surface.withValues(alpha: 0.9),
+            border: Border.all(
+              color: selected ? Colors.transparent : scheme.outline,
+              width: 0.5,
             ),
-          ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 13, color: fg),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                title,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -4620,6 +4727,10 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   int tab = 0;
   bool queueOpen = false;
+
+  /// Owned here so Ctrl+K can focus the search field itself,
+  /// not just switch to the search tab.
+  final _searchFocus = FocusNode();
   bool _lineCheckDone = false;
 
   @override
@@ -4677,6 +4788,12 @@ class _ShellState extends State<Shell> {
   void _select(int i) => setState(() => tab = i);
 
   @override
+  void dispose() {
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     if (!widget.store.onboarded) {
       return OnboardingPage(onDone: () {
@@ -4689,10 +4806,15 @@ class _ShellState extends State<Shell> {
     // IndexedStack keeps every page's state while switching.
     final pages = [
       SearchPage(
-          store: widget.store, player: widget.player, isActive: tab == 0),
+        store: widget.store,
+        player: widget.player,
+        isActive: tab == 0,
+        searchFocusNode: _searchFocus,
+      ),
       RoamPage(
         store: widget.store,
         player: widget.player,
+        isActive: tab == 1,
         onSearch: () => _select(0),
         onLibrary: () => _select(3),
       ),
@@ -4708,8 +4830,12 @@ class _ShellState extends State<Shell> {
           // Desktop keyboard: Ctrl+K search, Ctrl+1..5 tabs, media keys.
           // Plain keys are left alone so text fields keep working.
           bindings: {
-            const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
-                _select(0),
+            const SingleActivator(LogicalKeyboardKey.keyK, control: true): () {
+              _select(0);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _searchFocus.requestFocus();
+              });
+            },
             for (var i = 0; i < sodaNavDestinations.length; i++)
               SingleActivator(
                 [
@@ -4735,6 +4861,11 @@ class _ShellState extends State<Shell> {
               if (MediaQuery.sizeOf(context).width >=
                   SodaBreakpoints.expanded) {
                 setState(() => queueOpen = !queueOpen);
+              } else {
+                // Narrow window: no side panel, so the queue
+                // opens as a sheet instead of doing nothing.
+                sodaShowQueueSheet(context,
+                    store: widget.store, player: player);
               }
             },
             const SingleActivator(LogicalKeyboardKey.keyL, control: true): () =>
@@ -5228,11 +5359,15 @@ class RoamPage extends StatefulWidget {
     super.key,
     required this.store,
     required this.player,
+    this.isActive = true,
     this.onSearch,
     this.onLibrary,
   });
   final Store store;
   final PlayerCtl player;
+
+  /// Coming back to the tab refreshes the recommendations.
+  final bool isActive;
   final VoidCallback? onSearch;
   final VoidCallback? onLibrary;
   @override
@@ -5241,6 +5376,13 @@ class RoamPage extends StatefulWidget {
 
 class _RoamPageState extends State<RoamPage> {
   List<Song> roamSongs = [];
+  bool _loading = true;
+  bool _failed = false;
+
+  /// True when the list was seeded by recent / liked listening;
+  /// false is the chart fallback and the copy says so.
+  bool _seeded = false;
+  int _generation = 0;
   Store get store => widget.store;
   PlayerCtl get player => widget.player;
   @override
@@ -5249,9 +5391,41 @@ class _RoamPageState extends State<RoamPage> {
     _loadRoam();
   }
 
+  @override
+  void didUpdateWidget(RoamPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Back on the tab: refresh (seeds may have changed while
+    // listening elsewhere).
+    if (widget.isActive && !oldWidget.isActive) _loadRoam();
+  }
+
   Future<void> _loadRoam() async {
-    final songs = await ApiExtra.roam();
-    if (mounted) setState(() => roamSongs = songs);
+    final ticket = ++_generation;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _failed = false;
+      });
+    }
+    try {
+      final seeds = [...store.recent, ...store.liked];
+      final result = store.offline
+          ? const RoamResult(songs: [], seeded: false)
+          : await ApiExtra.roamSeeded(seeds);
+      if (!mounted || ticket != _generation) return;
+      setState(() {
+        roamSongs = result.songs;
+        _seeded = result.seeded;
+        _loading = false;
+        _failed = result.songs.isEmpty;
+      });
+    } catch (_) {
+      if (!mounted || ticket != _generation) return;
+      setState(() {
+        _loading = false;
+        _failed = true;
+      });
+    }
   }
 
   // iOS RoamView: inset 20, section spacing 24, top spacing 8.
@@ -5541,30 +5715,64 @@ class _RoamPageState extends State<RoamPage> {
         children: [
           SectionHeader(
             title: '为你漫游',
-            subtitle: '按你平时播放的歌推荐',
-            trailing: roamSongs.isEmpty
-                ? null
-                : SodaChip(
-                    title: '换一批',
-                    icon: CupertinoIcons.arrow_2_circlepath,
-                    selected: true,
-                    onTap: _loadRoam,
-                  ),
+            subtitle: store.offline
+                ? '离线模式，暂时没有推荐'
+                : _loading && roamSongs.isEmpty
+                    ? '正在整理推荐…'
+                    : _seeded
+                        ? '按你最近听和喜欢的歌手推荐'
+                        : hasHistory
+                            ? '暂时没拿到按口味的推荐，先按热门榜单推荐'
+                            : '还没有播放记录，先按热门榜单推荐',
+            trailing: SodaChip(
+              title: _loading ? '换一批…' : '换一批',
+              icon: CupertinoIcons.arrow_2_circlepath,
+              selected: true,
+              onTap: _loading ? null : _loadRoam,
+            ),
           ),
           const SizedBox(height: SodaLayout.md),
-          if (roamSongs.isEmpty) ...[
+          if (_loading && roamSongs.isEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: SodaLayout.xl),
+              child: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: SodaLayout.md),
+                    Text('正在整理推荐…'),
+                  ],
+                ),
+              ),
+            ),
+          ] else if (roamSongs.isEmpty) ...[
             SodaEmptyState(
-              title: hasHistory ? '暂时没有新推荐' : '先播放几首歌',
+              title: store.offline
+                  ? '离线模式，暂时没有推荐'
+                  : _failed
+                      ? '推荐加载失败'
+                      : hasHistory
+                          ? '暂时没有新推荐'
+                          : '先播放几首歌',
               icon: CupertinoIcons.dot_radiowaves_left_right,
-              message: hasHistory ? '换一批再试一次。' : '有播放记录后，这里会出现更合口味的推荐。',
+              message: store.offline
+                  ? '关掉离线模式后回来，这里会继续推荐。'
+                  : _failed
+                      ? '检查网络后重试。'
+                      : hasHistory
+                          ? '换一批再试一次。'
+                          : '有播放记录后，这里会按你常听的歌手推荐。',
             ),
             SodaChip(
-              title: hasHistory ? '换一批' : '去搜索',
-              icon: hasHistory
-                  ? CupertinoIcons.arrow_2_circlepath
+              title: _failed && !store.offline ? '重试' : '去搜索',
+              icon: _failed && !store.offline
+                  ? CupertinoIcons.arrow_clockwise
                   : CupertinoIcons.search,
               selected: true,
-              onTap: hasHistory ? _loadRoam : (widget.onSearch ?? () {}),
+              onTap: _failed && !store.offline
+                  ? _loadRoam
+                  : (widget.onSearch ?? () {}),
             ),
           ] else ...[
             PlayShuffleActions(songs: roamSongs, player: player),
@@ -5600,9 +5808,13 @@ class SearchPage extends StatefulWidget {
     required this.store,
     required this.player,
     this.isActive = true,
+    this.searchFocusNode,
   });
   final Store store;
   final PlayerCtl player;
+
+  /// Lets the shell's Ctrl+K focus the search field itself.
+  final FocusNode? searchFocusNode;
 
   /// Only the visible tab may claim the Android back button;
   /// hidden IndexedStack pages must not swallow it.
@@ -5621,6 +5833,10 @@ class _SearchPageState extends State<SearchPage> {
   bool hotFailed = false;
   bool loading = false;
   String? error;
+
+  /// Every category failed (network), as opposed to a search
+  /// that ran fine and simply found nothing.
+  bool searchFailed = false;
   Timer? debounce;
   int generation = 0;
 
@@ -5661,6 +5877,7 @@ class _SearchPageState extends State<SearchPage> {
         results = [];
         bundle = null;
         error = null;
+        searchFailed = false;
         loading = false;
       });
       return;
@@ -5669,6 +5886,7 @@ class _SearchPageState extends State<SearchPage> {
     setState(() {
       loading = true;
       error = null;
+      searchFailed = false;
     });
     try {
       final foundBundle = await ApiExtra.searchAll(word);
@@ -5677,18 +5895,26 @@ class _SearchPageState extends State<SearchPage> {
       Soda30Data.instance
           .recordEvent(SodaEventType.searchPerformed, null, source: word);
       if (found.isNotEmpty) widget.store.addHistory(word);
+      final everythingEmpty = found.isEmpty &&
+          foundBundle.artists.isEmpty &&
+          foundBundle.albums.isEmpty &&
+          foundBundle.playlists.isEmpty;
       setState(() {
         results = found;
         bundle = foundBundle;
         loading = false;
-        if (found.isEmpty) {
-          error = foundBundle.allFailed ? '搜索失败，检查网络后重试' : '没有找到，换个关键词试试';
+        // All four categories failing is a failure, not an
+        // empty result; the results area shows 重试 for it.
+        searchFailed = foundBundle.allFailed && everythingEmpty;
+        if (found.isEmpty && !searchFailed) {
+          error = '没有找到，换个关键词试试';
         }
       });
     } catch (_) {
       if (!mounted || ticket != generation) return;
       setState(() {
         loading = false;
+        searchFailed = true;
         error = '搜索失败，检查网络后重试';
       });
     }
@@ -5749,6 +5975,7 @@ class _SearchPageState extends State<SearchPage> {
                 onFocusChange: (value) => setState(() => searchFocused = value),
                 child: TextField(
                   controller: controller,
+                  focusNode: widget.searchFocusNode,
                   textInputAction: TextInputAction.search,
                   style: const TextStyle(fontSize: 17),
                   decoration: InputDecoration(
@@ -5780,6 +6007,7 @@ class _SearchPageState extends State<SearchPage> {
                                 results = [];
                                 bundle = null;
                                 error = null;
+                                searchFailed = false;
                                 loading = false;
                               });
                             },
@@ -5849,6 +6077,23 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _results(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    if (searchFailed) {
+      return Column(
+        children: [
+          const SodaEmptyState(
+            title: '搜索失败',
+            icon: CupertinoIcons.wifi_exclamationmark,
+            message: '单曲、歌手、专辑、歌单都没拿到，检查网络后重试。',
+          ),
+          SodaChip(
+            title: '重试',
+            icon: CupertinoIcons.arrow_clockwise,
+            selected: true,
+            onTap: loading ? null : () => runSearch(controller.text),
+          ),
+        ],
+      );
+    }
     switch (category) {
       case '歌手':
         final artists = bundle?.artists ?? <ArtistItem>[];
@@ -6254,7 +6499,7 @@ class LibraryPage extends StatelessWidget {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '收藏专辑、收藏歌单和最近，翻着封面挑',
+                                '关注歌手、收藏专辑、收藏歌单和最近，翻着封面挑',
                                 style: TextStyle(
                                     fontSize: 12,
                                     color: scheme.onSurfaceVariant),
@@ -6650,7 +6895,7 @@ class LibraryPage extends StatelessWidget {
         ],
       ),
     );
-    controller.dispose();
+    sodaDisposeLater(controller);
     if (name == null || name.isEmpty) return;
     store.playlists.add(
       Playlist(id: '${DateTime.now().millisecondsSinceEpoch}', name: name),
@@ -6685,7 +6930,7 @@ class LibraryPage extends StatelessWidget {
         ],
       ),
     );
-    controller.dispose();
+    sodaDisposeLater(controller);
     if (link == null || link.isEmpty || !context.mounted) return;
     try {
       final playlist = await ApiExtra.importAny(link);
@@ -6845,6 +7090,15 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: (v) {
                     store.loudnessNormalize = v;
                     player.setVolume(player.volume);
+                    store.save();
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('AutoMix'),
+                  subtitle: const Text('切歌时淡出淡入衔接，默认关'),
+                  value: store.autoMix,
+                  onChanged: (v) {
+                    store.autoMix = v;
                     store.save();
                   },
                 ),
@@ -7434,6 +7688,98 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+}
+
+/// Playing-queue sheet, shared by the player page and the
+/// narrow-window Ctrl+Q shortcut.
+void sodaShowQueueSheet(
+  BuildContext context, {
+  required Store store,
+  required PlayerCtl player,
+}) {
+  // Open scrolled to the playing song, not the queue head.
+  final scroll = ScrollController(
+    initialScrollOffset: max(0, player.index - 2) * SodaLayout.rowHeight,
+  );
+  showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setSheet) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+                SodaLayout.inset, 0, SodaLayout.inset, SodaLayout.sm),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('播放队列',
+                          style: TextStyle(
+                              fontSize: 20, fontWeight: FontWeight.w700)),
+                      Text(
+                        player.queue.isEmpty
+                            ? '队列是空的'
+                            : '共 ${player.queue.length} 首 · 长按拖动排序',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                SodaChip(
+                  title: 'Cover Flow',
+                  icon: CupertinoIcons.square_stack_3d_up,
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.of(context).push(MaterialPageRoute(
+                        fullscreenDialog: true,
+                        builder: (_) =>
+                            CoverFlowPage(store: store, player: player)));
+                  },
+                ),
+              ],
+            ),
+          ),
+          Flexible(
+            child: ReorderableListView.builder(
+              scrollController: scroll,
+              shrinkWrap: true,
+              itemCount: player.queue.length,
+              // ignore: deprecated_member_use
+              onReorder: (a, b) {
+                player.moveInQueue(a, b > a ? b - 1 : b);
+                setSheet(() {});
+              },
+              itemBuilder: (context, i) => SongRow(
+                key: ValueKey('q$i-${player.queue[i].id}'),
+                song: player.queue[i],
+                index: i,
+                playing: i == player.index,
+                equalizerPlaying: player.playing,
+                trailing: IconButton(
+                    tooltip: '移出队列',
+                    icon: const Icon(CupertinoIcons.minus_circle, size: 20),
+                    onPressed: () {
+                      player.removeFromQueue(i);
+                      setSheet(() {});
+                    }),
+                onTap: () {
+                  Navigator.pop(context);
+                  player.playQueue(player.queue, i);
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  ).whenComplete(scroll.dispose);
 }
 
 // ------------------------------ player page --------------------------------
@@ -8271,93 +8617,8 @@ class _PlayerPageState extends State<PlayerPage> {
             store: widget.store, player: widget.player, artist: artist)));
   }
 
-  void _queue(BuildContext context) {
-    final player = widget.player;
-    // Open scrolled to the playing song, not the queue head.
-    final scroll = ScrollController(
-      initialScrollOffset: max(0, player.index - 2) * SodaLayout.rowHeight,
-    );
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setSheet) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                  SodaLayout.inset, 0, SodaLayout.inset, SodaLayout.sm),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('播放队列',
-                            style: TextStyle(
-                                fontSize: 20, fontWeight: FontWeight.w700)),
-                        Text(
-                          player.queue.isEmpty
-                              ? '队列是空的'
-                              : '共 ${player.queue.length} 首 · 长按拖动排序',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  SodaChip(
-                    title: 'Cover Flow',
-                    icon: CupertinoIcons.square_stack_3d_up,
-                    onTap: () {
-                      Navigator.pop(context);
-                      Navigator.of(context).push(MaterialPageRoute(
-                          fullscreenDialog: true,
-                          builder: (_) => CoverFlowPage(
-                              store: widget.store, player: player)));
-                    },
-                  ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: ReorderableListView.builder(
-                scrollController: scroll,
-                shrinkWrap: true,
-                itemCount: player.queue.length,
-                // ignore: deprecated_member_use
-                onReorder: (a, b) {
-                  player.moveInQueue(a, b > a ? b - 1 : b);
-                  setSheet(() {});
-                },
-                itemBuilder: (context, i) => SongRow(
-                  key: ValueKey('q$i-${player.queue[i].id}'),
-                  song: player.queue[i],
-                  index: i,
-                  playing: i == player.index,
-                  equalizerPlaying: player.playing,
-                  trailing: IconButton(
-                      tooltip: '移出队列',
-                      icon: const Icon(CupertinoIcons.minus_circle, size: 20),
-                      onPressed: () {
-                        player.removeFromQueue(i);
-                        setSheet(() {});
-                      }),
-                  onTap: () {
-                    Navigator.pop(context);
-                    player.playQueue(player.queue, i);
-                  },
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ).whenComplete(scroll.dispose);
-  }
+  void _queue(BuildContext context) =>
+      sodaShowQueueSheet(context, store: widget.store, player: widget.player);
 
   void _menu(BuildContext context) {
     final song = widget.player.current!;
@@ -8441,6 +8702,19 @@ class _PlayerPageState extends State<PlayerPage> {
                   Navigator.pop(context);
                   _volume(context);
                 }),
+            StatefulBuilder(
+              builder: (context, setSheet) => SwitchListTile(
+                secondary: const Icon(CupertinoIcons.arrow_2_circlepath),
+                title: const Text('AutoMix'),
+                subtitle: const Text('切歌时淡出淡入衔接'),
+                value: widget.store.autoMix,
+                onChanged: (v) {
+                  widget.store.autoMix = v;
+                  widget.store.save();
+                  setSheet(() {});
+                },
+              ),
+            ),
             ListTile(
                 leading: const Icon(CupertinoIcons.share),
                 title: const Text('分享歌曲'),

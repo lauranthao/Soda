@@ -1055,8 +1055,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
     final done = await store.deleteDownload(song);
     await _refreshSize();
     if (mounted) {
-      toast(context,
-          done && store.saveError == null ? '已删除' : '删除失败，文件可能正在使用');
+      toast(context, done && store.saveError == null ? '已删除' : '删除失败，文件可能正在使用');
     }
   }
 
@@ -1294,6 +1293,12 @@ class _EqPageState extends State<EqPage> {
   Store get store => widget.store;
   PlayerCtl get player => widget.player;
 
+  /// Windows has no equalizer effect in the player: the whole
+  /// page is shown disabled there instead of pretending the
+  /// switch does something. Android keeps the real effect.
+  bool get _supported => sodaEqSupported;
+  bool get _enabled => _supported && store.eqEnabled;
+
   void _applyPreset(String name, List<double> gains) {
     setState(() {
       store.eqPreset = name;
@@ -1315,7 +1320,7 @@ class _EqPageState extends State<EqPage> {
     final scheme = Theme.of(context).colorScheme;
     final selected = store.eqPreset == name;
     return Opacity(
-      opacity: store.eqEnabled ? 1 : 0.45,
+      opacity: _enabled ? 1 : 0.45,
       child: Container(
         constraints: const BoxConstraints(minHeight: 44),
         decoration: BoxDecoration(
@@ -1343,7 +1348,7 @@ class _EqPageState extends State<EqPage> {
           color: Colors.transparent,
           child: InkWell(
             borderRadius: BorderRadius.circular(999),
-            onTap: store.eqEnabled ? () => _applyPreset(name, gains) : null,
+            onTap: _enabled ? () => _applyPreset(name, gains) : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14),
               child: Center(
@@ -1377,15 +1382,29 @@ class _EqPageState extends State<EqPage> {
               secondary:
                   Icon(CupertinoIcons.waveform, color: context.sodaAccent),
               title: const Text('均衡器'),
-              subtitle: Text('当前预设：${store.eqPreset}'),
+              subtitle: Text(_supported
+                  ? '当前预设：${store.eqPreset}'
+                  : 'Windows 上不可用，播放器没有均衡器效果'),
               activeThumbColor: context.sodaAccentMuted,
-              value: store.eqEnabled,
-              onChanged: (value) {
-                setState(() => store.eqEnabled = value);
-                store.save();
-                player.applyEq();
-              },
+              value: _supported && store.eqEnabled,
+              onChanged: _supported
+                  ? (value) {
+                      setState(() => store.eqEnabled = value);
+                      store.save();
+                      player.applyEq();
+                    }
+                  : null,
             ),
+            if (!_supported)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 4, 16, 14),
+                child: Text(
+                  '这里的开关、预设和增益在 Windows 上都不会生效，'
+                  '所以直接禁用，不假装可用。已保存的增益保留，'
+                  '在安卓上打开会按保存的值生效。',
+                  style: TextStyle(fontSize: 13, height: 1.5),
+                ),
+              ),
           ]),
           _extraSection(context, '预设', [
             Padding(
@@ -1423,13 +1442,13 @@ class _EqPageState extends State<EqPage> {
                         inactiveColor:
                             context.sodaAccent.withValues(alpha: 0.20),
                         label: _gainText(store.eqGains[i]),
-                        onChanged: store.eqEnabled
+                        onChanged: _enabled
                             ? (value) => setState(() {
                                   store.eqGains[i] = value;
                                   store.eqPreset = '自定义';
                                 })
                             : null,
-                        onChangeEnd: store.eqEnabled
+                        onChangeEnd: _enabled
                             ? (_) {
                                 store.save();
                                 player.applyEq();
@@ -1457,7 +1476,7 @@ class _EqPageState extends State<EqPage> {
               child: Row(
                 children: [
                   TextButton.icon(
-                    onPressed: store.eqEnabled
+                    onPressed: _enabled
                         ? () => _applyPreset('原声', _extraEqPresets['原声']!)
                         : null,
                     icon: const Icon(CupertinoIcons.arrow_counterclockwise),
@@ -1470,9 +1489,10 @@ class _EqPageState extends State<EqPage> {
           Padding(
             padding: const EdgeInsets.fromLTRB(36, 16, 36, 0),
             child: Text(
-              '增益会保存在本机。当前播放器不支持均衡器时'
-              '（例如 Windows 播放器），增益已保存，'
-              '换到支持的设备会自动生效。',
+              _supported
+                  ? '增益会保存在本机，调整后立即生效。'
+                  : '增益会保存在本机。Windows 上均衡器不可用，'
+                      '换到安卓上会按保存的值生效。',
               style: TextStyle(
                 fontSize: 13,
                 height: 1.5,
@@ -2647,7 +2667,7 @@ class HelpPage extends StatelessWidget {
               CupertinoIcons.waveform,
               '音效',
               '在「音效」里选预设或自己调五段增益。'
-                  '当前播放器不支持均衡器时增益会先保存，换到支持的设备自动生效。',
+                  '均衡器在安卓上即时生效；Windows 上不可用，增益只保存、不生效。',
             ),
             _row(
               context,

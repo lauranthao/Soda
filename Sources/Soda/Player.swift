@@ -96,6 +96,13 @@ final class Player: ObservableObject {
     @Published var isLoading = false
     @Published var lyrics = SodaLyrics()
     @Published var lyricsLoading = false
+    /// Manual lyric shift in seconds, stepped by 0.5 from
+    /// Settings. Positive shows lines sooner. Applied in
+    /// currentLyricTime / refreshActiveLyric, so highlight,
+    /// scrolling, the word wipe and the lock-screen line all
+    /// move together.
+    @Published var lyricOffset: Double =
+        UserDefaults.standard.double(forKey: "soda.lyricOffset")
     @Published var error: String? {
         didSet {
             if let error {
@@ -610,15 +617,40 @@ final class Player: ObservableObject {
 
     /// Playback time for the lyric wipe, interpolated between the
     /// position publishes so the sung characters light smoothly.
+    /// Includes the manual lyric offset.
     func currentLyricTime() -> Double {
-        guard isPlaying else { return position }
+        guard isPlaying else { return position + lyricOffset }
         let advanced = position + min(Date().timeIntervalSince(positionStamp), 0.6)
-        return duration > 0 ? min(advanced, duration) : advanced
+        let capped = duration > 0 ? min(advanced, duration) : advanced
+        return capped + lyricOffset
     }
 
+    /// `time` is raw playback position; the offset is added here
+    /// so every caller (observer, seek, toggle) shifts together.
     private func refreshActiveLyric(at time: Double) {
-        let index = lyrics.activeIndex(at: time)
+        let index = lyrics.activeIndex(at: time + lyricOffset)
         if index != activeLyricIndex { activeLyricIndex = index }
+    }
+
+    func setLyricOffset(_ value: Double) {
+        let stepped = (value * 2).rounded() / 2
+        lyricOffset = min(max(stepped, -5), 5)
+        UserDefaults.standard.set(lyricOffset, forKey: "soda.lyricOffset")
+        refreshActiveLyric(at: position)
+        publishLyricIfChanged()
+    }
+
+    /// Reload lyrics for the current song after a failed load.
+    func retryLyrics() {
+        guard let song = current, !lyricsLoading else { return }
+        lyricsLoading = true
+        Task { @MainActor [weak self] in
+            let loaded = await SearchService.lyrics(for: song)
+            guard let self, self.current?.id == song.id else { return }
+            self.lyrics = loaded
+            self.lyricsLoading = false
+            self.refreshActiveLyric(at: self.position)
+        }
     }
 
     /// Current lyric line for Control Center / lock screen,
@@ -817,6 +849,19 @@ final class Player: ObservableObject {
         savePlaybackState()
     }
 
+    /// Clear everything after / around the playing song. The
+    /// current song keeps playing and stays as the only entry;
+    /// stopping playback is the pause button's job, not this one.
+    func clearQueue() {
+        if let current, queue.contains(where: { $0.id == current.id }) {
+            queue = [current]
+        } else {
+            queue = []
+        }
+        clearPreparedNext()
+        savePlaybackState()
+    }
+
     /// One-tap source switch: same song from another platform,
     /// tight matching with version markers excluded.
     func switchSource(_ target: Song? = nil, in list: [Song]? = nil) {
@@ -954,7 +999,7 @@ final class Player: ObservableObject {
                     let loaded = await SearchService.lyrics(for: song)
                     guard isCurrentStart() else { return }
                     lyrics = loaded; lyricsLoading = false
-                    refreshActiveLyric(at: currentLyricTime())
+                    refreshActiveLyric(at: position)
                     updateNowPlaying(); publishLyricIfChanged()
                 }
                 return
@@ -1075,7 +1120,7 @@ final class Player: ObservableObject {
                 let loaded = await SearchService.lyrics(for: effectiveSong)
                 guard isCurrentStart() else { return }
                 lyrics = loaded; lyricsLoading = false
-                refreshActiveLyric(at: currentLyricTime())
+                refreshActiveLyric(at: position)
                 updateNowPlaying(); publishLyricIfChanged()
             }
         } catch {
@@ -1842,7 +1887,7 @@ final class Player: ObservableObject {
             let loaded = await SearchService.lyrics(for: nextSong)
             if current?.id == nextSong.id {
                 lyrics = loaded; lyricsLoading = false; publishedLyric = nil
-                refreshActiveLyric(at: currentLyricTime())
+                refreshActiveLyric(at: position)
                 updateNowPlaying(); publishLyricIfChanged()
             }
         }

@@ -802,7 +802,7 @@ class _AudioLabPageState extends State<AudioLabPage> {
         ],
       ),
     );
-    controller.dispose();
+    sodaDisposeLater(controller);
     if (name == null || name.isEmpty) return;
     data.customEqPresets.removeWhere((p) => p.name == name);
     data.customEqPresets.add(CustomEqPreset(name, List.of(store.eqGains)));
@@ -903,10 +903,17 @@ class _AudioLabPageState extends State<AudioLabPage> {
               _soda30StatRow(context, '当前预设', store.eqPreset),
               _soda30StatRow(context, '五段增益',
                   store.eqGains.map((g) => g.toStringAsFixed(0)).join(' / ')),
-              _soda30StatRow(context, '均衡器', store.eqEnabled ? '已开启' : '已关闭'),
-              if (!Platform.isAndroid)
+              _soda30StatRow(
+                  context,
+                  '均衡器',
+                  !sodaEqSupported
+                      ? 'Windows 上不可用'
+                      : store.eqEnabled
+                          ? '已开启'
+                          : '已关闭'),
+              if (!sodaEqSupported)
                 Text(
-                  '当前平台的播放器不支持均衡器效果，增益会保存但不生效；安卓上即时生效。',
+                  'Windows 上均衡器不可用，预设和增益只保存、不生效；安卓上即时生效。',
                   style: TextStyle(
                     fontSize: 12,
                     height: 1.45,
@@ -955,9 +962,10 @@ class _AudioLabPageState extends State<AudioLabPage> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       IconButton(
-                        tooltip: '应用',
+                        tooltip: sodaEqSupported ? '应用' : 'Windows 上不可用',
                         icon: const Icon(CupertinoIcons.play_fill, size: 18),
-                        onPressed: () => _applyPreset(preset),
+                        onPressed:
+                            sodaEqSupported ? () => _applyPreset(preset) : null,
                       ),
                       IconButton(
                         tooltip: '导出',
@@ -1040,6 +1048,12 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
   bool downloadedOnly = false;
   bool selecting = false;
   final Set<String> selectedIds = {};
+
+  // Batch download progress.
+  bool _batchRunning = false;
+  bool _batchCancel = false;
+  int _batchDone = 0;
+  int _batchTotal = 0;
   final data = Soda30Data.instance;
 
   Store get store => widget.store;
@@ -1118,17 +1132,47 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
   }
 
   Future<void> _batchDownload() async {
+    if (_batchRunning) return;
     final songs = _all.where((s) => selectedIds.contains(s.id)).toList();
+    if (songs.isEmpty) return;
     setState(() {
-      selecting = false;
-      selectedIds.clear();
+      _batchRunning = true;
+      _batchCancel = false;
+      _batchDone = 0;
+      _batchTotal = songs.length;
     });
     var done = 0;
+    var failed = 0;
     for (final song in songs) {
-      final path = await player.downloadSong(song);
-      if (path != null) done++;
+      if (_batchCancel) break;
+      try {
+        final path = await player.downloadSong(song);
+        if (path != null) {
+          done++;
+        } else {
+          failed++;
+        }
+      } catch (_) {
+        failed++;
+      }
+      if (mounted) setState(() => _batchDone = done + failed);
     }
-    if (mounted) toast(context, '已下载 $done / ${songs.length} 首');
+    final cancelled = _batchCancel;
+    if (mounted) {
+      setState(() {
+        _batchRunning = false;
+        selecting = false;
+        selectedIds.clear();
+      });
+      toast(
+        context,
+        cancelled
+            ? '已取消批量下载，已下载 $done 首'
+            : failed == 0
+                ? '已下载 $done / ${songs.length} 首'
+                : '已下载 $done 首，$failed 首失败',
+      );
+    }
   }
 
   Future<void> _createRule() async {
@@ -1380,19 +1424,33 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
                           title: '已选 ${selectedIds.length} 首 · 加入我喜欢',
                           icon: CupertinoIcons.heart_fill,
                           selected: selectedIds.isNotEmpty,
-                          onTap: selectedIds.isEmpty ? () {} : _batchLike,
+                          onTap: selectedIds.isEmpty || _batchRunning
+                              ? null
+                              : _batchLike,
                         ),
                         SodaChip(
                           title: '加入歌单',
                           icon: CupertinoIcons.music_note_list,
-                          onTap:
-                              selectedIds.isEmpty ? () {} : _batchAddToPlaylist,
+                          onTap: selectedIds.isEmpty || _batchRunning
+                              ? null
+                              : _batchAddToPlaylist,
                         ),
                         SodaChip(
-                          title: '批量下载',
+                          title: _batchRunning
+                              ? '下载中 $_batchDone/$_batchTotal'
+                              : '批量下载',
                           icon: CupertinoIcons.arrow_down_circle_fill,
-                          onTap: selectedIds.isEmpty ? () {} : _batchDownload,
+                          selected: _batchRunning,
+                          onTap: selectedIds.isEmpty || _batchRunning
+                              ? null
+                              : _batchDownload,
                         ),
+                        if (_batchRunning)
+                          SodaChip(
+                            title: '取消下载',
+                            icon: CupertinoIcons.xmark_circle,
+                            onTap: () => setState(() => _batchCancel = true),
+                          ),
                       ],
                     ),
                   ),
@@ -1879,13 +1937,12 @@ class _SodaNowPageState extends State<SodaNowPage> {
                   Expanded(
                     child: QuickAction(
                       title: '封面流',
-                      detail: '收藏专辑、歌单与最近',
+                      detail: '关注歌手、收藏专辑、歌单与最近',
                       icon: CupertinoIcons.square_stack_3d_up_fill,
-                      onTap: () =>
-                          open(CoverFlowPage(
-                            store: store,
-                            player: player,
-                            initialMode: CoverFlowMode.library)),
+                      onTap: () => open(CoverFlowPage(
+                          store: store,
+                          player: player,
+                          initialMode: CoverFlowMode.library)),
                     ),
                   ),
                 ],

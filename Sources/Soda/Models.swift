@@ -113,11 +113,24 @@ struct Playlist: Identifiable, Codable, Equatable {
     /// Songs the source listed but import could not read; only set
     /// on a freshly imported playlist, nil for stored ones.
     var importDropped: Int? = nil
-    enum CodingKeys: String, CodingKey { case id, name, songs, coverFile, importDropped }
+    /// Creator / description / creation time (milliseconds) when
+    /// the source carried them; absent in older stores and in
+    /// playlists created on this phone.
+    var creator: String? = nil
+    var description: String? = nil
+    var createdAt: Int? = nil
+    enum CodingKeys: String, CodingKey {
+        case id, name, songs, coverFile, importDropped
+        case creator, description, createdAt
+    }
     init(id: String = UUID().uuidString, name: String, songs: [Song] = [],
-         coverFile: String? = nil, importDropped: Int? = nil) {
+         coverFile: String? = nil, importDropped: Int? = nil,
+         creator: String? = nil, description: String? = nil,
+         createdAt: Int? = nil) {
         self.id = id; self.name = name; self.songs = songs
         self.coverFile = coverFile; self.importDropped = importDropped
+        self.creator = creator; self.description = description
+        self.createdAt = createdAt
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -126,6 +139,9 @@ struct Playlist: Identifiable, Codable, Equatable {
         songs = try c.decodeIfPresent([Song].self, forKey: .songs) ?? []
         coverFile = try c.decodeIfPresent(String.self, forKey: .coverFile)
         importDropped = try c.decodeIfPresent(Int.self, forKey: .importDropped)
+        creator = try c.decodeIfPresent(String.self, forKey: .creator)
+        description = try c.decodeIfPresent(String.self, forKey: .description)
+        createdAt = try c.decodeIfPresent(Int.self, forKey: .createdAt)
     }
 }
 
@@ -153,15 +169,31 @@ enum Quality: String, CaseIterable, Identifiable {
 }
 
 // Codable so a favourited artist / album survives relaunch in
-// the library store; the fields are all plain values.
+// the library store; the fields are all plain values. The
+// trailing fields are optional with defaults, so stores written
+// before they existed still decode (synthesized decoding reads
+// optionals with decodeIfPresent) and old call sites compile.
 struct ArtistHit: Identifiable, Equatable, Codable {
     var id: String; var name: String; var cover: String?; var detail: String
+    /// Other names the source lists for this artist, when it
+    /// carries any; never invented.
+    var alias: String? = nil
+    /// Short biography from the source, when it carries one.
+    var bio: String? = nil
 }
 struct AlbumHit: Identifiable, Equatable, Codable {
     var id: String; var name: String; var artist: String; var cover: String?; var detail: String
+    /// Release time in milliseconds, when the source carries it.
+    var publishTime: Int? = nil
+    /// Album kind as the source names it, when it carries one.
+    var type: String? = nil
 }
 struct PlaylistHit: Identifiable, Equatable, Codable {
     var id: String; var name: String; var cover: String?; var detail: String
+    var creator: String? = nil
+    var description: String? = nil
+    /// Creation time in milliseconds, when the source carries it.
+    var createdAt: Int? = nil
 }
 struct SongComment: Identifiable, Equatable {
     var id: String; var nickname: String; var avatar: String?

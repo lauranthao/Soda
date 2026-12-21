@@ -56,6 +56,8 @@ class AlbumItem {
     this.artist = '',
     this.cover,
     required this.line,
+    this.type,
+    this.year,
   });
 
   final String id;
@@ -64,12 +66,27 @@ class AlbumItem {
   final String? cover;
   final Line line;
 
+  /// Release kind as the catalog reports it (专辑 / EP / Single …),
+  /// null when the source row carries no type. Shelves only split
+  /// EP·单曲 out when this is actually present.
+  final String? type;
+
+  /// Release year when the source row carries a publish time.
+  final int? year;
+
+  bool get isEpOrSingle {
+    final t = (type ?? '').toLowerCase();
+    return t.contains('ep') || t.contains('single') || t.contains('单曲');
+  }
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
         'artist': artist,
         'cover': cover,
         'line': line.name,
+        'type': type,
+        'year': year,
       };
 
   factory AlbumItem.fromJson(Map<String, dynamic> j) => AlbumItem(
@@ -79,6 +96,10 @@ class AlbumItem {
         cover: j['cover'] as String?,
         line: Line.values
             .firstWhere((e) => e.name == j['line'], orElse: () => Line.one),
+        type: j['type'] is String && (j['type'] as String).isNotEmpty
+            ? j['type'] as String
+            : null,
+        year: (j['year'] as num?)?.toInt(),
       );
 }
 
@@ -131,6 +152,14 @@ class SearchBundle {
   final List<PlaylistItem> playlists;
 }
 
+/// Roam outcome: the songs plus whether they were seeded by the
+/// user's own listening (true) or are the chart fallback (false).
+class RoamResult {
+  const RoamResult({required this.songs, required this.seeded});
+  final List<Song> songs;
+  final bool seeded;
+}
+
 class ApiExtra {
   // --------------------------- grouped search ---------------------------
 
@@ -146,7 +175,15 @@ class ApiExtra {
           return empty;
         });
     final parts = await Future.wait<Object>([
-      guard(Api.search(kw), <Song>[]),
+      // Songs count as failed only when every line failed;
+      // Api.search alone swallows per-line failures.
+      Api.searchTracked(kw).then((r) {
+        if (r.$2) failures++;
+        return r.$1;
+      }).catchError((_) {
+        failures++;
+        return <Song>[];
+      }),
       guard(_wyArtists(kw), <ArtistItem>[]),
       guard(_wyAlbums(kw), <AlbumItem>[]),
       guard(_wyPlaylists(kw), <PlaylistItem>[]),
@@ -206,12 +243,18 @@ class ApiExtra {
                 .map((a) => Api._s(Api._m(a)['name']))
                 .join(' / ');
           }
+          final publishMs = Api._i(item['publishTime']);
+          final type = Api._s(item['type']).trim();
           return AlbumItem(
             id: Api._s(item['id']),
             name: Api._s(item['name']),
             artist: artist,
             cover: pic.isEmpty ? null : pic,
             line: Line.one,
+            type: type.isEmpty ? null : type,
+            year: publishMs > 0
+                ? DateTime.fromMillisecondsSinceEpoch(publishMs).year
+                : null,
           );
         })
         .where((a) => a.id.isNotEmpty && a.name.isNotEmpty)
@@ -502,7 +545,74 @@ class ApiExtra {
     }
   }
 
+  /// Playlists related to the one being viewed: searched by the
+  /// artist who shows up most in it, and by its own name. The
+  /// playlist itself is excluded; results are de-duplicated.
+  static Future<List<PlaylistItem>> relatedPlaylists({
+    required String name,
+    String artist = '',
+    String excludeId = '',
+  }) async {
+    final queries = <String>[
+      if (artist.trim().isNotEmpty) artist.trim(),
+      if (name.trim().isNotEmpty && name.trim() != artist.trim()) name.trim(),
+    ];
+    if (queries.isEmpty) return const [];
+    final found = await Future.wait([
+      for (final q in queries)
+        _wyPlaylists(q).catchError((_) => <PlaylistItem>[]),
+    ]);
+    final seen = <String>{};
+    final out = <PlaylistItem>[];
+    for (final list in found) {
+      for (final item in list) {
+        if (item.id == excludeId || !seen.add(item.id)) continue;
+        out.add(item);
+        if (out.length >= 12) return out;
+      }
+    }
+    return out;
+  }
+
   // -------------------------------- roam --------------------------------
+
+  /// Roam feed seeded by the user's own listening: songs by the
+  /// artists in [seeds] (recent + liked), excluding the seed
+  /// songs themselves. With no seeds — or when the seeded search
+  /// comes back empty — it falls back to the chart feed and says
+  /// so through [RoamResult.seeded], so the page copy stays true.
+  static Future<RoamResult> roamSeeded(List<Song> seeds) async {
+    final artists = <String>[];
+    for (final song in seeds) {
+      final artist = song.artist.split('/').first.trim();
+      if (artist.isEmpty || artists.contains(artist)) continue;
+      artists.add(artist);
+      if (artists.length >= 3) break;
+    }
+    if (artists.isNotEmpty) {
+      final seedIds = seeds.map((s) => s.id).toSet();
+      final found = await Future.wait([
+        for (final artist in artists)
+          Api.search(artist).catchError((_) => <Song>[]),
+      ]);
+      final seen = <String>{};
+      final songs = <Song>[];
+      for (final list in found) {
+        for (final song in list) {
+          if (seedIds.contains(song.id) || !seen.add(song.id)) continue;
+          songs.add(song);
+        }
+      }
+      if (songs.isNotEmpty) {
+        return RoamResult(
+          songs: (songs..shuffle()).take(30).toList(),
+          seeded: true,
+        );
+      }
+    }
+    final fallback = await roam();
+    return RoamResult(songs: fallback, seeded: false);
+  }
 
   /// Recommended / roam feed from line one's anonymous endpoints.
   /// Returns an empty list when every source fails.

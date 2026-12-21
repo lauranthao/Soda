@@ -44,6 +44,10 @@ struct SodaLyricInterlude: Equatable {
 struct SodaLyrics: Equatable {
     var lines: [SodaLyricLine] = []
     var isInstrumental = false
+    /// The request itself failed (network / service), as opposed
+    /// to the service answering with no lyrics. The player page
+    /// shows a retry for this and plain "暂无歌词" otherwise.
+    var loadFailed = false
 
     var isEmpty: Bool { lines.isEmpty }
 

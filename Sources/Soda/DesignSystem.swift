@@ -127,6 +127,9 @@ struct DetailHero<Actions: View>: View {
     var subtitle: String? = nil
     var metadata: String? = nil
     var circular = false
+    /// When set, the subtitle is a button (album page: tap the
+    /// artist name to open the artist page).
+    var onSubtitleTap: (() -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     var body: some View {
         VStack(spacing: 0) {
@@ -152,9 +155,26 @@ struct DetailHero<Actions: View>: View {
                     .multilineTextAlignment(.center).lineLimit(2)
                     .padding(.top, 24).padding(.horizontal, SodaLayout.inset)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
-                        .lineLimit(1).padding(.top, 8)
+                    if let onSubtitleTap {
+                        Button(action: onSubtitleTap) {
+                            HStack(spacing: 3) {
+                                Text(subtitle).font(.subheadline)
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(sodaColor)
+                            .frame(minHeight: SodaLayout.touchTarget)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                         .padding(.horizontal, SodaLayout.inset)
+                        .accessibilityLabel("打开歌手 \(subtitle)")
+                    } else {
+                        Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                            .lineLimit(1).padding(.top, 8)
+                            .padding(.horizontal, SodaLayout.inset)
+                    }
                 }
                 if let metadata, !metadata.isEmpty {
                     Text(metadata).font(.footnote.weight(.semibold)).tracking(0.2)

@@ -334,6 +334,8 @@ struct PlayerView: View {
     @State private var showPoster = false
     @State private var showRingtone = false
     @State private var editingQueue = false
+    @State private var showClearQueueConfirm = false
+    @State private var queueMessage: String?
     @State private var resolvingArtist = false
     @State private var artistMessage: String?
     @State private var comments: [SongComment] = []
@@ -439,6 +441,21 @@ struct PlayerView: View {
                                            set: { if !$0 { artistMessage = nil } })) {
             Button("好") { artistMessage = nil }
         } message: { Text(artistMessage ?? "") }
+        .alert("提示", isPresented: Binding(get: { queueMessage != nil },
+                                           set: { if !$0 { queueMessage = nil } })) {
+            Button("好") { queueMessage = nil }
+        } message: { Text(queueMessage ?? "") }
+        .confirmationDialog("清空播放队列？",
+                            isPresented: $showClearQueueConfirm,
+                            titleVisibility: .visible) {
+            Button("清空队列", role: .destructive) {
+                player.clearQueue()
+                editingQueue = false
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("正在播放的这首会保留，其他歌曲会从队列移除。")
+        }
         .onChange(of: player.current?.id) { _ in
             scrubbing = nil
             registerControlsActivity()
@@ -487,6 +504,17 @@ struct PlayerView: View {
         ZStack {
             if styled {
                 styledBackdrop(size: size)
+                // The five styled pages keep their own backdrop
+                // but take a light wash of the cover's average
+                // colour, so the page still follows the artwork.
+                // Same cached colour the classic backdrop uses.
+                LinearGradient(
+                    colors: [(coverBackdropColour ?? .clear)
+                                .opacity(coverBackdropColour == nil
+                                         ? 0 : 0.20),
+                             Color.clear],
+                    startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
             } else {
             ThemeBackdrop()
                 .frame(width: size.width, height: size.height)
@@ -507,6 +535,18 @@ struct PlayerView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.55),
                    value: player.current?.id)
         .accessibilityHidden(true)
+        // Load the cover colour for every style, not only the
+        // classic backdrop that used to own this task.
+        .task(id: player.current?.id) {
+            guard let song = player.current else { return }
+            if let colour = await CoverFlowColourCache.shared
+                .colour(for: song), player.current?.id == song.id {
+                withAnimation(reduceMotion ? nil
+                              : .easeInOut(duration: 0.6)) {
+                    coverBackdropColour = colour
+                }
+            }
+        }
     }
 
     /// Dynamic cover backdrop: the artwork itself, heavily
@@ -819,6 +859,19 @@ struct PlayerView: View {
             } else if player.lyricsLoading {
                 ProgressView().controlSize(.small).tint(.white)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if player.lyrics.loadFailed {
+                VStack(spacing: 12) {
+                    Text("歌词加载失败")
+                        .foregroundStyle(.white.opacity(0.7))
+                    Button("重试") { player.retryLyrics() }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20).padding(.vertical, 9)
+                        .background(onDarkGlassFill, in: Capsule())
+                        .overlay(Capsule().strokeBorder(glassRim,
+                                                        lineWidth: 0.5))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text("暂无歌词")
                     .foregroundStyle(.white.opacity(0.45))
@@ -867,16 +920,37 @@ struct PlayerView: View {
                     .font(.title3.bold()).tracking(-0.4)
                     .foregroundStyle(.white)
                 Spacer()
+                if player.queue.count > 1 {
+                    Button("清空队列") { showClearQueueConfirm = true }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
                 Button(editingQueue ? "完成" : "编辑队列") { editingQueue.toggle() }
                     .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
             }
             if editingQueue {
                 List {
-                    ForEach(player.queue) { song in queueRow(song, accent: accent) }
-                        .onMove { player.moveQueue(from: $0, to: $1) }
-                        .onDelete { player.removeFromQueue(at: $0) }
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
+                    // Offset identity: the same song can sit in
+                    // the queue twice, and song-id identity made
+                    // those rows collide.
+                    ForEach(Array(player.queue.enumerated()),
+                            id: \.offset) { _, song in
+                        queueRow(song, accent: accent)
+                    }
+                    .onMove { player.moveQueue(from: $0, to: $1) }
+                    .onDelete { offsets in
+                        // Deleting the playing song used to do
+                        // nothing silently; say why instead.
+                        if offsets.contains(where: {
+                            player.queue.indices.contains($0)
+                                && player.queue[$0].id == player.current?.id
+                        }) {
+                            queueMessage = "正在播放的歌曲不能从队列删除，先切到下一首再删。"
+                        }
+                        player.removeFromQueue(at: offsets)
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -885,7 +959,8 @@ struct PlayerView: View {
             } else {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(spacing: 0) {
-                        ForEach(player.queue) { song in
+                        ForEach(Array(player.queue.enumerated()),
+                                id: \.offset) { _, song in
                             queueRow(song, accent: accent)
                         }
                     }
@@ -1498,6 +1573,20 @@ struct PlayerView: View {
                 } else if player.lyricsLoading {
                     ProgressView().controlSize(.small).tint(styledInk)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if player.lyrics.loadFailed {
+                    VStack(spacing: 12) {
+                        Text("歌词加载失败")
+                            .font(.system(size: 15,
+                                          design: styledSerif ? .serif : .default))
+                            .foregroundStyle(styledInk.opacity(0.7))
+                        Button("重试") { player.retryLyrics() }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(styledInk)
+                            .padding(.horizontal, 20).padding(.vertical, 9)
+                            .background(Color.white.opacity(0.12),
+                                        in: Capsule())
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     Text("暂无歌词")
                         .font(.system(size: 15,

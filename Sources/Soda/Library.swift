@@ -151,6 +151,15 @@ final class Library: ObservableObject {
         playlists.insert(Playlist(name: name, songs: songs), at: 0); save()
         SodaEventStore.shared.record(.playlistCreated, detail: name, source: "library")
     }
+    /// Keep creator / description / creation time from an
+    /// imported or collected playlist instead of dropping them.
+    func addPlaylist(_ playlist: Playlist) {
+        var stored = playlist
+        stored.id = UUID().uuidString
+        stored.importDropped = nil
+        playlists.insert(stored, at: 0); save()
+        SodaEventStore.shared.record(.playlistCreated, detail: stored.name, source: "library")
+    }
     func addToPlaylist(_ id: String, song: Song) {
         guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
         if !playlists[i].songs.contains(where: { $0.id == song.id }) {
