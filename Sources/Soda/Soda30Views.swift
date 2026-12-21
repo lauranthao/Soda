@@ -1065,6 +1065,8 @@ struct SodaMoodDetailView: View {
     @State private var failed = false
     @State private var batch = 0
     @State private var switched: SodaMood?
+    @State private var loadGeneration = 0
+    @State private var loadTask: Task<Void, Never>?
 
     private var activeMood: SodaMood { return switched ?? mood }
 
@@ -1125,6 +1127,12 @@ struct SodaMoodDetailView: View {
             }
         }
         .onAppear { if items.isEmpty { load() } }
+        .onDisappear {
+            loadGeneration += 1
+            loadTask?.cancel()
+            loadTask = nil
+            loading = false
+        }
     }
 
     private func applyFeedback() {
@@ -1132,11 +1140,21 @@ struct SodaMoodDetailView: View {
     }
 
     private func load() {
-        guard !loading else { return }
+        // A newly selected mood supersedes the previous request;
+        // never let the earlier mood overwrite the visible page.
+        loadGeneration += 1
+        let generation = loadGeneration
+        let current = activeMood
+        loadTask?.cancel()
         loading = true
         failed = false
-        let current = activeMood
-        Task { @MainActor in
+        loadTask = Task { @MainActor in
+            defer {
+                if generation == loadGeneration {
+                    loading = false
+                    loadTask = nil
+                }
+            }
             let all = SodaLibraryLogic.allSongs(
                 liked: library.liked, recent: library.recent,
                 downloads: library.downloads, playlists: library.playlists,
@@ -1146,10 +1164,12 @@ struct SodaMoodDetailView: View {
             }
             for term in current.searchTerms {
                 let page = await SearchService.searchPage(term, page: batch % 4)
+                guard !Task.isCancelled, generation == loadGeneration else { return }
                 collected += page.songs.map {
                     RoamItem(song: $0, reason: "按「\(current.title)」找到")
                 }
             }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             var seen = Set<String>()
             let unique = collected.filter { seen.insert($0.song.id).inserted }
             items = SodaRecommender.ranked(
@@ -1158,7 +1178,6 @@ struct SodaMoodDetailView: View {
                 limit: 50, artistCap: 3)
             applyFeedback()
             failed = items.isEmpty
-            loading = false
         }
     }
 }
