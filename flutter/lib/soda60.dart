@@ -448,7 +448,48 @@ void soda60OpenLibraryItem(
       initialSongs: item.songs ?? const [],
     );
   }
-  Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+  // Coda-inspired cover-to-detail transition: the selected cover
+  // should feel like it turns into the album / artist / playlist page,
+  // rather than navigating with an unrelated default slide.
+  HapticFeedback.selectionClick();
+  Navigator.of(context).push(PageRouteBuilder<void>(
+    transitionDuration: const Duration(milliseconds: 420),
+    reverseTransitionDuration: const Duration(milliseconds: 320),
+    pageBuilder: (context, animation, secondaryAnimation) => page,
+    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+      final reduceMotion = MediaQuery.disableAnimationsOf(context);
+      if (reduceMotion) {
+        return FadeTransition(opacity: animation, child: child);
+      }
+      final eased = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+      return AnimatedBuilder(
+        animation: eased,
+        child: child,
+        builder: (context, child) {
+          final progress = eased.value;
+          final matrix = Matrix4.identity()
+            ..setEntry(3, 2, 0.0014)
+            ..rotateY((1 - progress) * -0.24);
+          return Opacity(
+            opacity: progress.clamp(0.0, 1.0),
+            child: Transform(
+              alignment: Alignment.centerLeft,
+              transform: matrix,
+              child: Transform.scale(
+                scale: 0.965 + (0.035 * progress),
+                alignment: Alignment.centerLeft,
+                child: child,
+              ),
+            ),
+          );
+        },
+      );
+    },
+  ));
 }
 
 /// Loads a library item's songs for "play all" without opening
