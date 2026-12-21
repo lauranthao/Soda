@@ -1090,13 +1090,13 @@ struct LibraryCoverFlowView: View {
             .tint(sodaColor)
         }
         .onAppear {
-            SodaOrientationController.enterCoverFlow()
+            SodaOrientationController.enterCoverFlow(token: orientationToken)
             offset = min(savedOffsets[category] ?? 0,
                          Double(max(items.count - 1, 0)))
         }
         .onDisappear {
             persistPosition()
-            SodaOrientationController.leaveCoverFlow()
+            SodaOrientationController.leaveCoverFlow(token: orientationToken)
         }
         .onChange(of: category) { newValue in
             offset = min(savedOffsets[newValue] ?? 0,
