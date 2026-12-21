@@ -124,10 +124,17 @@ struct SearchView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .onChange(of: keyword) { _ in
+                // Clearing the field is an explicit reset, not a
+                // query worth debouncing. Invalidate old requests now
+                // so stale results disappear immediately.
+                debounceTask?.cancel()
+                if keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    runSearch()
+                    return
+                }
                 // One cancellable debounce: fast typing cancels
                 // the pending search instead of stacking sleeps
                 // that only the generation check would discard.
-                debounceTask?.cancel()
                 generation += 1
                 let gen = generation
                 debounceTask = Task {
