@@ -502,6 +502,8 @@ struct SodaRadioView: View {
     @State private var loading = false
     @State private var batch = 0
     @State private var message: String?
+    @State private var stationTask: Task<Void, Never>?
+    @State private var stationGeneration = 0
 
     private let styles = ["流行", "摇滚", "民谣", "电子", "爵士", "古典", "说唱", "轻音乐"]
 
@@ -730,14 +732,21 @@ struct SodaRadioView: View {
     private func start(name: String, kind: StationKind,
                        candidates: @escaping () async -> [Song]) {
         guard !loading else { return }
+        stationGeneration += 1
+        let generation = stationGeneration
+        stationTask?.cancel()
         loading = true
         message = nil
-        Task { @MainActor in
+        stationTask = Task { @MainActor in
+            let fetched = await candidates()
+            guard !Task.isCancelled, generation == stationGeneration else { return }
             let songs = SodaRecommender.rankedSongs(
                 feedbackStore.feedback.filterSongs(
-                    Soda30Logic.deduped(await candidates()), now: Date()),
+                    Soda30Logic.deduped(fetched), now: Date()),
                 library: library, artistCap: kind.artistCap)
+            guard !Task.isCancelled, generation == stationGeneration else { return }
             loading = false
+            stationTask = nil
             guard let first = songs.first else {
                 message = "这个电台暂时没找着歌，先播几首再来。"
                 return
@@ -760,14 +769,21 @@ struct SodaRadioView: View {
     private func regenerate() {
         guard let name = stationName, !loading else { return }
         batch += 1
+        stationGeneration += 1
+        let generation = stationGeneration
+        let kind = stationKind
+        stationTask?.cancel()
         loading = true
-        Task { @MainActor in
+        stationTask = Task { @MainActor in
+            let fetched = await candidates(for: kind)
+            guard !Task.isCancelled, generation == stationGeneration else { return }
             let songs = SodaRecommender.rankedSongs(
                 feedbackStore.feedback.filterSongs(
-                    Soda30Logic.deduped(
-                        await candidates(for: stationKind)), now: Date()),
-                library: library, artistCap: stationKind.artistCap)
+                    Soda30Logic.deduped(fetched), now: Date()),
+                library: library, artistCap: kind.artistCap)
+            guard !Task.isCancelled, generation == stationGeneration else { return }
             loading = false
+            stationTask = nil
             guard let first = songs.first else {
                 message = "没找着新歌，电台继续播现在的。"
                 return
@@ -782,6 +798,10 @@ struct SodaRadioView: View {
     }
 
     private func exitStation() {
+        stationGeneration += 1
+        stationTask?.cancel()
+        stationTask = nil
+        loading = false
         stationName = nil
         if let savedCurrent {
             player.play(savedCurrent, in: savedQueue.isEmpty ? [savedCurrent] : savedQueue)
@@ -802,23 +822,35 @@ struct SodaRadioView: View {
                 currentIndex: index, queueCount: player.queue.count)
         else { return }
         loading = true
-        Task { @MainActor in
+        stationGeneration += 1
+        let generation = stationGeneration
+        let currentID = current.id
+        let kind = stationKind
+        stationTask?.cancel()
+        stationTask = Task { @MainActor in
             batch += 1
+            let fetched = await candidates(for: kind)
+            guard !Task.isCancelled, generation == stationGeneration,
+                  stationName != nil, player.current?.id == currentID else { return }
             let songs = SodaRecommender.rankedSongs(
                 feedbackStore.feedback.filterSongs(
-                    Soda30Logic.deduped(
-                        await candidates(for: stationKind)), now: Date()),
+                    Soda30Logic.deduped(fetched), now: Date()),
                 library: library,
                 queueIDs: Set(player.queue.map(\.id)),
-                artistCap: stationKind.artistCap)
+                artistCap: kind.artistCap)
+            guard !Task.isCancelled, generation == stationGeneration,
+                  player.current?.id == currentID,
+                  let updatedIndex = player.queue.firstIndex(where: { $0.id == currentID })
+            else { return }
             // Keep a finite window: drop already-played songs
             // before the current one, then top up.
-            let played = Array(player.queue.prefix(index))
-            let remaining = Array(player.queue.dropFirst(index))
+            let played = Array(player.queue.prefix(updatedIndex))
+            let remaining = Array(player.queue.dropFirst(updatedIndex))
             let topped = SodaRadioLogic.refill(queue: remaining, candidates: songs)
             player.setQueue(Array(played.suffix(5)) + topped,
                             source: "radio")
             loading = false
+            stationTask = nil
         }
     }
 
