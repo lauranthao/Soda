@@ -7917,7 +7917,55 @@ class _PlayerPageState extends State<PlayerPage> {
         final player = widget.player;
         final song = player.current;
         if (song == null) {
-          return const Scaffold(body: Center(child: Text('还没有播放歌曲')));
+          return Scaffold(
+            body: SodaBackground(
+              child: SafeArea(
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(SodaLayout.xl),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 88,
+                          height: 88,
+                          decoration: BoxDecoration(
+                            color: context.sodaAccentSoft,
+                            borderRadius: BorderRadius.circular(28),
+                          ),
+                          child: Icon(
+                            CupertinoIcons.music_note_list,
+                            size: 38,
+                            color: context.sodaAccent,
+                          ),
+                        ),
+                        const SizedBox(height: SodaLayout.xl),
+                        Text(
+                          '暂时没有正在播放的歌曲',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: SodaLayout.sm),
+                        Text(
+                          '从搜索、漫游或资料库选择一首歌，Soda 就会在这里继续播放。',
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                              ),
+                        ),
+                        const SizedBox(height: SodaLayout.xl),
+                        FilledButton.icon(
+                          onPressed: () => Navigator.of(context).maybePop(),
+                          icon: const Icon(CupertinoIcons.chevron_left),
+                          label: const Text('返回 Soda'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
         }
         return CallbackShortcuts(
           // Windows keyboard for the player: space toggles,
