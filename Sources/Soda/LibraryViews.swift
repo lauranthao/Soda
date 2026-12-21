@@ -1103,6 +1103,8 @@ struct ImportView: View {
     @State private var busy = false
     @State private var message: String?
     @State private var imported: String?
+    @State private var importTask: Task<Void, Never>?
+    @State private var importGeneration = 0
     var body: some View {
         NavigationStack {
             Form {
@@ -1119,17 +1121,39 @@ struct ImportView: View {
                 SodaButton(title: busy ? "导入中…" : "一键导入",
                            icon: "square.and.arrow.down",
                            kind: .primary, isLoading: busy) {
+                    guard !busy else { return }
+                    importGeneration += 1
+                    let generation = importGeneration
+                    let sourceText = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     busy = true
-                    Task {
+                    message = nil
+                    imported = nil
+                    importTask?.cancel()
+                    importTask = Task { @MainActor in
+                        defer {
+                            if generation == importGeneration {
+                                busy = false
+                                importTask = nil
+                            }
+                        }
                         do {
-                            let playlist = try await SearchService.importPlaylist(text)
+                            let playlist = try await SearchService.importPlaylist(sourceText)
+                            guard !Task.isCancelled,
+                                  generation == importGeneration else { return }
+                            guard !playlist.songs.isEmpty else {
+                                message = "没有导入到歌曲，请检查歌单链接或文本格式后重试。"
+                                return
+                            }
                             library.addPlaylist(playlist)
                             let dropped = playlist.importDropped ?? 0
                             imported = dropped > 0
                                 ? "已导入「\(playlist.name)」\(playlist.songs.count) 首，有 \(dropped) 首没读进来。"
                                 : "已导入「\(playlist.name)」\(playlist.songs.count) 首。"
-                        } catch { message = error.localizedDescription }
-                        busy = false
+                        } catch {
+                            guard !Task.isCancelled,
+                                  generation == importGeneration else { return }
+                            message = error.localizedDescription
+                        }
                     }
                 }
                 .disabled(busy || !SodaSearchField.isSearchable(text))
@@ -1139,6 +1163,12 @@ struct ImportView: View {
             .themeBackground()
             .navigationTitle("导入歌单")
             .interactiveDismissDisabled(busy)
+            .onDisappear {
+                importGeneration += 1
+                importTask?.cancel()
+                importTask = nil
+                busy = false
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(busy ? "导入中…" : "取消") { dismiss() }
