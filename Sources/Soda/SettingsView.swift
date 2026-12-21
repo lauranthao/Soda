@@ -160,6 +160,9 @@ struct SettingsView: View {
     @State private var availableUpdate: SodaUpdate?
     @State private var updatingSource = false
     @State private var checkingLines = false
+    @State private var updateTask: Task<Void, Never>?
+    @State private var sourceTask: Task<Void, Never>?
+    @State private var lineTask: Task<Void, Never>?
     @State private var lineResults: [NativeLine: NativeLineProbeResult] = [:]
     @State private var lastSourceUpdate: Date? = NativeSourceProvider.lastConfigurationUpdate
     @State private var sourceConfig: NativeSourceConfig = .current
@@ -556,6 +559,17 @@ struct SettingsView: View {
                 .themeCardRow()
             }
             .themeBackground()
+            .onDisappear {
+                updateTask?.cancel()
+                updateTask = nil
+                sourceTask?.cancel()
+                sourceTask = nil
+                lineTask?.cancel()
+                lineTask = nil
+                checkingUpdate = false
+                updatingSource = false
+                checkingLines = false
+            }
             .tint(sodaMuted)
             .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: expandedSections)
             .sheet(isPresented: $showExportShare) {
@@ -607,50 +621,69 @@ struct SettingsView: View {
     }
     private func checkForUpdate() {
         checkingUpdate = true
-        Task {
+        updateTask?.cancel()
+        updateTask = Task {
             do {
                 if let update = try await SodaUpdateChecker.check() {
+                    guard !Task.isCancelled else { return }
                     availableUpdate = update
                 } else {
+                    guard !Task.isCancelled else { return }
                     availableUpdate = nil
                     message = "已是最新版（\(SodaUpdateChecker.currentVersion) build \(SodaUpdateChecker.currentBuild)）。"
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 message = "检查更新失败：\(error.localizedDescription)"
             }
+            guard !Task.isCancelled else { return }
             checkingUpdate = false
+            updateTask = nil
         }
     }
     private func updateSource() {
         updatingSource = true
-        Task {
+        sourceTask?.cancel()
+        sourceTask = Task {
             do {
                 let update = try await NativeSourceProvider.refreshConfiguration()
+                guard !Task.isCancelled else { return }
                 lastSourceUpdate = update.updatedAt
                 sourceConfig = update.config
                 message = "已更新到配置 v\(update.config.version)，线路 \(update.lines.count) 条，匹配容差 \(update.config.matchTier1Seconds)/\(update.config.matchTier2Seconds) 秒"
                 updatingSource = false
+                sourceTask = nil
                 checkLines()
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 message = "更新失败：\(error.localizedDescription)"
             }
+            guard !Task.isCancelled else { return }
             updatingSource = false
+            sourceTask = nil
         }
     }
     private func checkLines() {
         checkingLines = true
         lineResults = [:]
-        Task {
+        lineTask?.cancel()
+        lineTask = Task {
             await withTaskGroup(of: NativeLineProbeResult.self) { group in
                 for line in NativeLine.allCases {
                     group.addTask { await NativeSourceProvider.probe(line: line) }
                 }
                 for await result in group {
+                    guard !Task.isCancelled else {
+                        group.cancelAll()
+                        return
+                    }
                     lineResults[result.line] = result
                 }
             }
+            guard !Task.isCancelled else { return }
             checkingLines = false
+            lineTask = nil
         }
     }
 }
