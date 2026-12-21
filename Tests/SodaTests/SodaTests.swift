@@ -80,6 +80,99 @@ final class NativeSourceConfigTests: XCTestCase {
     }
 }
 
+final class SameSongMatchingTests: XCTestCase {
+    func testFeaturingArtistsSplit() {
+        XCTAssertEqual(
+            NativeSourceProvider.splitArtists("周杰伦 feat. 温岚"),
+            ["周杰伦", "温岚"])
+        XCTAssertEqual(
+            NativeSourceProvider.splitArtists("A / B、C"),
+            ["A", "B", "C"])
+    }
+    func testDecoratedTitleMatchesPlainTitle() {
+        XCTAssertTrue(NativeSourceProvider.sameRecordingTitle(
+            candidate: "屋顶 (feat. 温岚)", want: "屋顶", artist: "周杰伦"))
+        XCTAssertTrue(NativeSourceProvider.sameRecordingTitle(
+            candidate: "江南 - Remastered", want: "江南", artist: "林俊杰"))
+        XCTAssertFalse(NativeSourceProvider.sameRecordingTitle(
+            candidate: "屋顶二", want: "屋顶", artist: "周杰伦"))
+    }
+    func testVersionMarkersDistinguishTakes() {
+        XCTAssertEqual(
+            NativeSourceProvider.versionMarkerSet("屋顶 (Live)"), ["live"])
+        XCTAssertTrue(
+            NativeSourceProvider.versionMarkerSet("屋顶").isEmpty)
+        XCTAssertEqual(
+            NativeSourceProvider.versionMarkerSet("江南 伴奏"), ["backing"])
+    }
+    func testDefaultsCarryCurrentLineConfig() {
+        XCTAssertEqual(NativeSourceConfig.defaults.version, 10)
+        XCTAssertEqual(
+            NativeSourceConfig.defaults.endpoints["parserWy"],
+            "https://{host}/music/wy.php")
+        XCTAssertEqual(
+            NativeSourceConfig.defaults.lists["crossOrder"],
+            ["wy", "tx", "kg", "kw"])
+    }
+}
+
+final class SmartAudioEngineTests: XCTestCase {
+    func testQualityLadderNeverExceedsPickedTier() {
+        XCTAssertEqual(
+            SmartAudioEngine.qualityLadder(from: .lossless),
+            [.lossless, .high, .standard])
+        XCTAssertEqual(
+            SmartAudioEngine.qualityLadder(from: .standard), [.standard])
+    }
+    func testRecoveryStepsDownAfterFirstAttempt() {
+        XCTAssertEqual(
+            SmartAudioEngine.recoveryQuality(picked: .master, attempt: 1),
+            .master)
+        XCTAssertEqual(
+            SmartAudioEngine.recoveryQuality(picked: .master, attempt: 3),
+            .lossless)
+        XCTAssertEqual(
+            SmartAudioEngine.recoveryQuality(picked: .high, attempt: 9),
+            .standard)
+    }
+    func testBufferAndStallPolicy() {
+        XCTAssertGreaterThan(
+            SmartAudioEngine.bufferSeconds(
+                quality: .master, recoveryAttempts: 0),
+            SmartAudioEngine.bufferSeconds(
+                quality: .standard, recoveryAttempts: 0))
+        XCTAssertLessThanOrEqual(
+            SmartAudioEngine.bufferSeconds(
+                quality: .master, recoveryAttempts: 9), 16)
+        XCTAssertLessThan(
+            SmartAudioEngine.stallThresholds(recoveryAttempts: 1).recover,
+            SmartAudioEngine.stallThresholds(recoveryAttempts: 0).recover)
+    }
+    func testPrefetchNeedsBufferHeadroom() {
+        XCTAssertTrue(SmartAudioEngine.shouldPrefetch(
+            remainingSeconds: 60, bufferedAheadSeconds: 20,
+            quality: .lossless))
+        XCTAssertFalse(SmartAudioEngine.shouldPrefetch(
+            remainingSeconds: 60, bufferedAheadSeconds: 5,
+            quality: .lossless))
+        XCTAssertFalse(SmartAudioEngine.shouldPrefetch(
+            remainingSeconds: 300, bufferedAheadSeconds: 60,
+            quality: .lossless))
+    }
+    func testLineHealthLearnsAndOrders() {
+        let store = LineHealthStore()
+        store.reset()
+        for _ in 0..<6 {
+            store.record(line: "wy", success: false, latencyMS: nil)
+            store.record(line: "tx", success: true, latencyMS: 400)
+        }
+        XCTAssertLessThan(store.score(line: "wy"), store.score(line: "tx"))
+        XCTAssertEqual(store.ordered(["wy", "tx"]).first, "tx")
+        XCTAssertEqual(store.score(line: "unknown"), 0.5)
+        store.reset()
+    }
+}
+
 final class LineConfigSignatureTests: XCTestCase {
     // Fixture signed with the publisher key; the signature is
     // public data, the private key is not in the repository.

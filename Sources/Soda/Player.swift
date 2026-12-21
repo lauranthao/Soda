@@ -171,21 +171,20 @@ final class Player: ObservableObject {
     }
     var effectiveVolume: Float {
         guard loudnessNormalize, let current else { return volume }
-        let gain: Float
-        switch current.platform {
-        case .netease: gain = 0.92
-        case .qq: gain = 1.0
-        case .kugou: gain = 0.95
-        case .qishui: gain = 0.90
-        case .bodian: gain = 0.95
-        case .kuwo: gain = 0.95
-        case .migu: gain = 0.95
-        case .spotify: gain = 1.0
-        case .youtube: gain = 1.0
-        case .local: gain = 1.0
-        }
-        return min(volume * gain, 1)
+        return min(volume * SmartAudioEngine.loudnessGain(
+            platform: current.platform), 1)
     }
+    /// Smart Audio Engine 2.0: adaptive quality fallback,
+    /// buffer depth, stall recovery and line-health learning.
+    /// On by default; off restores the plain fixed-tier path.
+    @Published var smartAudio = UserDefaults.standard.object(
+        forKey: "smartAudioEngine") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(smartAudio, forKey: "smartAudioEngine") }
+    }
+    /// Tier the current item actually resolved at. The picked
+    /// tier stays the ceiling in `quality`; a fallback start
+    /// records its lower tier here so cache names stay honest.
+    private(set) var activeQuality: Quality = .master
     func applyVolume() { av?.volume = effectiveVolume }
     // Sleep timer: either a deadline or stop after this song.
     @Published var sleepEndsAt: Date?
@@ -801,7 +800,8 @@ final class Player: ObservableObject {
     /// replays from disk once complete, and a network drop
     /// resumes from cached bytes instead of going silent.
     /// The returned loader must be retained by the caller.
-    private func makeItem(url: URL, song: Song, bypassCache: Bool = false) -> (item: AVPlayerItem, loader: StreamCacheLoader?) {
+    private func makeItem(url: URL, song: Song, bypassCache: Bool = false, tier: Quality? = nil) -> (item: AVPlayerItem, loader: StreamCacheLoader?) {
+        let tier = tier ?? activeQuality
         if url.isFileURL {
             return (AVPlayerItem(url: url), nil)
         }
@@ -809,14 +809,18 @@ final class Player: ObservableObject {
         // recovering from: a truncated stream marked complete
         // replayed and died at the same spot every attempt.
         if !bypassCache,
-           let cached = StreamCache.completeFile(songID: song.id, tier: quality.rawValue) {
+           let cached = StreamCache.completeFile(songID: song.id, tier: tier.rawValue) {
             return (AVPlayerItem(url: cached), nil)
         }
-        let loader = StreamCacheLoader(remoteURL: url, songID: song.id, tier: quality.rawValue,
+        let loader = StreamCacheLoader(remoteURL: url, songID: song.id, tier: tier.rawValue,
                                        discardExisting: bypassCache)
-        // System default buffer: a deep forward buffer only
-        // inflates memory and invites a background kill.
-        return (AVPlayerItem(asset: loader.makeAsset()), loader)
+        let item = AVPlayerItem(asset: loader.makeAsset())
+        if smartAudio {
+            item.preferredForwardBufferDuration =
+                SmartAudioEngine.bufferSeconds(
+                    quality: tier, recoveryAttempts: recoveryAttempts)
+        }
+        return (item, loader)
     }
     private func configure(_ player: AVPlayer) {
         player.automaticallyWaitsToMinimizeStalling = true
@@ -841,7 +845,8 @@ final class Player: ObservableObject {
         }
     }
 
-    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false) async {
+    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false, qualityOverride: Quality? = nil, fallbackStep: Int = 0) async {
+        let startQuality = qualityOverride ?? quality
         guard !Task.isCancelled else { return }
         let backgroundAssertion = beginBackgroundAssertion()
         defer { endBackgroundAssertion(backgroundAssertion) }
@@ -875,6 +880,7 @@ final class Player: ObservableObject {
         }
         wantsPlay = autoplay
         starting = true
+        activeQuality = startQuality
         if countPlay {
             recoveryAttempts = 0; recoveryResumePosition = -1
             shortStreamSeen = nil; shortStreamRecoverySongID = nil
@@ -888,7 +894,7 @@ final class Player: ObservableObject {
             // A prepared incoming deck (AutoMix / gapless) is
             // already resolved and buffered: hand over to it
             // directly instead of resolving again at the tail.
-            if !fresh, !crossOnly, resumeAt == 0,
+            if !fresh, !crossOnly, resumeAt == 0, startQuality == quality,
                preparedNextID == song.id, let preparedItem = preparedNextItem,
                let preparedPlayer = preparedNextPlayer, preparedItem.status != .failed {
                 preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
@@ -922,11 +928,17 @@ final class Player: ObservableObject {
             // Recovery paths (fresh / crossOnly) bypass it: they
             // exist because the current address or file failed.
             let url: URL
+            let resolveStarted = Date()
             if !fresh, !crossOnly, song.localFile == nil,
-               let cached = StreamCache.completeFile(songID: song.id, tier: quality.rawValue) {
+               let cached = StreamCache.completeFile(songID: song.id, tier: startQuality.rawValue) {
                 url = cached
             } else {
-                url = crossOnly ? try await resolver.resolveCross(song: song, token: quality.rawValue) : try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
+                url = crossOnly ? try await resolver.resolveCross(song: song, token: startQuality.rawValue) : try await resolver.resolve(song: song, token: startQuality.rawValue, fresh: fresh)
+            }
+            if smartAudio, song.localFile == nil {
+                LineHealthStore.shared.record(
+                    line: song.platform.rawValue, success: true,
+                    latencyMS: Date().timeIntervalSince(resolveStarted) * 1000)
             }
             guard isCurrentStart() else { return }
             // Sound immediately through the stream cache; the
@@ -940,7 +952,7 @@ final class Player: ObservableObject {
                 // bytes into the new file at old offsets.
                 currentLoader?.invalidate(); currentLoader = nil
             }
-            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly)
+            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: startQuality)
             var item = made.item
             await applyEQ(to: item)
             guard isCurrentStart() else { made.loader?.invalidate(); return }
@@ -956,7 +968,7 @@ final class Player: ObservableObject {
                 guard isCurrentStart() else { made.loader?.invalidate(); return }
                 if item.status == .failed {
                     made.loader?.invalidate()
-                    made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly)
+                    made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: startQuality)
                     item = made.item
                     item.audioMix = nil
                 }
@@ -1016,18 +1028,39 @@ final class Player: ObservableObject {
             }
         } catch {
             guard isCurrentStart(), !Task.isCancelled else { return }
-            // One silent fresh retry: a cached address can be dead
-            // on arrival, and that must not read as a dead song.
-            if !fresh, !crossOnly, song.localFile == nil {
-                await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
-                return
-            }
-            // A same-song recovery that finds nothing must not
-            // strand the song: fall back to a fresh address on
-            // its own line before reporting failure.
-            if crossOnly, song.localFile == nil {
-                await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
-                return
+            if smartAudio, song.localFile == nil {
+                LineHealthStore.shared.record(
+                    line: song.platform.rawValue, success: false,
+                    latencyMS: nil)
+                // Smart fallback ladder: fresh address at the
+                // picked tier first (a cached address can be
+                // dead on arrival), then each lower tier. A
+                // lower tier that plays always beats reporting
+                // a dead song at the picked tier.
+                let ladder = SmartAudioEngine.qualityLadder(from: quality)
+                let nextStep = fresh ? fallbackStep + 1 : fallbackStep
+                if nextStep < ladder.count {
+                    await start(song, resumeAt: resumeAt, autoplay: autoplay,
+                                countPlay: countPlay, loadLyrics: loadLyrics,
+                                fresh: true, crossOnly: false,
+                                qualityOverride: ladder[nextStep],
+                                fallbackStep: nextStep)
+                    return
+                }
+            } else {
+                // One silent fresh retry: a cached address can be dead
+                // on arrival, and that must not read as a dead song.
+                if !fresh, !crossOnly, song.localFile == nil {
+                    await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
+                    return
+                }
+                // A same-song recovery that finds nothing must not
+                // strand the song: fall back to a fresh address on
+                // its own line before reporting failure.
+                if crossOnly, song.localFile == nil {
+                    await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
+                    return
+                }
             }
             consecutiveStartFailures += 1
             // A dead song must not strand background playback
@@ -1385,16 +1418,20 @@ final class Player: ObservableObject {
         let stalledFor = Date().timeIntervalSince(lastAdvanceAt)
         let nearEnd = duration > 0 && duration - now < 2
         guard !nearEnd else { return }
-        if stalledFor >= 3 {
+        let thresholds = smartAudio
+            ? SmartAudioEngine.stallThresholds(
+                recoveryAttempts: recoveryAttempts)
+            : (nudge: 3.0, recover: 10.0)
+        if stalledFor >= thresholds.nudge {
             isLoading = true
             holdStallAssertion()
-            if Date().timeIntervalSince(lastNudgeAt) >= 3 {
+            if Date().timeIntervalSince(lastNudgeAt) >= thresholds.nudge {
                 lastNudgeAt = Date()
                 recoverAudio()
                 playAtRate()
             }
         }
-        if stalledFor >= 10 {
+        if stalledFor >= thresholds.recover {
             lastAdvanceAt = Date()
             recoverPlayback(reason: nil)
         }
@@ -1453,7 +1490,11 @@ final class Player: ObservableObject {
                 self.recovering = false
                 return
             }
-            await self.start(song, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: false, fresh: true, crossOnly: useCross)
+            let recoveryTier = self.smartAudio
+                ? SmartAudioEngine.recoveryQuality(
+                    picked: self.quality, attempt: attempt)
+                : self.quality
+            await self.start(song, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: false, fresh: true, crossOnly: useCross, qualityOverride: recoveryTier, fallbackStep: max(attempt - 1, 0))
             self.recovering = false
             self.lastAdvancePosition = resume; self.lastAdvanceAt = Date(); self.lastStallTickAt = Date()
             if let pendingCross = self.pendingRecoveryCross {
@@ -1618,7 +1659,7 @@ final class Player: ObservableObject {
                     StreamCache.adopt(file: staged, songID: nextSong.id, tier: quality.rawValue)
                 }
             }
-            let made = makeItem(url: playURL, song: nextSong)
+            let made = makeItem(url: playURL, song: nextSong, tier: quality)
             let item = made.item
             await applyEQ(to: item)
             guard !Task.isCancelled, preparedNextID == nextSong.id,
@@ -1751,7 +1792,14 @@ final class Player: ObservableObject {
         // Only warm the next song once this one is safely buffered:
         // prefetch traffic competing with a thin buffer is itself
         // a cause of mid-song drops.
-        guard isPlaying, duration > 0, duration - position <= Double(NativeSourceConfig.current.preresolveLeadSeconds), bufferedAhead() >= 15,
+        let remaining = duration - position
+        let prefetchOK = smartAudio
+            ? SmartAudioEngine.shouldPrefetch(
+                remainingSeconds: remaining,
+                bufferedAheadSeconds: bufferedAhead(), quality: quality)
+            : remaining <= Double(NativeSourceConfig.current.preresolveLeadSeconds)
+                && bufferedAhead() >= 15
+        guard isPlaying, duration > 0, prefetchOK,
               let nextSong = upcomingSong(), prefetchedID != nextSong.id else { return }
         prefetchedID = nextSong.id
         let quality = quality

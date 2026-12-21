@@ -333,4 +333,81 @@ void main() {
       expect(await File(loaded.downloads.single.localPath!).exists(), isTrue);
     });
   });
+
+  group('same-song fallback matching', () {
+    Song cand(String name, String artist, int durationMS) => Song(
+          name: name,
+          artist: artist,
+          durationMS: durationMS,
+          line: Line.two,
+          handle: 'x',
+        );
+
+    test('decorated title and featuring artist still match', () {
+      final want = Song(
+        name: '屋顶',
+        artist: '周杰伦 feat. 温岚',
+        durationMS: 319000,
+        line: Line.one,
+        handle: '1',
+      );
+      expect(Api.sameRecording(cand('屋顶 (feat. 温岚)', '周杰伦 / 温岚', 321000), want),
+          isTrue);
+      expect(Api.splitArtists('周杰伦 feat. 温岚'), ['周杰伦', '温岚']);
+    });
+
+    test('live take and far duration never substitute', () {
+      final want = Song(
+        name: '屋顶',
+        artist: '周杰伦',
+        durationMS: 319000,
+        line: Line.one,
+        handle: '1',
+      );
+      expect(Api.sameRecording(cand('屋顶 (Live)', '周杰伦', 319000), want),
+          isFalse);
+      expect(Api.sameRecording(cand('屋顶', '周杰伦', 340000), want), isFalse);
+      expect(Api.sameRecording(cand('屋顶', '别人', 319000), want), isFalse);
+    });
+  });
+
+  group('smart audio engine', () {
+    test('ladder, recovery tier, stall and prefetch policy', () {
+      expect(SmartAudioEngine.qualityLadder(Quality.lossless),
+          [Quality.lossless, Quality.high, Quality.standard]);
+      expect(SmartAudioEngine.recoveryQuality(Quality.master, 1),
+          Quality.master);
+      expect(SmartAudioEngine.recoveryQuality(Quality.master, 3),
+          Quality.lossless);
+      expect(SmartAudioEngine.stallRecoverAfter(1),
+          lessThan(SmartAudioEngine.stallRecoverAfter(0)));
+      expect(
+          SmartAudioEngine.shouldPrefetch(
+              remaining: const Duration(seconds: 60),
+              bufferedAhead: const Duration(seconds: 20),
+              quality: Quality.lossless),
+          isTrue);
+      expect(
+          SmartAudioEngine.shouldPrefetch(
+              remaining: const Duration(seconds: 60),
+              bufferedAhead: const Duration(seconds: 5),
+              quality: Quality.lossless),
+          isFalse);
+    });
+
+    test('resolve falls down the ladder until a tier plays', () async {
+      final tried = <Quality>[];
+      PlayerCtl.debugResolve = (s, q) async {
+        tried.add(q);
+        if (q.index < Quality.high.index) throw StateError('no address');
+        return 'https://example.invalid/a.mp3';
+      };
+      PlayerCtl.debugPlayerStage = (stage, s) async {};
+      await player.playQueue([song('a')], 0);
+      expect(tried, [Quality.master, Quality.hires, Quality.lossless, Quality.high]);
+      expect(player.activeQuality, Quality.high);
+      expect(player.error, isNull);
+      expect(store.playCounts.values.single, 1);
+    });
+  });
 }

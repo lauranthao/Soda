@@ -222,6 +222,9 @@ struct SettingsView: View {
                     Toggle("动态封面（播放页 + 锁屏）", isOn: $player.dynamicCover).controlSize(.small)
                     Toggle("锁屏显示歌词", isOn: $player.lockLyrics).controlSize(.small)
                     Toggle("音量均衡", isOn: $player.loudnessNormalize).controlSize(.small)
+                    Toggle("智能音频引擎", isOn: $player.smartAudio).controlSize(.small)
+                    Text("播不了时自动换线路、降音质继续播；卡顿时更快恢复；会记住哪条线路最近更稳。所选音质仍是上限，不会冒充高档。")
+                        .font(.caption).foregroundStyle(.secondary)
                     Toggle("歌词翻译", isOn: $showTranslation).controlSize(.small)
                     Toggle("歌词罗马音", isOn: $showRomaji).controlSize(.small)
                     Menu {

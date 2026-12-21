@@ -269,6 +269,41 @@ extension QualityName on Quality {
       this == Quality.lossless;
 }
 
+/// Smart Audio Engine 2.0 policy: quality fallback ladder,
+/// stall recovery timing, loudness trim and prefetch gating.
+/// Pure functions so the policy is unit-testable.
+class SmartAudioEngine {
+  static List<Quality> qualityLadder(Quality picked) =>
+      Quality.values.sublist(picked.index);
+
+  static Quality recoveryQuality(Quality picked, int attempt) {
+    final ladder = qualityLadder(picked);
+    final step = attempt - 1;
+    return ladder[step < 0 ? 0 : (step >= ladder.length ? ladder.length - 1 : step)];
+  }
+
+  static Duration stallRecoverAfter(int recoveryAttempts) =>
+      Duration(seconds: recoveryAttempts > 0 ? 6 : 8);
+
+  static double loudnessGain(Line line) => switch (line) {
+        Line.one => 0.92,
+        Line.two => 1.0,
+        Line.three => 0.95,
+        Line.local => 1.0,
+      };
+
+  static bool shouldPrefetch({
+    required Duration remaining,
+    required Duration bufferedAhead,
+    required Quality quality,
+  }) {
+    final lead = quality.isLossless ? 90 : 60;
+    return remaining.inSeconds > 0 &&
+        remaining.inSeconds <= lead &&
+        bufferedAhead.inSeconds >= 12;
+  }
+}
+
 // -------------------------------- API --------------------------------------
 
 enum ApiErrorKind { timeout, network, http, empty, invalidJson }
@@ -315,6 +350,27 @@ class Api {
     Object? body,
     Duration timeout = const Duration(seconds: 6),
   }) async {
+    final text = await _text(
+      url,
+      headers: headers,
+      method: method,
+      body: body,
+      timeout: timeout,
+    );
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      throw const ApiException(ApiErrorKind.invalidJson, '线路返回内容异常');
+    }
+  }
+
+  static Future<String> _text(
+    Uri url, {
+    Map<String, String>? headers,
+    String method = 'GET',
+    Object? body,
+    Duration timeout = const Duration(seconds: 6),
+  }) async {
     final req = http.Request(method, url);
     if (headers != null) req.headers.addAll(headers);
     if (body != null) req.body = body is String ? body : jsonEncode(body);
@@ -336,11 +392,7 @@ class Api {
       if (text.trim().isEmpty) {
         throw const ApiException(ApiErrorKind.empty, '线路没有返回内容');
       }
-      try {
-        return jsonDecode(text);
-      } on FormatException {
-        throw const ApiException(ApiErrorKind.invalidJson, '线路返回内容异常');
-      }
+      return text;
     } on ApiException {
       rethrow;
     } on TimeoutException {
@@ -534,94 +586,242 @@ class Api {
 
   // ------------------------------ resolve --------------------------------
 
-  /// First playable address wins; lossless tiers try the parser line
-  /// first, normal tiers the mirror first (same policy as iOS).
+  /// Native line first; on any miss the same recording is searched
+  /// on every catalog with strict identity rules, so one dead line
+  /// never strands a song that exists elsewhere.
   static Future<String> resolve(Song song, Quality quality) async {
     if (song.localPath != null && File(song.localPath!).existsSync()) {
       return song.localPath!;
     }
+    try {
+      return await _nativeResolve(song, quality);
+    } catch (nativeError) {
+      try {
+        return await _crossResolve(song, quality);
+      } catch (_) {
+        throw Exception('换条线路播：$nativeError');
+      }
+    }
+  }
+
+  static Future<String> _nativeResolve(Song song, Quality quality) {
     switch (song.line) {
       case Line.one:
-        return _resolveWy(song.handle, quality);
+        return _resolveWy(song.handle, quality, song.durationMS);
       case Line.two:
         return _resolveQq(song, quality);
       case Line.three:
-        return _parser(
-          'kg',
-          song.handle,
-          quality == Quality.master ? 'jymaster' : 'lossless',
+        return _hedged(
+          () => _parser(
+            'kg',
+            song.handle,
+            quality == Quality.master ? 'jymaster' : 'lossless',
+          ),
+          () => _parser('kg', song.handle, 'exhigh'),
         );
       case Line.local:
         throw Exception('本地文件不存在');
     }
   }
 
-  static Future<String> _resolveWy(String id, Quality quality) async {
-    final attempts = quality.isLossless
-        ? [
-            () => _parser(
-                  'wy',
-                  id,
-                  quality == Quality.master ? 'jymaster' : 'lossless',
-                ),
-            () => _mirrorWy(id),
-          ]
-        : [() => _mirrorWy(id), () => _parser('wy', id, 'lossless')];
-    Object? last;
-    for (final attempt in attempts) {
-      try {
-        return await attempt();
-      } catch (e) {
-        last = e;
-      }
+  /// First success wins; the second attempt starts after a short
+  /// hedge so quality preference survives a slow first line.
+  static Future<String> _hedged(
+    Future<String> Function() first,
+    Future<String> Function() second, {
+    Duration delay = const Duration(milliseconds: 600),
+  }) {
+    final completer = Completer<String>();
+    var pending = 2;
+    Object? lastError;
+    void run(Future<String> Function() attempt) {
+      attempt().then((value) {
+        if (!completer.isCompleted) completer.complete(value);
+      }).catchError((Object e) {
+        lastError = e;
+        pending--;
+        if (pending == 0 && !completer.isCompleted) {
+          completer.completeError(lastError ?? Exception('解析失败'));
+        }
+      });
     }
-    throw Exception('换条线路播：$last');
+
+    run(first);
+    Future.delayed(delay, () {
+      if (!completer.isCompleted) run(second);
+    });
+    return completer.future;
   }
 
-  static Future<String> _mirrorWy(String id) async {
-    final url = Uri.parse('https://music-api.gdstudio.xyz/api.php').replace(
-      queryParameters: {
-        'types': 'url',
-        'source': 'netease',
-        'id': id,
-        'br': '320',
-      },
-    );
-    final json = _m(
-      await _json(url, timeout: const Duration(milliseconds: 4500)),
-    );
-    final address = _s(json['url']);
-    if (address.isEmpty || _i(json['br']) <= 0) {
-      throw Exception('解析线路没有给出播放地址');
+  static Future<String> _raceFirst(
+    List<Future<String> Function()> attempts,
+  ) {
+    if (attempts.isEmpty) throw Exception('没有可用的解析线路');
+    final completer = Completer<String>();
+    var pending = attempts.length;
+    Object? lastError;
+    for (final attempt in attempts) {
+      attempt().then((value) {
+        if (!completer.isCompleted) completer.complete(value);
+      }).catchError((Object e) {
+        lastError = e;
+        pending--;
+        if (pending == 0 && !completer.isCompleted) {
+          completer.completeError(lastError ?? Exception('解析失败'));
+        }
+      });
     }
-    return address.replaceFirst('http://', 'https://');
+    return completer.future;
+  }
+
+  static Future<String> _resolveWy(
+    String id,
+    Quality quality,
+    int durationMS,
+  ) {
+    Future<String> parser() => _parser(
+          'wy',
+          id,
+          quality == Quality.master ? 'jymaster' : 'lossless',
+        );
+    Future<String> mirror() => _mirrorWy(id, quality, durationMS);
+    if (quality.isLossless) {
+      // The parser returns previews for many paid songs at every
+      // level; the mirror ladder behind it gives the full stream.
+      return _hedged(
+        parser,
+        () => _raceFirst([
+          () => _parser('wy', id, 'lossless'),
+          mirror,
+        ]),
+      );
+    }
+    return _hedged(mirror, parser,
+        delay: const Duration(milliseconds: 450));
+  }
+
+  static Future<String> _mirrorWy(
+    String id,
+    Quality quality,
+    int durationMS,
+  ) async {
+    final wanted = switch (quality) {
+      Quality.master || Quality.hires || Quality.lossless => '999',
+      Quality.high => '320',
+      Quality.standard => '128',
+    };
+    final ladder = <String>[];
+    for (final br in [wanted, '999', '320', '128']) {
+      if (int.parse(br) <= int.parse(wanted) && !ladder.contains(br)) {
+        ladder.add(br);
+      }
+    }
+    Object? last;
+    for (final br in ladder) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final url = Uri.parse('https://music-api.gdstudio.xyz/api.php')
+              .replace(queryParameters: {
+            'types': 'url',
+            'source': 'netease',
+            'id': id,
+            'br': br,
+          });
+          final json = _m(
+            await _json(url, timeout: const Duration(seconds: 8)),
+          );
+          final address = _s(json['url']);
+          final rate = _i(json['br']);
+          final size = _i(json['size']);
+          if (address.isEmpty || rate < 96) {
+            throw Exception('解析线路没有给出播放地址');
+          }
+          if (durationMS > 0 && size > 0 && size * 8 / durationMS < 80) {
+            throw Exception('解析线路只给了试听片段');
+          }
+          return address.replaceFirst('http://', 'https://');
+        } catch (e) {
+          last = e;
+          if (attempt == 0) {
+            await Future.delayed(const Duration(milliseconds: 300));
+          }
+        }
+      }
+    }
+    throw Exception('$last');
+  }
+
+  static int _parseDurationMS(String text) {
+    var seconds = 0;
+    for (final m in RegExp(r'(\d+)\s*(时|分|秒)').allMatches(text)) {
+      final value = int.parse(m.group(1)!);
+      seconds += switch (m.group(2)) {
+        '时' => value * 3600,
+        '分' => value * 60,
+        _ => value,
+      };
+    }
+    return seconds * 1000;
+  }
+
+  static double _parseByteCount(String text) {
+    final parts = text.trim().split(RegExp(r'\s+'));
+    if (parts.isEmpty) return 0;
+    final value = double.tryParse(parts.first) ?? 0;
+    final unit = parts.length > 1 ? parts[1].toUpperCase() : 'B';
+    return value *
+        switch (unit) {
+          'KB' => 1024,
+          'MB' => 1024 * 1024,
+          'GB' => 1024 * 1024 * 1024,
+          _ => 1,
+        };
   }
 
   static Future<String> _parser(
     String platform,
     String id,
     String level,
-  ) async {
+  ) {
     const hosts = ['music.haitangw.cc', 'musicapi.haitangw.net'];
-    final path = platform == 'kg' ? 'kg_song_kw.php' : 'wy_song_kw.php';
-    Object? last;
-    for (final host in hosts) {
-      try {
-        final url = Uri.parse(
-          'https://$host/music/$path',
-        ).replace(queryParameters: {'type': 'json', 'id': id, 'level': level});
-        final json = _m(await _json(url, timeout: const Duration(seconds: 4)));
-        final data = _m(json['data']);
-        final address = _s(data['url']);
-        if (_i(json['code']) != 200 || address.isEmpty) {
-          throw Exception('解析线路没有给出播放地址');
-        }
-        return address.replaceFirst('http://', 'https://');
-      } catch (e) {
-        last = e;
+    final path = switch (platform) {
+      'kg' => 'kg_song_kw.php',
+      'kw' => 'kw.php',
+      _ => 'wy.php',
+    };
+    Future<String> one(String host) async {
+      final url = Uri.parse(
+        'https://$host/music/$path',
+      ).replace(queryParameters: {'type': 'json', 'id': id, 'level': level});
+      final json = _m(await _json(url, timeout: const Duration(seconds: 6)));
+      final data = _m(json['data']);
+      final address = _s(data['url']);
+      if (_i(json['code']) != 200 || address.isEmpty) {
+        throw Exception('解析线路没有给出播放地址');
       }
+      final durationMS = _parseDurationMS(_s(data['duration']));
+      final bytes = _parseByteCount(_s(data['size']));
+      if (level == 'jymaster') {
+        final quality = _s(data['quality']);
+        if (!quality.contains('母带') ||
+            durationMS <= 0 ||
+            bytes <= 0 ||
+            bytes * 8 / durationMS < 400) {
+          throw Exception('这首歌没有母带档');
+        }
+      } else if (durationMS > 0 && bytes > 0) {
+        if (bytes * 8 / durationMS < 96) {
+          throw Exception('解析线路只给了试听片段');
+        }
+      }
+      return address.replaceFirst('http://', 'https://');
     }
-    throw Exception('$last');
+
+    return _raceFirst([for (final host in hosts) () => one(host)])
+        .catchError((Object e) async {
+      await Future.delayed(const Duration(milliseconds: 300));
+      return _raceFirst([for (final host in hosts) () => one(host)]);
+    });
   }
 
   static Future<String> _resolveQq(Song song, Quality quality) async {
@@ -637,25 +837,234 @@ class Api {
         : song.handle;
     Object? last;
     for (final tier in ladder[quality]!) {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final url = Uri.parse(
+            'https://api.vkeys.cn/music/tencent/song/link',
+          ).replace(queryParameters: {'id': id, 'quality': tier});
+          final json = _m(
+            await _json(
+              url,
+              headers: const {'User-Agent': 'Mozilla/5.0'},
+              timeout: const Duration(seconds: 5),
+            ),
+          );
+          final data = _m(json['data']);
+          final address = _s(data['url']);
+          final kbps =
+              int.tryParse(_s(data['kbps']).replaceAll(RegExp(r'\D'), '')) ??
+                  0;
+          if (_i(json['code']) != 0 ||
+              address.isEmpty ||
+              (kbps > 0 && kbps < 48)) {
+            throw Exception('解析线路没有给出播放地址');
+          }
+          return address.replaceFirst('http://', 'https://');
+        } catch (e) {
+          last = e;
+          if (attempt == 0) {
+            await Future.delayed(const Duration(milliseconds: 300));
+          }
+        }
+      }
+    }
+    throw Exception('换条线路播：$last');
+  }
+
+  static Future<List<Song>> _kuwo(String keyword) async {
+    final url = Uri.parse('https://search.kuwo.cn/r.s').replace(
+      queryParameters: {
+        'all': keyword,
+        'ft': 'music',
+        'itemset': 'web_2013',
+        'client': 'kt',
+        'pn': '0',
+        'rn': '30',
+        'rformat': 'json',
+        'encoding': 'utf8',
+      },
+    );
+    final body = await _text(
+      url,
+      headers: const {
+        'User-Agent': 'Mozilla/5.0',
+        'Referer': 'https://www.kuwo.cn/',
+      },
+      timeout: const Duration(seconds: 5),
+    );
+    final pattern = RegExp(
+      r"'SONGNAME':'([^']*)'[\s\S]*?'ARTIST':'([^']*)'[\s\S]*?'DURATION':'([^']*)'[\s\S]*?'MUSICRID':'MUSIC_(\d+)'",
+    );
+    return [
+      for (final m in pattern.allMatches(body))
+        Song(
+          name: m.group(1)!.replaceAll('&nbsp;', ' '),
+          artist: m.group(2)!.replaceAll('&', ' / '),
+          durationMS: (int.tryParse(m.group(3)!) ?? 0) * 1000,
+          line: Line.three,
+          handle: 'kw:${m.group(4)}',
+        ),
+    ].where((s) => s.name.isNotEmpty).toList();
+  }
+
+  static Future<String> _resolveKuwo(String rid, Quality quality) async {
+    final level = switch (quality) {
+      Quality.master || Quality.hires || Quality.lossless => 'lossless',
+      Quality.high => 'hq',
+      Quality.standard => 'standard',
+    };
+    Object? last;
+    for (final one in {level, 'hq', 'standard'}) {
       try {
-        final url = Uri.parse(
-          'https://api.vkeys.cn/music/tencent/song/link',
-        ).replace(queryParameters: {'id': id, 'quality': tier});
-        final json = _m(
-          await _json(
-            url,
-            headers: const {'User-Agent': 'Mozilla/5.0'},
-            timeout: const Duration(seconds: 9),
-          ),
-        );
-        final address = _s(_m(json['data'])['url']);
-        if (address.isEmpty) throw Exception('解析线路没有给出播放地址');
-        return address.replaceFirst('http://', 'https://');
+        return await _parser('kw', rid, one);
       } catch (e) {
         last = e;
       }
     }
-    throw Exception('换条线路播：$last');
+    throw Exception('$last');
+  }
+
+  @visibleForTesting
+  static List<String> splitArtists(String artist) {
+    var value = artist;
+    for (final marker in [' feat. ', ' feat ', ' ft. ', ' ft ', ' featuring ']) {
+      value = value.replaceAll(
+        RegExp(RegExp.escape(marker), caseSensitive: false),
+        ',',
+      );
+    }
+    return value
+        .split(RegExp(r'[/&、,，;；]'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
+
+  @visibleForTesting
+  static Set<String> versionMarkers(String title) {
+    final lowered = title.toLowerCase();
+    return {
+      if (lowered.contains('live') ||
+          lowered.contains('现场') ||
+          lowered.contains('演唱会'))
+        'live',
+      if (lowered.contains('翻唱') || lowered.contains('cover')) 'cover',
+      if (lowered.contains('伴奏') ||
+          lowered.contains('instrumental') ||
+          lowered.contains('纯音乐'))
+        'backing',
+      if (lowered.contains('remix') ||
+          lowered.contains('混音') ||
+          lowered.contains('dj版'))
+        'remix',
+      if (lowered.contains('acoustic') || lowered.contains('不插电'))
+        'acoustic',
+      if (lowered.contains('demo')) 'demo',
+      if (lowered.contains('加速') || lowered.contains('减速')) 'speed',
+    };
+  }
+
+  static String _cleanTitle(String name, String artist) {
+    var title = name.trim();
+    for (final one in splitArtists(artist)) {
+      if (title.toLowerCase().startsWith(one.toLowerCase())) {
+        final rest = title
+            .substring(one.length)
+            .replaceFirst(RegExp(r'^[\s\-–—:：|]+'), '');
+        if (rest.isNotEmpty) title = rest;
+        break;
+      }
+    }
+    for (final pattern in [
+      r'\([^)]*\)',
+      r'\[[^\]]*\]',
+      r'【[^】]*】',
+      r'\s*[-–—]\s*(remaster.*|official.*|music video.*|lyric.*|audio.*|mv|hd|4k|live at.*)$',
+      r'\s+(feat\.?|ft\.?|featuring)\s+.*$',
+      r'\s+(official\s+)?(music\s+)?(video|audio|mv|lyrics?|visualizer)\s*$',
+      r'\s+(歌词版|官方版|高清版|完整版)\s*$',
+    ]) {
+      title = title.replaceAll(
+        RegExp(pattern, caseSensitive: false),
+        '',
+      );
+    }
+    final cleaned = title.replaceAll(RegExp(r'^[\s\-–—:：|]+|[\s\-–—:：|]+$'), '');
+    return cleaned.isEmpty ? name : cleaned;
+  }
+
+  @visibleForTesting
+  static String normalizeTitle(String value) => value
+      .toLowerCase()
+      .replaceAll(RegExp(r'[\s\-—_·・,，。!！?？:：;；'
+          "'"
+          r'"“”‘’()（）\[\]【】]'), '');
+
+  @visibleForTesting
+  static bool sameRecording(Song candidate, Song want) {
+    if (normalizeTitle(_cleanTitle(candidate.name, want.artist)) !=
+        normalizeTitle(_cleanTitle(want.name, want.artist))) {
+      return false;
+    }
+    final a = versionMarkers(candidate.name);
+    final b = versionMarkers(want.name);
+    if (a.length != b.length || !a.containsAll(b)) return false;
+    final wantArtists =
+        splitArtists(want.artist).map(normalizeTitle).toSet();
+    final gotArtists =
+        splitArtists(candidate.artist).map(normalizeTitle).toSet();
+    if (wantArtists.isNotEmpty && wantArtists.intersection(gotArtists).isEmpty) {
+      return false;
+    }
+    if (want.durationMS > 0 && candidate.durationMS > 0) {
+      if ((candidate.durationMS - want.durationMS).abs() > 8000) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static Future<String> _crossResolve(Song song, Quality quality) async {
+    final cleanName = _cleanTitle(song.name, song.artist);
+    final keywords = <String>{
+      for (final one in splitArtists(song.artist)) '$cleanName $one',
+      cleanName,
+      if (cleanName != song.name) song.name,
+    }.where((e) => e.trim().isNotEmpty).toList();
+    final tried = <String>{'${song.line.name}:${song.handle}'};
+    Object? last;
+    for (final keyword in keywords) {
+      final groups = await Future.wait([
+        _netease(keyword).catchError((_) => <Song>[]),
+        _qq(keyword).catchError((_) => <Song>[]),
+        _kugou(keyword).catchError((_) => <Song>[]),
+        _kuwo(keyword).catchError((_) => <Song>[]),
+      ]);
+      final candidates = <Song>[];
+      for (final candidate in groups.expand((e) => e)) {
+        final key = '${candidate.line.name}:${candidate.handle}';
+        if (!tried.add(key)) continue;
+        if (sameRecording(candidate, song)) candidates.add(candidate);
+      }
+      if (candidates.isEmpty) continue;
+      candidates.sort((a, b) {
+        int diff(Song s) => song.durationMS > 0 && s.durationMS > 0
+            ? (s.durationMS - song.durationMS).abs()
+            : 999999;
+        return diff(a).compareTo(diff(b));
+      });
+      try {
+        return await _raceFirst([
+          for (final candidate in candidates.take(8))
+            () => candidate.handle.startsWith('kw:')
+                ? _resolveKuwo(candidate.handle.substring(3), quality)
+                : _nativeResolve(candidate, quality),
+        ]);
+      } catch (e) {
+        last = e;
+      }
+    }
+    throw Exception(last ?? '没有找到同一首歌');
   }
 
   // ------------------------------ lyrics ---------------------------------
@@ -1213,6 +1622,8 @@ class Store extends ChangeNotifier {
   String eqPreset = '原声';
   List<double> eqGains = List.filled(5, 0.0);
   bool eqEnabled = true;
+  bool smartAudio = true;
+  bool loudnessNormalize = true;
   Map<String, int> playCounts = {};
   Map<String, Song> playedSongs = {};
   List<Song> downloads = [];
@@ -1252,6 +1663,8 @@ class Store extends ChangeNotifier {
     'eqPreset',
     'eqGains',
     'eqEnabled',
+    'smartAudio',
+    'loudnessNormalize',
     'playCounts',
     'playedSongs',
     'downloads',
@@ -1499,6 +1912,9 @@ class Store extends ChangeNotifier {
     eqPreset = j['eqPreset'] is String ? j['eqPreset'] as String : '原声';
     eqGains = _eqGains(j['eqGains']);
     eqEnabled = j['eqEnabled'] is bool ? j['eqEnabled'] as bool : true;
+    smartAudio = j['smartAudio'] is bool ? j['smartAudio'] as bool : true;
+    loudnessNormalize =
+        j['loudnessNormalize'] is bool ? j['loudnessNormalize'] as bool : true;
     playCounts = _playCounts(j['playCounts']);
     playedSongs = _playedSongs(j['playedSongs']);
     downloads = _songs(j['downloads']);
@@ -1615,6 +2031,8 @@ class Store extends ChangeNotifier {
         'eqPreset': eqPreset,
         'eqGains': eqGains,
         'eqEnabled': eqEnabled,
+        'smartAudio': smartAudio,
+        'loudnessNormalize': loudnessNormalize,
         'playCounts': playCounts,
         'playedSongs': playedSongs.map((k, v) => MapEntry(k, v.toJson())),
         'downloads': downloads.map((s) => s.toJson()).toList(),
@@ -1757,6 +2175,9 @@ class PlayerCtl extends ChangeNotifier {
       if (state.processingState == ProcessingState.completed) _onCompleted();
       _notify();
     }));
+    _subscriptions.add(_player.bufferedPositionStream.listen((p) {
+      _bufferedPosition = p;
+    }));
     applyEq();
   }
 
@@ -1788,6 +2209,24 @@ class PlayerCtl extends ChangeNotifier {
   static final Set<String> _activeTempPaths = {};
   DateTime _lastPositionNotify = DateTime.fromMillisecondsSinceEpoch(0);
   bool lyricsInstrumental = false;
+  bool _wantsPlay = false;
+  bool _recovering = false;
+  int _recoveryAttempts = 0;
+  Duration _lastAdvancePosition = Duration.zero;
+  DateTime _lastAdvanceAt = DateTime.now();
+  Duration _bufferedPosition = Duration.zero;
+  Timer? _stallTimer;
+  String? _prefetchedID;
+  String? _prefetchedAddress;
+  Quality? _prefetchedQuality;
+  Quality activeQuality = Quality.master;
+
+  double get _effectiveVolume {
+    final song = current;
+    if (!store.loudnessNormalize || song == null) return volume;
+    return (volume * SmartAudioEngine.loudnessGain(song.line))
+        .clamp(0.0, 1.0);
+  }
 
   /// Test seams: stand in for address resolution, the platform
   /// player stages and the downloads folder.
@@ -1808,6 +2247,7 @@ class PlayerCtl extends ChangeNotifier {
     _disposed = true;
     _generation++;
     _sleepTimer?.cancel();
+    _stallTimer?.cancel();
     for (final subscription in _subscriptions) {
       subscription.cancel();
     }
@@ -1843,15 +2283,24 @@ class PlayerCtl extends ChangeNotifier {
     return hook != null ? hook(stage, song) : run();
   }
 
-  Future<void> _playAt(int i) async {
+  Future<void> _playAt(int i,
+      {Duration resumeAt = Duration.zero,
+      Quality? qualityOverride,
+      bool countPlay = true}) async {
     if (_disposed || i < 0 || i >= queue.length) return;
     index = i;
     final song = queue[i];
     final ticket = ++_generation;
     error = null;
+    _wantsPlay = true;
+    _ensureStallTimer();
+    if (countPlay) _recoveryAttempts = 0;
+    activeQuality = qualityOverride ?? store.quality;
     lyricLines = [];
     lyricsInstrumental = false;
-    position = Duration.zero;
+    position = resumeAt;
+    _lastAdvancePosition = resumeAt;
+    _lastAdvanceAt = DateTime.now();
     duration = Duration(milliseconds: song.durationMS);
     _notify();
     // Lyrics are a side fetch; the test seam for resolution also
@@ -1874,9 +2323,12 @@ class PlayerCtl extends ChangeNotifier {
         address = local.localPath!;
       } else if (store.offline) {
         throw Exception('离线模式，只显示已下载');
+      } else if (_prefetchedID == song.id &&
+          _prefetchedAddress != null &&
+          _prefetchedQuality == activeQuality) {
+        address = _prefetchedAddress!;
       } else {
-        address = await (debugResolve?.call(song, store.quality) ??
-            Api.resolve(song, store.quality));
+        address = await _resolveWithFallback(song, activeQuality, ticket);
       }
       // A newer tap supersedes this attempt at every step: after
       // each await, a stale attempt must not load, adjust or
@@ -1894,16 +2346,22 @@ class PlayerCtl extends ChangeNotifier {
         ),
       );
       if (ticket != _generation || _disposed) return;
-      await _stage('setVolume', song, () => _player.setVolume(volume));
+      await _stage('setVolume', song, () => _player.setVolume(_effectiveVolume));
       if (ticket != _generation || _disposed) return;
       await _stage('setSpeed', song, () => _player.setSpeed(speed));
       if (ticket != _generation || _disposed) return;
+      if (resumeAt > Duration.zero) {
+        await _player.seek(resumeAt);
+        if (ticket != _generation || _disposed) return;
+      }
       await _stage('play', song, () => _player.play());
       if (ticket != _generation || _disposed) return;
+      _lastAdvancePosition = resumeAt;
+      _lastAdvanceAt = DateTime.now();
       // Playback has actually started; count it once for this
       // attempt. Pausing and resuming the same attempt, a failed
       // attempt and a superseded attempt never add a count.
-      if (_recordedTicket != ticket) {
+      if (countPlay && _recordedTicket != ticket) {
         _recordedTicket = ticket;
         store.recordPlay(song);
       }
@@ -1918,6 +2376,117 @@ class PlayerCtl extends ChangeNotifier {
       store.logDiagnostic('播放失败 ${song.name}');
       _notify();
     }
+  }
+
+  Future<String> _resolveWithFallback(
+      Song song, Quality picked, int ticket) async {
+    final ladder =
+        store.smartAudio ? SmartAudioEngine.qualityLadder(picked) : [picked];
+    Object? lastError;
+    for (final tier in ladder) {
+      try {
+        final address = await (debugResolve?.call(song, tier) ??
+            Api.resolve(song, tier));
+        activeQuality = tier;
+        return address;
+      } catch (e) {
+        lastError = e;
+        if (ticket != _generation || _disposed) rethrow;
+      }
+    }
+    throw lastError ?? Exception('resolve failed');
+  }
+
+  void _ensureStallTimer() {
+    _stallTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      _stallTick();
+    });
+  }
+
+  void _stopStallTimer() {
+    _stallTimer?.cancel();
+    _stallTimer = null;
+  }
+
+  void _stallTick() {
+    if (_disposed || !_wantsPlay || _recovering || current == null) return;
+    if ((position - _lastAdvancePosition).abs() >=
+        const Duration(milliseconds: 250)) {
+      _lastAdvancePosition = position;
+      _lastAdvanceAt = DateTime.now();
+      if (buffering) buffering = false;
+      _maybePrefetchNext();
+      return;
+    }
+    if (!store.smartAudio || debugResolve != null) return;
+    final nearEnd =
+        duration > Duration.zero && duration - position < const Duration(seconds: 2);
+    if (nearEnd) return;
+    if (DateTime.now().difference(_lastAdvanceAt) >=
+        SmartAudioEngine.stallRecoverAfter(_recoveryAttempts)) {
+      _recoverStall();
+    }
+  }
+
+  Future<void> _recoverStall() async {
+    final song = current;
+    if (song == null || _recovering) return;
+    if (_recoveryAttempts >= 3) {
+      if (queue.length > 1 && repeat != RepeatMode.one) {
+        _recoveryAttempts = 0;
+        await next(auto: true);
+      } else {
+        _wantsPlay = false;
+        buffering = false;
+        error = '播放中断，网络或解析服务异常';
+        _notify();
+      }
+      return;
+    }
+    _recovering = true;
+    _recoveryAttempts++;
+    buffering = true;
+    _notify();
+    final resume = position;
+    final tier =
+        SmartAudioEngine.recoveryQuality(store.quality, _recoveryAttempts);
+    _prefetchedID = null;
+    _prefetchedAddress = null;
+    try {
+      await _playAt(index,
+          resumeAt: resume, qualityOverride: tier, countPlay: false);
+    } finally {
+      _recovering = false;
+      _lastAdvancePosition = resume;
+      _lastAdvanceAt = DateTime.now();
+    }
+  }
+
+  void _maybePrefetchNext() {
+    if (!store.smartAudio || debugResolve != null || store.offline) return;
+    if (queue.length < 2 || repeat == RepeatMode.one) return;
+    final remaining = duration - position;
+    final bufferedAhead = _bufferedPosition - position;
+    if (!SmartAudioEngine.shouldPrefetch(
+        remaining: remaining,
+        bufferedAhead: bufferedAhead,
+        quality: store.quality)) {
+      return;
+    }
+    final nextIndex = shuffle
+        ? queue.indexWhere((s) => s.id != current?.id)
+        : (index + 1) % queue.length;
+    if (nextIndex < 0) return;
+    final nextSong = queue[nextIndex];
+    if (_prefetchedID == nextSong.id) return;
+    _prefetchedID = nextSong.id;
+    _prefetchedAddress = null;
+    _prefetchedQuality = store.quality;
+    Api.resolve(nextSong, store.quality).then((address) {
+      if (_prefetchedID == nextSong.id) _prefetchedAddress = address;
+    }).catchError((_) {
+      if (_prefetchedID == nextSong.id) _prefetchedID = null;
+    });
   }
 
   void _onCompleted() {
@@ -1953,8 +2522,14 @@ class PlayerCtl extends ChangeNotifier {
   Future<void> toggle() async {
     if (current == null) return;
     if (playing) {
+      _wantsPlay = false;
+      _stopStallTimer();
       await _player.pause();
     } else {
+      _wantsPlay = true;
+      _ensureStallTimer();
+      _lastAdvancePosition = position;
+      _lastAdvanceAt = DateTime.now();
       await _player.play();
     }
   }
@@ -1989,7 +2564,7 @@ class PlayerCtl extends ChangeNotifier {
 
   Future<void> setVolume(double v) async {
     volume = v.clamp(0.0, 1.0);
-    await _player.setVolume(volume);
+    await _player.setVolume(_effectiveVolume);
     _notify();
   }
 
@@ -5324,6 +5899,23 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ]),
               _group(context, '播放', CupertinoIcons.play_circle_fill, [
+                SwitchListTile(
+                  title: const Text('智能音频引擎'),
+                  subtitle: const Text('播不了时自动换线路、降音质继续播，卡顿时更快恢复'),
+                  value: store.smartAudio,
+                  onChanged: (v) {
+                    store.smartAudio = v;
+                    store.save();
+                  },
+                ),
+                SwitchListTile(
+                  title: const Text('音量均衡'),
+                  value: store.loudnessNormalize,
+                  onChanged: (v) {
+                    store.loudnessNormalize = v;
+                    store.save();
+                  },
+                ),
                 SwitchListTile(
                   title: const Text('歌词翻译'),
                   value: store.showTranslation,
