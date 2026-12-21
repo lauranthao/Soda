@@ -162,6 +162,7 @@ struct ArtistView: View {
     @State private var albums: [AlbumHit] = []
     @State private var similarTarget: ArtistHit?
     @State private var resolvingSimilar = false
+    @State private var similarTask: Task<Void, Never>?
     init(artist: ArtistHit, fixtureSongs: [Song]? = nil) {
         self.artist = artist
         self.fixtureSongs = fixtureSongs
@@ -244,6 +245,11 @@ struct ArtistView: View {
                 }
             if !Task.isCancelled { albums = found }
         }
+        .onDisappear {
+            similarTask?.cancel()
+            similarTask = nil
+            resolvingSimilar = false
+        }
     }
 
     /// Album shelves + similar artists under the song list.
@@ -322,8 +328,10 @@ struct ArtistView: View {
     private func openSimilar(_ name: String) {
         guard !resolvingSimilar else { return }
         resolvingSimilar = true
-        Task {
+        similarTask?.cancel()
+        similarTask = Task {
             let hit = await SearchService.resolveArtist(name)
+            guard !Task.isCancelled else { return }
             resolvingSimilar = false
             if let hit { similarTarget = hit }
         }
