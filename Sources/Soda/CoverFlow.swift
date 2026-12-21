@@ -324,7 +324,8 @@ struct CoverFlowView: View {
             if dragging {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
-            Task { await preloadNeighbours() }
+            // The centre-song .task below owns artwork preloading;
+            // avoid launching a second unstructured cache walk here.
         }
         .onChange(of: songs.count) { _ in
             offset = min(max(offset, 0), Double(max(songs.count - 1, 0)))
@@ -332,7 +333,7 @@ struct CoverFlowView: View {
         .task(id: centreSong?.id) {
             guard let song = centreSong else { return }
             if let colour = await CoverFlowColourCache.shared.colour(for: song),
-               centreSong?.id == song.id {
+               !Task.isCancelled, centreSong?.id == song.id {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) {
                     backdropColour = colour
                 }
@@ -347,6 +348,7 @@ struct CoverFlowView: View {
         for index in CoverFlowMath.visibleRange(offset: offset,
                                                 count: songs.count)
         where index != centreIndex {
+            guard !Task.isCancelled else { return }
             _ = await CoverCache.shared.image(for: songs[index].cover)
         }
     }
@@ -1131,7 +1133,8 @@ struct LibraryCoverFlowView: View {
         .task(id: centreItem?.id) {
             guard let item = centreItem else { return }
             if let colour = await CoverFlowColourCache.shared
-                .colour(forCover: item.cover), centreItem?.id == item.id {
+                .colour(forCover: item.cover),
+               !Task.isCancelled, centreItem?.id == item.id {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) {
                     backdropColour = colour
                 }
@@ -1139,6 +1142,7 @@ struct LibraryCoverFlowView: View {
             for index in CoverFlowMath.visibleRange(offset: offset,
                                                     count: items.count)
             where index != centreIndex {
+                guard !Task.isCancelled else { return }
                 _ = await CoverCache.shared.image(for: items[index].cover)
             }
         }
