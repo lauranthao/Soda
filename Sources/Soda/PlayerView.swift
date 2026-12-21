@@ -363,6 +363,7 @@ struct PlayerView: View {
     @State private var showClearQueueConfirm = false
     @State private var queueMessage: String?
     @State private var resolvingArtist = false
+    @State private var artistResolveTask: Task<Void, Never>?
     @State private var artistMessage: String?
     @State private var comments: [SongComment] = []
     @State private var commentsLoading = false
@@ -490,8 +491,16 @@ struct PlayerView: View {
         } message: {
             Text("正在播放的这首会保留，其他歌曲会从队列移除。")
         }
+        .onDisappear {
+            artistResolveTask?.cancel()
+            artistResolveTask = nil
+            resolvingArtist = false
+        }
         .onChange(of: player.current?.id) { _ in
             scrubbing = nil
+            artistResolveTask?.cancel()
+            artistResolveTask = nil
+            resolvingArtist = false
             registerControlsActivity()
         }
         .onChange(of: scenePhase) { phase in
@@ -2972,9 +2981,12 @@ struct PlayerView: View {
     private func openArtist(_ name: String, from song: Song) {
         guard !resolvingArtist else { return }
         resolvingArtist = true
-        Task { @MainActor in
+        artistResolveTask?.cancel()
+        artistResolveTask = Task { @MainActor in
             let hit = await SearchService.resolveArtist(name)
+            guard !Task.isCancelled else { return }
             resolvingArtist = false
+            artistResolveTask = nil
             guard player.current?.artist == song.artist else { return }
             if let hit { artistHit = hit }
             else { artistMessage = "没找到歌手「\(name)」" }
