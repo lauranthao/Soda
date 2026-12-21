@@ -46,9 +46,7 @@ extension PlayerStyleName on PlayerStyle {
       };
 
   bool get centered =>
-      this == PlayerStyle.fullscreen ||
-      this == PlayerStyle.poster ||
-      this == PlayerStyle.glass;
+      this == PlayerStyle.fullscreen || this == PlayerStyle.glass;
 
   double get fontScale => switch (this) {
         PlayerStyle.fullscreen => 1.15,

@@ -33,7 +33,7 @@ jobs:
       - run: flutter analyze --no-fatal-warnings --no-fatal-infos
       # Golden screenshots depend on the host CJK font rendering and fail
       # on CI font differences; run them locally, skip them here.
-      - run: flutter test test/widget_test.dart test/ui30_test.dart
+      - run: flutter test test/widget_test.dart test/ui30_test.dart test/themes_test.dart test/soda40_test.dart test/player_download_test.dart
       - name: Build APK (安卓版)
         shell: bash
         run: |
@@ -54,7 +54,10 @@ jobs:
 
   windows:
     name: Soda Windows版
-    runs-on: windows-latest
+    # Pinned to the VS2022 image so Flutter 3.35.4 (same as Android)
+    # can build; newer images ship VS18, which this Flutter rejects.
+    # Upgrade both jobs together when this image is retired.
+    runs-on: windows-2022
     defaults:
       run:
         working-directory: flutter
@@ -63,6 +66,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.35.4
           cache: false
       - run: flutter pub get
       - name: Build Windows (Windows版)

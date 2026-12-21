@@ -1218,6 +1218,7 @@ class Store extends ChangeNotifier {
   List<Song> downloads = [];
   bool onboarded = false;
   String lineConfigVersion = '内置';
+  String lineConfigDismissedVersion = '';
   List<String> diagnostics = [];
   String? saveError;
 
@@ -1256,6 +1257,7 @@ class Store extends ChangeNotifier {
     'downloads',
     'onboarded',
     'lineConfigVersion',
+    'lineConfigDismissedVersion',
     'diagnostics',
   };
 
@@ -1326,7 +1328,91 @@ class Store extends ChangeNotifier {
         }
       }
     }
+    await _repairDownloads();
     notifyListeners();
+  }
+
+  /// Older builds named download files by title and artist only,
+  /// so two different songs could share one file and deleting
+  /// either removed the other's audio. Give every record its own
+  /// file (duplicating the shared one) and drop duplicate records for
+  /// the same song, preferring a record whose file still exists.
+  Future<void> _repairDownloads() async {
+    var changed = false;
+    final byId = <String, Song>{};
+    for (final song in downloads) {
+      final kept = byId[song.id];
+      if (kept == null) {
+        byId[song.id] = song;
+      } else {
+        changed = true;
+        final keptPath = kept.localPath;
+        final songPath = song.localPath;
+        final keptOk = keptPath != null && File(keptPath).existsSync();
+        final songOk = songPath != null && File(songPath).existsSync();
+        if (!keptOk && songOk) byId[song.id] = song;
+      }
+    }
+    if (changed) downloads = byId.values.toList();
+
+    final seenPaths = <String>{};
+    for (final song in downloads) {
+      final path = song.localPath;
+      if (path == null || seenPaths.add(path)) continue;
+      final source = File(path);
+      if (!await source.exists()) continue;
+      final dot = path.lastIndexOf('.');
+      final slash = path.lastIndexOf('/');
+      final stem = dot > slash ? path.substring(0, dot) : path;
+      final ext = dot > slash ? path.substring(dot) : '';
+      var dest = File('$stem-${_stableHash(song.id)}$ext');
+      var suffix = 1;
+      while (await dest.exists() || seenPaths.contains(dest.path)) {
+        suffix++;
+        dest = File('$stem-${_stableHash(song.id)}-$suffix$ext');
+      }
+      try {
+        await source.copy(dest.path);
+        song.localPath = dest.path;
+        seenPaths.add(dest.path);
+        changed = true;
+      } catch (_) {
+        // Keep the shared record rather than lose the song; a
+        // later delete still checks for sharing before removing.
+      }
+    }
+    if (changed) await save();
+  }
+
+  /// Removes a download record and its file. A file still
+  /// referenced by another record is left in place, so deleting
+  /// one song can never take another song's audio with it.
+  /// Returns false (keeping the record) when a file that should
+  /// be removed cannot be deleted.
+  Future<bool> deleteDownload(Song song) async {
+    final removed = downloads.where((s) => s.id == song.id).toList();
+    if (removed.isEmpty) return true;
+    final remainingPaths = downloads
+        .where((s) => s.id != song.id)
+        .map((s) => s.localPath)
+        .whereType<String>()
+        .toSet();
+    final paths = removed
+        .map((s) => s.localPath)
+        .whereType<String>()
+        .where((path) => !remainingPaths.contains(path))
+        .toSet();
+    for (final path in paths) {
+      try {
+        final file = File(path);
+        if (await file.exists()) await file.delete();
+      } catch (_) {
+        return false;
+      }
+    }
+    downloads.removeWhere((s) => s.id == song.id);
+    await save();
+    return true;
   }
 
   Map<String, dynamic>? _tryParse(String raw) {
@@ -1420,6 +1506,9 @@ class Store extends ChangeNotifier {
     lineConfigVersion = j['lineConfigVersion'] is String
         ? j['lineConfigVersion'] as String
         : '内置';
+    lineConfigDismissedVersion = j['lineConfigDismissedVersion'] is String
+        ? j['lineConfigDismissedVersion'] as String
+        : '';
     diagnostics = _strings(j['diagnostics']);
   }
 
@@ -1531,6 +1620,7 @@ class Store extends ChangeNotifier {
         'downloads': downloads.map((s) => s.toJson()).toList(),
         'onboarded': onboarded,
         'lineConfigVersion': lineConfigVersion,
+        'lineConfigDismissedVersion': lineConfigDismissedVersion,
         'diagnostics': diagnostics,
       };
 
@@ -1609,6 +1699,28 @@ class Store extends ChangeNotifier {
   }
 }
 
+/// Stable short hash of a song identity, used to keep download
+/// file names unique per song even when two songs share a title
+/// and artist. Two FNV-1a passes keep collisions negligible.
+String _stableHash(String input) {
+  String pass(int seed) {
+    var hash = seed;
+    for (final unit in input.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0xFFFFFFFF;
+    }
+    return hash.toRadixString(16).padLeft(8, '0');
+  }
+
+  return '${pass(0x811c9dc5)}${pass(0x01000193)}';
+}
+
+/// In-progress downloads live beside their final file under this
+/// marker, so a leftover from a killed process is recognisable
+/// (and only ever our own leftovers are cleaned up).
+bool _isDownloadTempName(String name) =>
+    name.startsWith('.soda-') && name.contains('.part-');
+
 // ------------------------------- player ------------------------------------
 
 enum RepeatMode { off, all, one }
@@ -1619,7 +1731,7 @@ class PlayerCtl extends ChangeNotifier {
     _player = AudioPlayer(
       audioPipeline: AudioPipeline(androidAudioEffects: [_equalizer]),
     );
-    _player.positionStream.listen((p) {
+    _subscriptions.add(_player.positionStream.listen((p) {
       position = p;
       // The stream ticks far faster than any surface redraws;
       // coalesce listener rebuilds to about ten a second. The
@@ -1629,22 +1741,22 @@ class PlayerCtl extends ChangeNotifier {
       if (now.difference(_lastPositionNotify) >=
           const Duration(milliseconds: 100)) {
         _lastPositionNotify = now;
-        notifyListeners();
+        _notify();
       }
-    });
-    _player.durationStream.listen((d) {
+    }));
+    _subscriptions.add(_player.durationStream.listen((d) {
       if (d != null) {
         duration = d;
-        notifyListeners();
+        _notify();
       }
-    });
-    _player.playerStateStream.listen((state) {
+    }));
+    _subscriptions.add(_player.playerStateStream.listen((state) {
       playing = state.playing;
       buffering = state.processingState == ProcessingState.loading ||
           state.processingState == ProcessingState.buffering;
       if (state.processingState == ProcessingState.completed) _onCompleted();
-      notifyListeners();
-    });
+      _notify();
+    }));
     applyEq();
   }
 
@@ -1668,8 +1780,41 @@ class PlayerCtl extends ChangeNotifier {
   bool sleepAfterSong = false;
   double downloadProgress = -1;
   int _generation = 0;
+  int _recordedTicket = -1;
+  bool _disposed = false;
+  final List<StreamSubscription<dynamic>> _subscriptions = [];
+  final Map<String, Future<String?>> _downloadsInFlight = {};
+  static int _tempCounter = 0;
+  static final Set<String> _activeTempPaths = {};
   DateTime _lastPositionNotify = DateTime.fromMillisecondsSinceEpoch(0);
   bool lyricsInstrumental = false;
+
+  /// Test seams: stand in for address resolution, the platform
+  /// player stages and the downloads folder.
+  @visibleForTesting
+  static Future<String> Function(Song song, Quality quality)? debugResolve;
+  @visibleForTesting
+  static Future<void> Function(String stage, Song song)? debugPlayerStage;
+  @visibleForTesting
+  static Directory? debugDownloadsDirectory;
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _generation++;
+    _sleepTimer?.cancel();
+    for (final subscription in _subscriptions) {
+      subscription.cancel();
+    }
+    _subscriptions.clear();
+    unawaited(_player.dispose().catchError((_) {}));
+    super.dispose();
+  }
 
   Song? get current =>
       (index >= 0 && index < queue.length) ? queue[index] : null;
@@ -1693,8 +1838,13 @@ class PlayerCtl extends ChangeNotifier {
     await _playAt(start);
   }
 
+  Future<void> _stage(String stage, Song song, Future<void> Function() run) {
+    final hook = debugPlayerStage;
+    return hook != null ? hook(stage, song) : run();
+  }
+
   Future<void> _playAt(int i) async {
-    if (i < 0 || i >= queue.length) return;
+    if (_disposed || i < 0 || i >= queue.length) return;
     index = i;
     final song = queue[i];
     final ticket = ++_generation;
@@ -1703,15 +1853,18 @@ class PlayerCtl extends ChangeNotifier {
     lyricsInstrumental = false;
     position = Duration.zero;
     duration = Duration(milliseconds: song.durationMS);
-    notifyListeners();
-    store.recordPlay(song);
-    Api.lyrics(song).then((sheet) {
-      if (ticket == _generation) {
-        lyricLines = sheet.lines;
-        lyricsInstrumental = sheet.isInstrumental;
-        notifyListeners();
-      }
-    });
+    _notify();
+    // Lyrics are a side fetch; the test seam for resolution also
+    // stands in for it so tests stay off the network.
+    if (debugResolve == null) {
+      Api.lyrics(song).then((sheet) {
+        if (ticket == _generation && !_disposed) {
+          lyricLines = sheet.lines;
+          lyricsInstrumental = sheet.isInstrumental;
+          _notify();
+        }
+      });
+    }
     try {
       final local = store.downloads
           .where((s) => s.id == song.id && s.localPath != null)
@@ -1722,41 +1875,76 @@ class PlayerCtl extends ChangeNotifier {
       } else if (store.offline) {
         throw Exception('离线模式，只显示已下载');
       } else {
-        address = await Api.resolve(song, store.quality);
+        address = await (debugResolve?.call(song, store.quality) ??
+            Api.resolve(song, store.quality));
       }
-      if (ticket != _generation) return;
+      // A newer tap supersedes this attempt at every step: after
+      // each await, a stale attempt must not load, adjust or
+      // start its song over the newer one, nor count as played.
+      if (ticket != _generation || _disposed) return;
       buffering = true;
-      notifyListeners();
-      await _player.setAudioSource(
-        address.startsWith('http')
-            ? AudioSource.uri(Uri.parse(address))
-            : AudioSource.file(address),
+      _notify();
+      await _stage(
+        'setAudioSource',
+        song,
+        () => _player.setAudioSource(
+          address.startsWith('http')
+              ? AudioSource.uri(Uri.parse(address))
+              : AudioSource.file(address),
+        ),
       );
-      await _player.setVolume(volume);
-      await _player.setSpeed(speed);
-      await _player.play();
+      if (ticket != _generation || _disposed) return;
+      await _stage('setVolume', song, () => _player.setVolume(volume));
+      if (ticket != _generation || _disposed) return;
+      await _stage('setSpeed', song, () => _player.setSpeed(speed));
+      if (ticket != _generation || _disposed) return;
+      await _stage('play', song, () => _player.play());
+      if (ticket != _generation || _disposed) return;
+      // Playback has actually started; count it once for this
+      // attempt. Pausing and resuming the same attempt, a failed
+      // attempt and a superseded attempt never add a count.
+      if (_recordedTicket != ticket) {
+        _recordedTicket = ticket;
+        store.recordPlay(song);
+      }
     } catch (e) {
-      if (ticket != _generation) return;
+      if (ticket != _generation || _disposed) return;
+      buffering = false;
       error = store.offline
           ? '离线模式，这首还没下载'
           : (e is ApiException && e.isConnectivity)
               ? '网络不给力，检查后重试'
               : '这首歌暂时播不了，换条线路播';
       store.logDiagnostic('播放失败 ${song.name}');
-      notifyListeners();
+      _notify();
     }
   }
 
   void _onCompleted() {
+    if (_disposed) return;
     if (sleepAfterSong) {
       sleepAfterSong = false;
       _player.pause();
-      notifyListeners();
+      _notify();
       return;
     }
     if (repeat == RepeatMode.one) {
-      _player.seek(Duration.zero);
-      _player.play();
+      final song = current;
+      final ticket = _generation;
+      () async {
+        try {
+          if (_disposed || ticket != _generation) return;
+          await _player.seek(Duration.zero);
+          if (_disposed || ticket != _generation) return;
+          await _player.play();
+          // A finished song starting over is a new play.
+          if (!_disposed && ticket == _generation && song != null) {
+            store.recordPlay(song);
+          }
+        } catch (_) {
+          // The next state event surfaces any real failure.
+        }
+      }();
     } else {
       next(auto: true);
     }
@@ -1802,13 +1990,13 @@ class PlayerCtl extends ChangeNotifier {
   Future<void> setVolume(double v) async {
     volume = v.clamp(0.0, 1.0);
     await _player.setVolume(volume);
-    notifyListeners();
+    _notify();
   }
 
   Future<void> setSpeed(double v) async {
     speed = v;
     await _player.setSpeed(v);
-    notifyListeners();
+    _notify();
   }
 
   void setSleepTimer(int? minutes, {bool afterSong = false}) {
@@ -1820,10 +2008,10 @@ class PlayerCtl extends ChangeNotifier {
       _sleepTimer = Timer(Duration(minutes: minutes), () {
         _player.pause();
         sleepEndsAt = null;
-        notifyListeners();
+        _notify();
       });
     }
-    notifyListeners();
+    _notify();
   }
 
   void removeFromQueue(int i) {
@@ -1844,7 +2032,7 @@ class PlayerCtl extends ChangeNotifier {
       position = Duration.zero;
       _player.stop();
     }
-    notifyListeners();
+    _notify();
   }
 
   /// [to] is the final position (the reorder callback's
@@ -1863,7 +2051,7 @@ class PlayerCtl extends ChangeNotifier {
     } else if (from > index && target <= index) {
       index++;
     }
-    notifyListeners();
+    _notify();
   }
 
   /// Index of the active line for the current position. A
@@ -1896,94 +2084,248 @@ class PlayerCtl extends ChangeNotifier {
     return lines[index].isBackground && index == result ? -1 : index;
   }
 
-  Future<String?> downloadSong(Song song) async {
-    final existing = store.downloads
-        .where((s) => s.id == song.id && s.localPath != null)
-        .firstOrNull;
-    if (existing != null && File(existing.localPath!).existsSync()) {
-      return existing.localPath;
+  /// File name for a downloaded song: readable title and artist
+  /// plus a hash of the song identity, so two songs that share a
+  /// title and artist never share (or overwrite) one file.
+  @visibleForTesting
+  static String downloadFileName(Song song, String ext) {
+    var safe = '${song.name} - ${song.artist}'
+        .replaceAll(RegExp(r'[\/:*?"<>|\x00-\x1F]'), '_')
+        .trim()
+        .replaceAll(RegExp(r'[. ]+$'), '');
+    if (safe.isEmpty) safe = '歌曲';
+    final runes = safe.runes.toList();
+    if (runes.length > 60) safe = String.fromCharCodes(runes.take(60)).trim();
+    return '$safe-${_stableHash(song.id)}.$ext';
+  }
+
+  static String _downloadExt(String address) {
+    final path = Uri.tryParse(address)?.path.toLowerCase() ?? '';
+    for (final ext in const ['flac', 'm4a', 'aac', 'ogg', 'wav']) {
+      if (path.endsWith('.$ext')) return ext;
     }
-    final address = await Api.resolve(song, store.downloadQuality);
-    if (!address.startsWith('http')) return address;
-    final dir = await getApplicationDocumentsDirectory();
-    final folder = Directory('${dir.path}/Downloads');
-    await folder.create(recursive: true);
-    final safe =
-        '${song.name} - ${song.artist}'.replaceAll(RegExp(r'[\/:*?"<>|]'), '_');
-    final ext = address.toLowerCase().contains('.flac')
-        ? 'flac'
-        : address.toLowerCase().contains('.m4a')
-            ? 'm4a'
-            : 'mp3';
-    final file = File('${folder.path}/$safe.$ext');
-    downloadProgress = 0;
-    notifyListeners();
-    final client = Api._newClient();
-    IOSink? sink;
-    var completed = false;
-    try {
-      final res = await client
-          .send(http.Request('GET', Uri.parse(address)))
-          .timeout(const Duration(seconds: 15));
-      if (res.statusCode != 200) {
-        await res.stream.drain<void>().timeout(
-              const Duration(seconds: 5),
-              onTimeout: () {},
-            );
-        throw ApiException(
-          ApiErrorKind.http,
-          '下载失败（${res.statusCode}）',
-          statusCode: res.statusCode,
-        );
+    return 'mp3';
+  }
+
+  /// Concurrent taps for the same song share one download.
+  Future<String?> downloadSong(Song song) {
+    final running = _downloadsInFlight[song.id];
+    if (running != null) return running;
+    final future = _downloadSong(song);
+    _downloadsInFlight[song.id] = future;
+    return future.whenComplete(() {
+      if (identical(_downloadsInFlight[song.id], future)) {
+        _downloadsInFlight.remove(song.id);
       }
-      final total = res.contentLength ?? 0;
-      var received = 0;
-      sink = file.openWrite();
-      // Idle timeout: a stalled body fails instead of hanging,
-      // while a slow but moving download is left alone.
-      await for (final chunk
-          in res.stream.timeout(const Duration(seconds: 30))) {
-        received += chunk.length;
-        sink.add(chunk);
-        if (total > 0) {
-          downloadProgress = received / total;
-          notifyListeners();
+    });
+  }
+
+  Future<String?> _downloadSong(Song song) async {
+    final sameId = store.downloads.where((s) => s.id == song.id).toList();
+    for (final existing in sameId) {
+      final path = existing.localPath;
+      if (path == null) continue;
+      final file = File(path);
+      if (file.existsSync() && file.lengthSync() > 0) {
+        if (sameId.length > 1) {
+          final others = sameId.where((s) => !identical(s, existing)).toList();
+          store.downloads
+              .removeWhere((s) => s.id == song.id && !identical(s, existing));
+          final stillUsed = store.downloads
+              .map((s) => s.localPath)
+              .whereType<String>()
+              .toSet();
+          for (final other in others) {
+            final otherPath = other.localPath;
+            if (otherPath == null || stillUsed.contains(otherPath)) continue;
+            try {
+              final otherFile = File(otherPath);
+              if (await otherFile.exists()) await otherFile.delete();
+            } catch (_) {}
+          }
+          await store.save();
+        }
+        return path;
+      }
+    }
+    // Records whose file is gone (or empty) are dropped up front
+    // so the list never claims a download that is not on disk,
+    // whatever happens to this attempt.
+    final stalePaths =
+        sameId.map((s) => s.localPath).whereType<String>().toSet();
+    if (sameId.isNotEmpty) {
+      store.downloads.removeWhere((s) => s.id == song.id);
+    }
+    var committed = false;
+    File? tempFile;
+    File? finalFile;
+    try {
+      final address = await (debugResolve?.call(song, store.downloadQuality) ??
+          Api.resolve(song, store.downloadQuality));
+      if (!address.startsWith('http')) {
+        // Already a local file: record it as the download so the
+        // list and the disk agree.
+        final local = File(address);
+        if (!await local.exists() || await local.length() == 0) {
+          throw const ApiException(ApiErrorKind.network, '下载失败，请重试');
+        }
+        final saved = Song.fromJson(song.toJson())..localPath = address;
+        store.downloads.insert(0, saved);
+        await store.save();
+        if (store.saveError != null) {
+          store.downloads.removeWhere((s) => s.id == song.id);
+          throw const ApiException(ApiErrorKind.network, '下载保存失败，请重试');
+        }
+        committed = true;
+        return address;
+      }
+      final folder = debugDownloadsDirectory ??
+          Directory(
+              '${(await getApplicationDocumentsDirectory()).path}/Downloads');
+      await folder.create(recursive: true);
+      await _cleanDownloadTemps(folder);
+      final ext = _downloadExt(address);
+      final baseName = downloadFileName(song, ext);
+      final stem = baseName.substring(0, baseName.length - ext.length - 1);
+      var candidate = File('${folder.path}/$baseName');
+      var suffix = 1;
+      // Never overwrite an existing file: it may belong to
+      // another record, or be a finished download whose record
+      // was lost. Take the next free name instead.
+      while (await candidate.exists()) {
+        suffix++;
+        candidate = File('${folder.path}/$stem-$suffix.$ext');
+      }
+      finalFile = candidate;
+      tempFile = File(
+          '${folder.path}/.soda-$baseName.part-${_tempCounter++}-${DateTime.now().microsecondsSinceEpoch}');
+      _activeTempPaths.add(tempFile.path);
+      downloadProgress = 0;
+      _notify();
+      final client = Api._newClient();
+      IOSink? sink;
+      try {
+        final res = await client
+            .send(http.Request('GET', Uri.parse(address)))
+            .timeout(const Duration(seconds: 15));
+        if (res.statusCode != 200) {
+          await res.stream.drain<void>().timeout(
+                const Duration(seconds: 5),
+                onTimeout: () {},
+              );
+          throw ApiException(
+            ApiErrorKind.http,
+            '下载失败（${res.statusCode}）',
+            statusCode: res.statusCode,
+          );
+        }
+        final total = res.contentLength ?? 0;
+        var received = 0;
+        sink = tempFile.openWrite();
+        // Idle timeout: a stalled body fails instead of hanging,
+        // while a slow but moving download is left alone.
+        await for (final chunk
+            in res.stream.timeout(const Duration(seconds: 30))) {
+          received += chunk.length;
+          sink.add(chunk);
+          if (total > 0) {
+            downloadProgress = received / total;
+            _notify();
+          }
+        }
+        await sink.flush();
+        await sink.close();
+        sink = null;
+        if (received == 0 || (total > 0 && received != total)) {
+          throw const ApiException(ApiErrorKind.network, '下载不完整，请重试');
+        }
+      } on TimeoutException {
+        throw const ApiException(ApiErrorKind.timeout, '下载超时，请重试');
+      } on SocketException {
+        throw const ApiException(ApiErrorKind.network, '网络不给力，检查后重试');
+      } on http.ClientException {
+        throw const ApiException(ApiErrorKind.network, '网络不给力，检查后重试');
+      } finally {
+        client.close();
+        if (sink != null) {
+          try {
+            await sink.close();
+          } catch (_) {}
         }
       }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-      if (total > 0 && received != total) {
-        throw const ApiException(ApiErrorKind.network, '下载不完整，请重试');
+      // Same-folder rename: the finished file appears whole, or
+      // not at all. A partial file never looks downloaded.
+      await tempFile.rename(finalFile.path);
+      _activeTempPaths.remove(tempFile.path);
+      tempFile = null;
+      final saved = Song.fromJson(song.toJson())..localPath = finalFile.path;
+      store.downloads.insert(0, saved);
+      await store.save();
+      if (store.saveError != null) {
+        store.downloads.removeWhere((s) => s.id == song.id);
+        throw const ApiException(ApiErrorKind.network, '下载保存失败，请重试');
       }
-      completed = true;
-    } on TimeoutException {
-      throw const ApiException(ApiErrorKind.timeout, '下载超时，请重试');
-    } on SocketException {
-      throw const ApiException(ApiErrorKind.network, '网络不给力，检查后重试');
-    } on http.ClientException {
-      throw const ApiException(ApiErrorKind.network, '网络不给力，检查后重试');
+      committed = true;
+      return finalFile.path;
     } finally {
-      client.close();
-      if (sink != null) {
+      // Clean only what this attempt created: its temp file, and
+      // its final file when the record could not be kept. Files
+      // belonging to other records are never touched here.
+      if (tempFile != null) {
+        _activeTempPaths.remove(tempFile.path);
         try {
-          await sink.close();
+          if (await tempFile.exists()) await tempFile.delete();
         } catch (_) {}
       }
-      if (!completed && await file.exists()) {
-        // Never leave a partial file that looks downloaded.
+      if (!committed && finalFile != null) {
+        final referenced =
+            store.downloads.any((s) => s.localPath == finalFile!.path);
+        if (!referenced) {
+          try {
+            if (await finalFile.exists()) await finalFile.delete();
+          } catch (_) {}
+        }
+      }
+      // Replaced or stale files go away once no record points at
+      // them; a path another record still uses stays.
+      final stillUsed =
+          store.downloads.map((s) => s.localPath).whereType<String>().toSet();
+      for (final path in stalePaths) {
+        if (stillUsed.contains(path)) continue;
+        if (committed && path == finalFile?.path) continue;
         try {
-          await file.delete();
+          final file = File(path);
+          if (await file.exists()) await file.delete();
         } catch (_) {}
       }
-      downloadProgress = -1;
-      notifyListeners();
+      if (sameId.isNotEmpty && !committed) {
+        // Persist the removal of the stale records.
+        await store.save();
+      }
+      if (_downloadsInFlight.length <= 1) {
+        downloadProgress = -1;
+      }
+      _notify();
     }
-    final saved = Song.fromJson(song.toJson())..localPath = file.path;
-    store.downloads.removeWhere((s) => s.id == song.id);
-    store.downloads.insert(0, saved);
-    store.save();
-    return file.path;
+  }
+
+  /// Removes leftover temp files from downloads a killed process
+  /// never finished. Only our own marker names are touched.
+  Future<void> _cleanDownloadTemps(Directory folder) async {
+    try {
+      await for (final entry in folder.list()) {
+        if (entry is! File) continue;
+        final name = entry.path.split('/').last;
+        if (!_isDownloadTempName(name)) continue;
+        // A download running right now owns its temp file.
+        if (_activeTempPaths.contains(entry.path)) continue;
+        try {
+          await entry.delete();
+        } catch (_) {}
+      }
+    } catch (_) {
+      // Cleanup is best-effort; the download itself proceeds.
+    }
   }
 
   Future<String?> downloadCurrent() async {
@@ -2715,6 +3057,7 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    player.dispose();
     super.dispose();
   }
 
@@ -2862,6 +3205,59 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   int tab = 0;
   bool queueOpen = false;
+  bool _lineCheckDone = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _remindLineUpdate());
+  }
+
+  /// When a newer line configuration is published, remind the
+  /// user once per version; updating is their tap.
+  Future<void> _remindLineUpdate() async {
+    if (_lineCheckDone || !mounted) return;
+    _lineCheckDone = true;
+    final store = widget.store;
+    final latest = await ApiExtra.checkLineConfigVersion();
+    if (!mounted || latest == null) return;
+    int numOf(String v) =>
+        int.tryParse(v.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    if (numOf(latest) <= numOf(store.lineConfigVersion) ||
+        latest == store.lineConfigDismissedVersion) {
+      return;
+    }
+    final update = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('线路有更新'),
+        content: Text('新的线路配置 $latest 已发布，很多歌播不了时更新一下就能恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('稍后'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('立即更新'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (update == true) {
+      try {
+        store.lineConfigVersion = await ApiExtra.updateLineConfig();
+        store.save();
+        if (mounted) toast(context, '线路配置已更新 ${store.lineConfigVersion}');
+      } catch (_) {
+        if (mounted) toast(context, '更新失败，稍后再试');
+      }
+    } else {
+      store.lineConfigDismissedVersion = latest;
+      store.save();
+    }
+  }
 
   void _select(int i) => setState(() => tab = i);
 

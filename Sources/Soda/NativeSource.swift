@@ -2096,6 +2096,37 @@ struct NativeSourceProvider {
         try await ConfigRefreshGate.shared.run()
     }
 
+    /// Newest published configuration version, or nil when the
+    /// stored one is already current or no mirror answered with a
+    /// verified document. Checking never applies anything; the
+    /// caller reminds the user and updates on their say-so.
+    static func availableConfigurationVersion() async -> Int? {
+        var best: Int?
+        for endpoint in updateEndpoints {
+            do {
+                let stamp = String(Int(Date().timeIntervalSince1970))
+                let url = try makeURL(endpoint, [("t", stamp)])
+                let envelope = try await fetchJSON(
+                    url, timeout: NativeSourceConfig.current.timeout("config", 6))
+                guard let candidate = LineConfigSignature
+                        .verifiedDocument(from: envelope),
+                      number(candidate["code"]) == 200,
+                      (candidate["ok"] as? Bool) == true,
+                      let raw = dict(candidate["config"]),
+                      let rawVersion = number(raw["version"]),
+                      rawVersion >= 0, rawVersion <= 100_000,
+                      rawVersion == rawVersion.rounded()
+                else { continue }
+                let version = Int(rawVersion)
+                if version > NativeSourceConfig.current.version {
+                    best = max(best ?? 0, version)
+                    break
+                }
+            } catch { continue }
+        }
+        return best
+    }
+
     private static func refreshConfigurationOnce() async throws -> NativeSourceUpdate {
         var data: [String: Any]?
         var bestVersion = NativeSourceConfig.current.version

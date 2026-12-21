@@ -749,3 +749,303 @@ final class DataMigrationRecoveryTests: XCTestCase {
         XCTAssertEqual(decoded.id, song.id)
     }
 }
+
+// MARK: - Playback P0: start gate and seek completion
+
+final class StartGateTests: XCTestCase {
+    func testCurrentStartApplies() {
+        XCTAssertTrue(StartGate.isCurrent(
+            generation: 3, currentGeneration: 3,
+            songID: "a", currentSongID: "a"))
+    }
+    func testSameSongNewerStartSupersedes() {
+        // Restarting the same song must not let the older
+        // start's lyrics, seek, or install land on top.
+        XCTAssertFalse(StartGate.isCurrent(
+            generation: 3, currentGeneration: 4,
+            songID: "a", currentSongID: "a"))
+    }
+    func testDifferentSongRejected() {
+        XCTAssertFalse(StartGate.isCurrent(
+            generation: 3, currentGeneration: 3,
+            songID: "a", currentSongID: "b"))
+        XCTAssertFalse(StartGate.isCurrent(
+            generation: 3, currentGeneration: 3,
+            songID: "a", currentSongID: nil))
+    }
+}
+
+final class SeekContinuationBoxTests: XCTestCase {
+    func testResumeBeforeInstallIsDeliveredOnInstall() async {
+        let box = SeekContinuationBox()
+        box.resume(returning: true)
+        XCTAssertTrue(box.isFinished)
+        let value: Bool = await withCheckedContinuation { box.install($0) }
+        XCTAssertTrue(value)
+    }
+    func testFirstResumeWins() async {
+        let box = SeekContinuationBox()
+        let task = Task<Bool, Never> {
+            await withCheckedContinuation { box.install($0) }
+        }
+        // Cancellation lands first; the late seek callback and
+        // the timeout must both be ignored, not crash.
+        box.resume(returning: false)
+        box.resume(returning: true)
+        box.resume(returning: false)
+        let value = await task.value
+        XCTAssertFalse(value)
+    }
+    func testConcurrentResumesResumeExactlyOnce() async {
+        let box = SeekContinuationBox()
+        let task = Task<Bool, Never> {
+            await withCheckedContinuation { box.install($0) }
+        }
+        DispatchQueue.concurrentPerform(iterations: 64) { index in
+            box.resume(returning: index % 2 == 0)
+        }
+        // Reaching here at all proves exactly one resume: a
+        // second would trap, zero would hang the test.
+        _ = await task.value
+        XCTAssertTrue(box.isFinished)
+    }
+}
+
+// MARK: - Playback P0: stream cache validation
+
+final class ContentRangeParseTests: XCTestCase {
+    func testValidRange() {
+        XCTAssertEqual(
+            StreamCache.parseContentRange("bytes 100-199/1000"),
+            StreamCache.ContentRange(start: 100, end: 199, total: 1000))
+    }
+    func testUnknownTotal() {
+        XCTAssertEqual(
+            StreamCache.parseContentRange("bytes 0-99/*"),
+            StreamCache.ContentRange(start: 0, end: 99, total: nil))
+    }
+    func testMalformedRejected() {
+        for header in ["bytes */1000", "bytes -/1000", "bytes 199-100/1000",
+                       "bytes 0-1000/1000", "bytes 0-99/99", "items 0-99/100",
+                       "bytes a-b/c", "bytes 0-99", "bytes 0-99/100/200",
+                       "bytes -5-99/100", ""] {
+            XCTAssertNil(StreamCache.parseContentRange(header), header)
+        }
+    }
+}
+
+final class StreamCacheVerdictTests: XCTestCase {
+    func testFullBodySkipsToFetchStart() {
+        XCTAssertEqual(
+            StreamCache.verdict(statusCode: 200, contentRange: nil,
+                                expectedLength: 1000, fetchStart: 400),
+            .accept(writeOffset: 0, skip: 400, total: 1000, rangeEnd: 999))
+    }
+    func testFullBodyUnknownLength() {
+        XCTAssertEqual(
+            StreamCache.verdict(statusCode: 200, contentRange: nil,
+                                expectedLength: -1, fetchStart: 0),
+            .accept(writeOffset: 0, skip: 0, total: 0, rangeEnd: nil))
+    }
+    func testFullBodyShorterThanFetchStartFailsFast() {
+        XCTAssertEqual(
+            StreamCache.verdict(statusCode: 200, contentRange: nil,
+                                expectedLength: 300, fetchStart: 400),
+            .failFast)
+    }
+    func testPartialRangeAccepted() {
+        XCTAssertEqual(
+            StreamCache.verdict(statusCode: 206,
+                                contentRange: "bytes 400-999/1000",
+                                expectedLength: 600, fetchStart: 400),
+            .accept(writeOffset: 400, skip: 0, total: 1000, rangeEnd: 999))
+    }
+    func testPartialRangeStartingEarlySkips() {
+        XCTAssertEqual(
+            StreamCache.verdict(statusCode: 206,
+                                contentRange: "bytes 0-999/1000",
+                                expectedLength: 1000, fetchStart: 400),
+            .accept(writeOffset: 0, skip: 400, total: 1000, rangeEnd: 999))
+    }
+    func testPartialWithoutContentRangeRetries() {
+        XCTAssertEqual(
+            StreamCache.verdict(statusCode: 206, contentRange: nil,
+                                expectedLength: 600, fetchStart: 400),
+            .retry)
+        XCTAssertEqual(
+            StreamCache.verdict(statusCode: 206, contentRange: "bytes */1000",
+                                expectedLength: 600, fetchStart: 400),
+            .retry)
+    }
+    func testPartialWithGapFailsFast() {
+        // Bytes starting after the wanted offset would be
+        // delivered at the wrong position.
+        XCTAssertEqual(
+            StreamCache.verdict(statusCode: 206,
+                                contentRange: "bytes 500-999/1000",
+                                expectedLength: 500, fetchStart: 400),
+            .failFast)
+        XCTAssertEqual(
+            StreamCache.verdict(statusCode: 206,
+                                contentRange: "bytes 0-399/1000",
+                                expectedLength: 400, fetchStart: 400),
+            .failFast)
+    }
+    func testDeadAddressAndUnsatisfiableRangeFailFast() {
+        for code in [403, 404, 410, 416] {
+            XCTAssertEqual(
+                StreamCache.verdict(statusCode: code, contentRange: nil,
+                                    expectedLength: -1, fetchStart: 0),
+                .failFast, "\(code)")
+        }
+    }
+    func testServerErrorRetries() {
+        for code in [408, 429, 500, 502, 503] {
+            XCTAssertEqual(
+                StreamCache.verdict(statusCode: code, contentRange: nil,
+                                    expectedLength: -1, fetchStart: 0),
+                .retry, "\(code)")
+        }
+    }
+}
+
+final class StreamCacheMetaTests: XCTestCase {
+    private func meta(total: Int64, ranges: [[Int64]]) -> StreamCache.Meta {
+        var meta = StreamCache.Meta()
+        meta.total = total
+        meta.ranges = ranges
+        return meta
+    }
+    func testCompleteOnlyWhenFileHoldsTotal() {
+        let whole = meta(total: 1000, ranges: [[0, 1000]])
+        XCTAssertTrue(StreamCache.isComplete(meta: whole, fileBytes: 1000))
+        // Truncated file: metadata claims complete, disk disagrees.
+        XCTAssertFalse(StreamCache.isComplete(meta: whole, fileBytes: 600))
+        XCTAssertFalse(StreamCache.isComplete(meta: whole, fileBytes: 0))
+    }
+    func testPartialNeverComplete() {
+        XCTAssertFalse(StreamCache.isComplete(
+            meta: meta(total: 1000, ranges: [[0, 999]]), fileBytes: 1000))
+        XCTAssertFalse(StreamCache.isComplete(
+            meta: meta(total: 1000, ranges: [[100, 1000]]), fileBytes: 1000))
+        XCTAssertFalse(StreamCache.isComplete(
+            meta: meta(total: 0, ranges: [[0, 1000]]), fileBytes: 1000))
+    }
+    func testSanitizeClampsMergesAndDropsDamage() {
+        var damaged = meta(total: 1000,
+                           ranges: [[500, 2000], [0, 600], [-10, 50],
+                                    [700, 700], [1, 2, 3], [900, 800]])
+        damaged.contentType = "not a type"
+        damaged.sanitize(fileBytes: 800)
+        XCTAssertEqual(damaged.ranges, [[0, 800]])
+        XCTAssertNil(damaged.contentType)
+        XCTAssertFalse(damaged.isComplete)
+    }
+    func testSanitizeNegativeTotal() {
+        var damaged = meta(total: -5, ranges: [[0, 100]])
+        damaged.sanitize()
+        XCTAssertEqual(damaged.total, 0)
+        XCTAssertFalse(damaged.isComplete)
+    }
+    func testAddMergesAndClampsToTotal() {
+        var meta = meta(total: 100, ranges: [])
+        meta.add(0, 60)
+        meta.add(50, 500)
+        XCTAssertEqual(meta.ranges, [[0, 100]])
+        XCTAssertTrue(meta.isComplete)
+        meta.add(-10, 10)
+        XCTAssertEqual(meta.ranges, [[0, 100]])
+    }
+    func testCorruptMetadataFileLoadsAsNil() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("soda-meta-test-\(UUID().uuidString).meta")
+        try Data("not json at all".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertNil(StreamCache.Meta.load(from: url))
+    }
+    func testDamagedMetadataFileIsRebuiltSanitized() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("soda-meta-test-\(UUID().uuidString).meta")
+        let json = #"{"total":1000,"ranges":[[0,600],[400,5000],[9,9]]}"#
+        try Data(json.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let loaded = StreamCache.Meta.load(from: url)
+        XCTAssertEqual(loaded?.ranges, [[0, 1000]])
+        // Ranges alone still do not prove the file holds them.
+        XCTAssertFalse(StreamCache.isComplete(
+            meta: try XCTUnwrap(loaded), fileBytes: 700))
+    }
+}
+
+final class StreamCachePruneTests: XCTestCase {
+    private func entry(_ name: String, _ bytes: Int64,
+                       _ age: TimeInterval) -> StreamCache.PruneEntry {
+        StreamCache.PruneEntry(
+            name: name, bytes: bytes,
+            modified: Date(timeIntervalSince1970: age))
+    }
+    func testUnderLimitRemovesNothing() {
+        let entries = [entry("a.mp3", 100, 1), entry("b.mp3", 100, 2)]
+        XCTAssertEqual(StreamCache.pruneSelection(
+            entries: entries, limitBytes: 500, keep: []), [])
+    }
+    func testOldestFirstUntilLimitFits() {
+        let entries = [entry("new.mp3", 300, 3),
+                       entry("old.mp3", 300, 1),
+                       entry("mid.mp3", 300, 2)]
+        XCTAssertEqual(StreamCache.pruneSelection(
+            entries: entries, limitBytes: 500, keep: []),
+            ["old.mp3", "mid.mp3"])
+    }
+    func testKeptFileNeverSelected() {
+        // The in-use file is the oldest and alone over the
+        // limit: everything else goes, it stays.
+        let entries = [entry("playing.mp3", 900, 1),
+                       entry("other.mp3", 300, 2)]
+        XCTAssertEqual(StreamCache.pruneSelection(
+            entries: entries, limitBytes: 500, keep: ["playing.mp3"]),
+            ["other.mp3"])
+    }
+    func testInUseRegistryPinsAndReleases() {
+        let name = "pin-test-\(UUID().uuidString).mp3"
+        XCTAssertFalse(StreamCache.isInUse(name))
+        StreamCache.pinInUse(name)
+        StreamCache.pinInUse(name)
+        XCTAssertTrue(StreamCache.isInUse(name))
+        XCTAssertEqual(StreamCache.inUseCount(name), 2)
+        XCTAssertTrue(StreamCache.inUseNames.contains(name))
+        StreamCache.unpinInUse(name)
+        XCTAssertTrue(StreamCache.isInUse(name))
+        StreamCache.unpinInUse(name)
+        XCTAssertFalse(StreamCache.isInUse(name))
+        // Extra release is harmless.
+        StreamCache.unpinInUse(name)
+        XCTAssertFalse(StreamCache.isInUse(name))
+    }
+}
+
+final class StreamCacheRetryTests: XCTestCase {
+    func testBudgetExhaustsWithoutProgress() {
+        var attempts = 0
+        for _ in 1...6 {
+            let decision = StreamCache.retryDecision(
+                attempts: attempts, progressedBytes: 0)
+            attempts = decision.attempts
+            XCTAssertTrue(decision.shouldRetry)
+        }
+        let last = StreamCache.retryDecision(
+            attempts: attempts, progressedBytes: 0)
+        XCTAssertFalse(last.shouldRetry)
+    }
+    func testProgressEarnsFreshBudget() {
+        let decision = StreamCache.retryDecision(
+            attempts: 6, progressedBytes: 1024 * 1024)
+        XCTAssertEqual(decision.attempts, 1)
+        XCTAssertTrue(decision.shouldRetry)
+    }
+    func testTrickleDoesNotResetBudget() {
+        let decision = StreamCache.retryDecision(
+            attempts: 6, progressedBytes: 1024)
+        XCTAssertFalse(decision.shouldRetry)
+    }
+}

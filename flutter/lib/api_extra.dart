@@ -827,6 +827,16 @@ class ApiExtra {
     return label.startsWith('v') ? label : 'v$label';
   }
 
+  /// Published line-config version label, or null when the
+  /// check fails. Checking applies nothing.
+  static Future<String?> checkLineConfigVersion() async {
+    try {
+      return await updateLineConfig();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Latest published release tag, or null when there is none / the
   /// check fails.
   static Future<String?> checkUpdate() async {

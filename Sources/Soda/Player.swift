@@ -16,6 +16,64 @@ final class PlaybackClock: ObservableObject {
     var stamp = Date()
 }
 
+/// Whether an asynchronous start may still apply its result.
+/// Generation alone decides: the same song started again is a
+/// newer start, and the older one's lyrics, seek, or install
+/// must not land on top of it just because the song id matches.
+enum StartGate {
+    static func isCurrent(generation: Int,
+                          currentGeneration: Int,
+                          songID: String,
+                          currentSongID: String?) -> Bool {
+        generation == currentGeneration && currentSongID == songID
+    }
+}
+
+/// One-shot completion box for a seek continuation. The seek
+/// callback, a timeout, and task cancellation race to resume;
+/// exactly the first one wins and the rest are ignored, so the
+/// continuation always resumes and never resumes twice. A
+/// resume that lands before the continuation is installed is
+/// remembered and delivered on install.
+final class SeekContinuationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var finished = false
+    private var result = false
+
+    var isFinished: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return finished
+    }
+
+    func install(_ continuation: CheckedContinuation<Bool, Never>) {
+        lock.lock()
+        if finished {
+            let value = result
+            lock.unlock()
+            continuation.resume(returning: value)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func resume(returning value: Bool) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        result = value
+        let waiting = continuation
+        continuation = nil
+        lock.unlock()
+        waiting?.resume(returning: value)
+    }
+}
+
 @MainActor
 final class Player: ObservableObject {
     let clock = PlaybackClock()
@@ -784,6 +842,7 @@ final class Player: ObservableObject {
     }
 
     private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false) async {
+        guard !Task.isCancelled else { return }
         let backgroundAssertion = beginBackgroundAssertion()
         defer { endBackgroundAssertion(backgroundAssertion) }
         cancelMix(advanceIfEnded: false)
@@ -802,6 +861,18 @@ final class Player: ObservableObject {
         mixAttemptedFromID = nil
         startGeneration += 1
         let generation = startGeneration
+        // Every asynchronous boundary below re-checks this
+        // before touching shared state: a superseded start
+        // (even of the same song) must never install its item,
+        // seek, lyrics, or error over the newer start.
+        let isCurrentStart = { [weak self] in
+            guard let self else { return false }
+            return StartGate.isCurrent(
+                generation: generation,
+                currentGeneration: self.startGeneration,
+                songID: song.id,
+                currentSongID: self.current?.id)
+        }
         wantsPlay = autoplay
         starting = true
         if countPlay {
@@ -839,11 +910,10 @@ final class Player: ObservableObject {
                 savePlaybackPosition(force: true)
                 if loadLyrics ?? countPlay {
                     let loaded = await SearchService.lyrics(for: song)
-                    if current?.id == song.id {
-                        lyrics = loaded; lyricsLoading = false
-                        refreshActiveLyric(at: currentLyricTime())
-                        updateNowPlaying(); publishLyricIfChanged()
-                    }
+                    guard isCurrentStart() else { return }
+                    lyrics = loaded; lyricsLoading = false
+                    refreshActiveLyric(at: currentLyricTime())
+                    updateNowPlaying(); publishLyricIfChanged()
                 }
                 return
             }
@@ -858,7 +928,7 @@ final class Player: ObservableObject {
             } else {
                 url = crossOnly ? try await resolver.resolveCross(song: song, token: quality.rawValue) : try await resolver.resolve(song: song, token: quality.rawValue, fresh: fresh)
             }
-            guard generation == startGeneration, current?.id == song.id else { return }
+            guard isCurrentStart() else { return }
             // Sound immediately through the stream cache; the
             // old song kept playing while this resolved, and
             // bytes land on disk as they arrive. Waiting for a
@@ -873,15 +943,17 @@ final class Player: ObservableObject {
             var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly)
             var item = made.item
             await applyEQ(to: item)
-            guard generation == startGeneration else { made.loader?.invalidate(); return }
+            guard isCurrentStart() else { made.loader?.invalidate(); return }
             // A local file that fails to load with the EQ tap
             // attached (hi-res / odd channel layouts) retries
             // plain instead of reporting a dead song.
             if playURL.isFileURL {
                 for _ in 0..<20 {
                     if item.status != .unknown { break }
+                    if !isCurrentStart() { break }
                     try? await Task.sleep(nanoseconds: 20_000_000)
                 }
+                guard isCurrentStart() else { made.loader?.invalidate(); return }
                 if item.status == .failed {
                     made.loader?.invalidate()
                     made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly)
@@ -891,12 +963,28 @@ final class Player: ObservableObject {
             }
             currentLoader?.invalidate()
             currentLoader = made.loader
-            StreamCache.prune(keep: Set([made.loader?.cacheFileName].compactMap { $0 }))
+            var pruneKeep = Set([made.loader?.cacheFileName,
+                                 preparedLoader?.cacheFileName,
+                                 fadeLoader?.cacheFileName].compactMap { $0 })
+            if playURL.deletingLastPathComponent().path
+                == StreamCache.directory.path {
+                pruneKeep.insert(playURL.lastPathComponent)
+            }
+            StreamCache.prune(keep: pruneKeep)
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
             if let av { attachSession(to: av); configure(av) }
-            if resumeAt > 0 {
-                await seekPrecise(item: item, to: resumeAt)
-                position = resumeAt
+            if resumeAt > 0, let player = av {
+                let sought = await seekPrecise(player: player, item: item,
+                                               to: resumeAt,
+                                               generation: generation)
+                guard isCurrentStart(), av === player,
+                      player.currentItem === item else { return }
+                if sought {
+                    position = resumeAt
+                } else {
+                    let actual = player.currentTime().seconds
+                    if actual.isFinite { position = actual }
+                }
             }
             if autoplay { playAtRate(); holdStallAssertion() }
             consecutiveStartFailures = 0
@@ -911,7 +999,8 @@ final class Player: ObservableObject {
             var effectiveSong = song
             if song.localFile != nil {
                 let enriched = await SearchService.enrichLocal(song)
-                if enriched != song, current?.id == song.id {
+                guard isCurrentStart() else { return }
+                if enriched != song {
                     effectiveSong = enriched
                     current = enriched
                     Library.shared.updateDownload(enriched)
@@ -920,14 +1009,13 @@ final class Player: ObservableObject {
             }
             if loadLyrics ?? countPlay {
                 let loaded = await SearchService.lyrics(for: effectiveSong)
-                if current?.id == song.id {
-                    lyrics = loaded; lyricsLoading = false
-                    refreshActiveLyric(at: currentLyricTime())
-                    updateNowPlaying(); publishLyricIfChanged()
-                }
+                guard isCurrentStart() else { return }
+                lyrics = loaded; lyricsLoading = false
+                refreshActiveLyric(at: currentLyricTime())
+                updateNowPlaying(); publishLyricIfChanged()
             }
         } catch {
-            guard generation == startGeneration else { return }
+            guard isCurrentStart(), !Task.isCancelled else { return }
             // One silent fresh retry: a cached address can be dead
             // on arrival, and that must not read as a dead song.
             if !fresh, !crossOnly, song.localFile == nil {
@@ -957,22 +1045,83 @@ final class Player: ObservableObject {
         }
     }
 
-    private func seekPrecise(item: AVPlayerItem, to seconds: Double) async {
+    /// Seek the exact player/item pair this start installed.
+    /// The old version sought whatever `av` happened to hold
+    /// (a newer song, after a superseding start) and, when
+    /// `av` was nil, never resumed its continuation at all,
+    /// hanging the start forever. Now the pair and the start
+    /// generation are re-checked at every boundary, the
+    /// continuation is resumed exactly once by whichever of
+    /// callback, timeout, or cancellation lands first, and
+    /// the result says whether the seek actually landed.
+    private func seekPrecise(player: AVPlayer, item: AVPlayerItem,
+                             to seconds: Double,
+                             generation: Int) async -> Bool {
+        guard seconds.isFinite, seconds >= 0 else { return false }
+        func stillBound() -> Bool {
+            !Task.isCancelled
+                && generation == startGeneration
+                && av === player
+                && player.currentItem === item
+        }
         for _ in 0..<50 {
             if item.status == .readyToPlay { break }
-            if item.status == .failed { return }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            if item.status == .failed { return false }
+            guard stillBound() else { return false }
+            do {
+                try await Task.sleep(nanoseconds: 100_000_000)
+            } catch {
+                return false
+            }
         }
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         for _ in 0..<3 {
-            let ok: Bool = await withCheckedContinuation { cont in
-                av?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
-                    cont.resume(returning: finished)
+            guard stillBound() else { return false }
+            let ok = await seekOnce(player: player, item: item, to: target)
+            guard stillBound() else { return false }
+            let now = player.currentTime().seconds
+            if ok && now.isFinite && abs(now - seconds) < 1.5 { return true }
+            do {
+                try await Task.sleep(nanoseconds: 200_000_000)
+            } catch {
+                return false
+            }
+        }
+        return false
+    }
+
+    /// One seek attempt whose continuation cannot hang: a
+    /// missing callback is covered by the timeout, a cancelled
+    /// task resumes immediately, and a superseded item is
+    /// never sought in the first place.
+    private func seekOnce(player: AVPlayer, item: AVPlayerItem,
+                          to target: CMTime) async -> Bool {
+        let box = SeekContinuationBox()
+        let timeout = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            box.resume(returning: false)
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                box.install(continuation)
+                guard !box.isFinished else {
+                    timeout.cancel()
+                    return
+                }
+                guard player.currentItem === item else {
+                    timeout.cancel()
+                    box.resume(returning: false)
+                    return
+                }
+                player.seek(to: target, toleranceBefore: .zero,
+                            toleranceAfter: .zero) { finished in
+                    timeout.cancel()
+                    box.resume(returning: finished)
                 }
             }
-            let now = av?.currentTime().seconds ?? 0
-            if ok && now.isFinite && abs(now - seconds) < 1.5 { return }
-            try? await Task.sleep(nanoseconds: 200_000_000)
+        } onCancel: {
+            timeout.cancel()
+            box.resume(returning: false)
         }
     }
     private func applyEQ(to item: AVPlayerItem) async {

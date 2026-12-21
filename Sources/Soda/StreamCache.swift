@@ -39,16 +39,42 @@ enum StreamCache {
     }
 
     /// A fully cached file for this song and tier, if one exists.
+    /// The recorded ranges alone are not proof: the file itself
+    /// must still hold at least the recorded total. A truncated
+    /// file whose metadata says complete used to be handed to
+    /// the player and die at the truncation point every time.
     static func completeFile(songID: String, tier: String) -> URL? {
         let prefix = key(songID: songID, tier: tier) + "."
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        for name in names where name.hasPrefix(prefix) && !name.hasSuffix(".meta") {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
+        // Newest first: a stale encode under another extension
+        // must not shadow the file written most recently.
+        let candidates = names
+            .filter { $0.hasPrefix(prefix) && !$0.hasSuffix(".meta") }
+            .sorted { lhs, rhs in
+                let left = (try? fm.attributesOfItem(
+                    atPath: directory.appendingPathComponent(lhs).path))?[.modificationDate] as? Date
+                let right = (try? fm.attributesOfItem(
+                    atPath: directory.appendingPathComponent(rhs).path))?[.modificationDate] as? Date
+                return (left ?? .distantPast) > (right ?? .distantPast)
+            }
+        for name in candidates {
             let file = directory.appendingPathComponent(name)
-            if let meta = Meta.load(from: metaURL(for: file)), meta.isComplete {
+            let bytes = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
+            if let meta = Meta.load(from: metaURL(for: file)),
+               isComplete(meta: meta, fileBytes: bytes) {
                 return file
             }
         }
         return nil
+    }
+
+    /// Completeness against the bytes actually on disk: ranges
+    /// claiming bytes past the end of the file are clamped away
+    /// before the verdict, so a short file is never complete.
+    static func isComplete(meta: Meta, fileBytes: Int64) -> Bool {
+        guard meta.total > 0, fileBytes >= meta.total else { return false }
+        return meta.validated(fileBytes: fileBytes).isComplete
     }
 
     /// Register a whole file downloaded ahead of time (the next
@@ -56,16 +82,30 @@ enum StreamCache {
     /// so replaying it later needs no network either. A hard
     /// link keeps this free of a second copy.
     static func adopt(file: URL, songID: String, tier: String) {
-        let ext = file.pathExtension.isEmpty ? "mp3" : file.pathExtension
+        let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
+        var ext = file.pathExtension.lowercased()
+        if !allowed.contains(ext) { ext = "mp3" }
         let dest = fileURL(songID: songID, tier: tier, ext: ext)
         guard dest.path != file.path else { return }
-        let bytes = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
+        // Never replace a file a live loader is writing or
+        // serving from; the staged deck plays from its own
+        // file either way, adoption is only for later replays.
+        guard !isInUse(dest.lastPathComponent) else { return }
+        let fm = FileManager.default
+        let bytes = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
         guard bytes > 0 else { return }
-        try? FileManager.default.removeItem(at: dest)
+        try? fm.removeItem(at: dest)
         do {
-            try FileManager.default.linkItem(at: file, to: dest)
+            try fm.linkItem(at: file, to: dest)
         } catch {
-            guard (try? FileManager.default.copyItem(at: file, to: dest)) != nil else { return }
+            guard (try? fm.copyItem(at: file, to: dest)) != nil else { return }
+        }
+        // A short link or duplicate must not be registered complete.
+        let landed = (try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard landed == bytes else {
+            try? fm.removeItem(at: dest)
+            try? fm.removeItem(at: metaURL(for: dest))
+            return
         }
         var meta = Meta()
         meta.total = bytes
@@ -73,29 +113,110 @@ enum StreamCache {
         meta.save(to: metaURL(for: dest))
     }
 
+    // MARK: In-use registry
+
+    /// Files a live loader is writing or serving from. Pruning
+    /// and adoption consult this on top of any caller keep set:
+    /// the prepared deck's loader, for instance, is not in the
+    /// keep set the playing deck passes, and deleting its file
+    /// mid-write corrupted the seam it was staged for.
+    private static let inUseLock = NSLock()
+    private static var inUseCounts: [String: Int] = [:]
+
+    static func pinInUse(_ name: String) {
+        inUseLock.lock()
+        inUseCounts[name, default: 0] += 1
+        inUseLock.unlock()
+    }
+
+    static func unpinInUse(_ name: String) {
+        inUseLock.lock()
+        if let count = inUseCounts[name] {
+            if count <= 1 { inUseCounts.removeValue(forKey: name) }
+            else { inUseCounts[name] = count - 1 }
+        }
+        inUseLock.unlock()
+    }
+
+    static func isInUse(_ name: String) -> Bool {
+        inUseLock.lock()
+        defer { inUseLock.unlock() }
+        return (inUseCounts[name] ?? 0) > 0
+    }
+
+    static func inUseCount(_ name: String) -> Int {
+        inUseLock.lock()
+        defer { inUseLock.unlock() }
+        return inUseCounts[name] ?? 0
+    }
+
+    static var inUseNames: Set<String> {
+        inUseLock.lock()
+        defer { inUseLock.unlock() }
+        return Set(inUseCounts.keys)
+    }
+
+    struct PruneEntry: Equatable {
+        let name: String
+        let bytes: Int64
+        let modified: Date
+    }
+
+    /// Which entries pruning removes: oldest first until the
+    /// total fits, never anything in `keep`. Pure, so the
+    /// keep-in-use rule is testable without touching disk.
+    static func pruneSelection(entries: [PruneEntry],
+                               limitBytes: Int64,
+                               keep: Set<String>) -> [String] {
+        var total = entries.reduce(Int64(0)) { $0 + max(0, $1.bytes) }
+        guard total > limitBytes else { return [] }
+        var selected: [String] = []
+        let oldestFirst = entries.sorted {
+            $0.modified != $1.modified
+                ? $0.modified < $1.modified
+                : $0.name < $1.name
+        }
+        for entry in oldestFirst {
+            if total <= limitBytes { break }
+            if keep.contains(entry.name) { continue }
+            selected.append(entry.name)
+            total -= max(0, entry.bytes)
+        }
+        return selected
+    }
+
     /// Keep the cache bounded; oldest entries go first. Files in
-    /// `keep` (the song playing now) are never removed.
+    /// `keep` (the song playing now) and files any live loader
+    /// has pinned are never removed. Orphan metadata whose data
+    /// file is gone is cleaned up as well.
     static func prune(limitBytes: Int64 = 500 * 1024 * 1024, keep: Set<String> = []) {
         let fm = FileManager.default
         let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
-        var entries: [(name: String, bytes: Int64, modified: Date)] = []
-        var total: Int64 = 0
+        let protected = keep.union(inUseNames)
+        var entries: [PruneEntry] = []
         for name in names where !name.hasSuffix(".meta") {
             let path = directory.appendingPathComponent(name).path
             let attrs = try? fm.attributesOfItem(atPath: path)
             let bytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
             let modified = (attrs?[.modificationDate] as? Date) ?? .distantPast
-            entries.append((name, bytes, modified))
-            total += bytes
+            entries.append(PruneEntry(name: name, bytes: bytes, modified: modified))
         }
-        guard total > limitBytes else { return }
-        for entry in entries.sorted(by: { $0.modified < $1.modified }) {
-            if total <= limitBytes { break }
-            if keep.contains(entry.name) { continue }
-            let file = directory.appendingPathComponent(entry.name)
+        for name in pruneSelection(entries: entries,
+                                   limitBytes: limitBytes,
+                                   keep: protected) {
+            // Re-check at removal time: a loader may have
+            // pinned the file since the listing was taken.
+            guard !isInUse(name), !keep.contains(name) else { continue }
+            let file = directory.appendingPathComponent(name)
             try? fm.removeItem(at: file)
             try? fm.removeItem(at: metaURL(for: file))
-            total -= entry.bytes
+        }
+        let present = Set(names)
+        for name in names where name.hasSuffix(".meta") {
+            let base = String(name.dropLast(".meta".count))
+            if !present.contains(base), !protected.contains(base) {
+                try? fm.removeItem(at: directory.appendingPathComponent(name))
+            }
         }
     }
 
@@ -120,7 +241,7 @@ enum StreamCache {
         return headers
     }
 
-    struct Meta: Codable {
+    struct Meta: Codable, Equatable {
         var total: Int64 = 0
         var contentType: String?
         /// Half-open byte ranges present in the file, sorted.
@@ -135,13 +256,32 @@ enum StreamCache {
             ranges.contains { $0.count == 2 && $0[0] <= start && $0[1] >= end }
         }
 
-        mutating func add(_ start: Int64, _ end: Int64) {
-            guard end > start else { return }
-            ranges = ranges.filter { $0.count == 2 && $0[1] > $0[0] && $0[0] >= 0 }
-            ranges.append([start, end])
-            ranges.sort { $0[0] < $1[0] }
+        /// Rebuild damaged metadata into a shape range maths can
+        /// trust: negative totals dropped, ranges clamped to the
+        /// recorded total and to the bytes actually on disk,
+        /// overlaps merged. Anything unusable is discarded
+        /// rather than believed, so a partial file can never be
+        /// rebuilt into a complete one.
+        mutating func sanitize(fileBytes: Int64? = nil) {
+            if total < 0 { total = 0 }
+            if let contentType,
+               contentType.isEmpty
+                || contentType.contains(where: { $0.isWhitespace }) {
+                self.contentType = nil
+            }
+            var ceiling = Int64.max
+            if total > 0 { ceiling = min(ceiling, total) }
+            if let fileBytes { ceiling = min(ceiling, max(0, fileBytes)) }
+            var cleaned: [[Int64]] = []
+            for range in ranges where range.count == 2 {
+                let start = range[0]
+                let end = min(range[1], ceiling)
+                guard start >= 0, end > start, start < ceiling else { continue }
+                cleaned.append([start, end])
+            }
+            cleaned.sort { $0[0] < $1[0] }
             var merged: [[Int64]] = []
-            for range in ranges {
+            for range in cleaned {
                 if let last = merged.last, range[0] <= last[1] {
                     merged[merged.count - 1][1] = max(last[1], range[1])
                 } else {
@@ -151,16 +291,23 @@ enum StreamCache {
             ranges = merged
         }
 
+        func validated(fileBytes: Int64) -> Meta {
+            var meta = self
+            meta.sanitize(fileBytes: fileBytes)
+            return meta
+        }
+
+        mutating func add(_ start: Int64, _ end: Int64) {
+            guard start >= 0, end > start else { return }
+            ranges.append([start, end])
+            sanitize()
+        }
+
         static func load(from url: URL) -> Meta? {
             guard let data = try? Data(contentsOf: url),
                   var meta = try? JSONDecoder().decode(Meta.self, from: data)
             else { return nil }
-            // Damaged metadata must not crash range maths or mark
-            // a partial file complete.
-            meta.ranges = meta.ranges.filter {
-                $0.count == 2 && $0[0] >= 0 && $0[1] > $0[0]
-            }
-            if meta.total < 0 { meta.total = 0 }
+            meta.sanitize()
             return meta
         }
 
@@ -169,6 +316,122 @@ enum StreamCache {
                 try? data.write(to: url, options: .atomic)
             }
         }
+    }
+
+    // MARK: Response validation (pure)
+
+    /// A parsed `Content-Range: bytes <start>-<end>/<total>`
+    /// header. `total` is nil when the server sent `*`.
+    struct ContentRange: Equatable {
+        let start: Int64
+        let end: Int64
+        let total: Int64?
+    }
+
+    /// Strict parse: anything malformed is nil, never a
+    /// best-effort number scraped out of the header. The old
+    /// digit-filter parse turned a broken header into offset
+    /// zero and wrote resumed bytes over the head of the file.
+    static func parseContentRange(_ header: String) -> ContentRange? {
+        let trimmed = header.trimmingCharacters(in: .whitespaces)
+        guard trimmed.lowercased().hasPrefix("bytes ") else { return nil }
+        let body = String(trimmed.dropFirst("bytes ".count))
+            .trimmingCharacters(in: .whitespaces)
+        let halves = body.split(separator: "/", omittingEmptySubsequences: false)
+        guard halves.count == 2 else { return nil }
+        let bounds = halves[0].split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2,
+              let start = parseByteCount(bounds[0]),
+              let end = parseByteCount(bounds[1]),
+              end >= start
+        else { return nil }
+        var total: Int64?
+        if halves[1] != "*" {
+            guard let parsed = parseByteCount(halves[1]), parsed > end
+            else { return nil }
+            total = parsed
+        }
+        return ContentRange(start: start, end: end, total: total)
+    }
+
+    private static func parseByteCount(_ text: Substring) -> Int64? {
+        let digits = String(text).trimmingCharacters(in: .whitespaces)
+        guard !digits.isEmpty,
+              digits.allSatisfy({ $0.isNumber && $0.isASCII })
+        else { return nil }
+        return Int64(digits)
+    }
+
+    /// What a response means for a fetch that wants bytes from
+    /// `fetchStart` on. `accept` carries where the first network
+    /// byte lands in the file, how many leading bytes to skip
+    /// before delivery, the total the response proves (0 when
+    /// it proves none), and the last byte the response may
+    /// legitimately carry (nil when unbounded).
+    enum ResponseVerdict: Equatable {
+        case accept(writeOffset: Int64, skip: Int64, total: Int64, rangeEnd: Int64?)
+        /// Transient or malformed: resume and try again.
+        case retry
+        /// The address or the range itself is wrong: fail the
+        /// loading request so the player re-resolves instead of
+        /// retrying a corpse or delivering bytes at wrong offsets.
+        case failFast
+    }
+
+    static func verdict(statusCode: Int,
+                        contentRange: String?,
+                        expectedLength: Int64,
+                        fetchStart: Int64) -> ResponseVerdict {
+        guard fetchStart >= 0 else { return .failFast }
+        switch statusCode {
+        case 200:
+            // The server ignored the Range header and sends the
+            // whole body: write from zero, skip up to fetchStart
+            // before delivery.
+            var total: Int64 = expectedLength > 0 ? expectedLength : 0
+            if let contentRange, let parsed = parseContentRange(contentRange),
+               let rangeTotal = parsed.total {
+                if total > 0, total != rangeTotal { return .retry }
+                total = rangeTotal
+            }
+            if total > 0, fetchStart > total { return .failFast }
+            return .accept(writeOffset: 0, skip: fetchStart, total: total,
+                           rangeEnd: total > 0 ? total - 1 : nil)
+        case 206:
+            // A partial response without a parseable
+            // Content-Range cannot be placed in the file.
+            guard let contentRange,
+                  let parsed = parseContentRange(contentRange)
+            else { return .retry }
+            // Bytes starting after the wanted offset would leave
+            // a gap and be delivered at the wrong position.
+            guard parsed.start <= fetchStart, parsed.end >= fetchStart
+            else { return .failFast }
+            return .accept(writeOffset: parsed.start,
+                           skip: fetchStart - parsed.start,
+                           total: parsed.total ?? 0,
+                           rangeEnd: parsed.end)
+        case 403, 404, 410, 416:
+            // Dead signed address, or a range the resource
+            // cannot satisfy: re-resolving is the only way on.
+            return .failFast
+        default:
+            return .retry
+        }
+    }
+
+    /// Retry budget for a dropped fetch. Real progress since
+    /// the last failure earns a fresh budget, so a long song on
+    /// a flaky network is not failed by drops spread over its
+    /// whole length; a stream that dies immediately every time
+    /// still exhausts the budget and reaches the player.
+    static func retryDecision(attempts: Int,
+                              progressedBytes: Int64)
+        -> (attempts: Int, shouldRetry: Bool) {
+        var attempts = attempts
+        if progressedBytes >= 256 * 1024 { attempts = 0 }
+        attempts += 1
+        return (attempts, attempts <= 6)
     }
 }
 
@@ -204,6 +467,17 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         var fetchStart: Int64
         var attempts = 0
         var awaitingRetry = false
+        /// Last byte the current response may carry, from its
+        /// Content-Range or total. Bytes past it are dropped,
+        /// never written or delivered.
+        var rangeEnd: Int64?
+        /// Delivered count when the current fetch attempt
+        /// started; progress past it earns a fresh retry budget.
+        var deliveredAtAttemptStart: Int64 = 0
+        /// File offset at the last metadata save, so a long
+        /// fetch persists its ranges as it goes instead of only
+        /// at the end (a kill mid-song used to orphan the bytes).
+        var metaSavedAtOffset: Int64 = 0
 
         init(request: AVAssetResourceLoadingRequest, start: Int64, length: Int64, toEnd: Bool) {
             self.request = request
@@ -214,29 +488,90 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         }
     }
 
+    private let pinLock = NSLock()
+    private var pinned = true
+    private static let queueKey = DispatchSpecificKey<UInt8>()
+
     init(remoteURL: URL, songID: String, tier: String, discardExisting: Bool = false) {
         self.remoteURL = remoteURL.httpsUpgraded
         let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
         var ext = remoteURL.pathExtension.lowercased()
         if !allowed.contains(ext) { ext = "mp3" }
         self.fileURL = StreamCache.fileURL(songID: songID, tier: tier, ext: ext)
-        self.meta = StreamCache.Meta.load(from: StreamCache.metaURL(for: fileURL)) ?? StreamCache.Meta()
+        self.meta = StreamCache.Meta()
         super.init()
-        if discardExisting {
+        queue.setSpecific(key: Self.queueKey, value: 1)
+        // Pin before touching the file so pruning and adoption
+        // can never remove it from under this loader.
+        StreamCache.pinInUse(fileURL.lastPathComponent)
+        rebuildCacheState(discardExisting: discardExisting)
+    }
+
+    deinit {
+        releasePin()
+    }
+
+    private func releasePin() {
+        pinLock.lock()
+        let wasPinned = pinned
+        pinned = false
+        pinLock.unlock()
+        if wasPinned {
+            StreamCache.unpinInUse(fileURL.lastPathComponent)
+        }
+    }
+
+    /// Bring file and metadata back into agreement before any
+    /// byte is served. Corrupt or missing metadata means the
+    /// bytes on disk cannot be trusted (their ranges and total
+    /// are unknown), so the file starts over; valid metadata is
+    /// clamped to the bytes actually present. A file another
+    /// live loader has pinned is never truncated or removed.
+    private func rebuildCacheState(discardExisting: Bool) {
+        let fm = FileManager.default
+        let metaURL = StreamCache.metaURL(for: fileURL)
+        let shared = StreamCache.inUseCount(fileURL.lastPathComponent) > 1
+        if discardExisting, !shared {
             // Recovery resolved a fresh address because the old
             // stream died or was a truncated preview. Keeping the
             // old bytes (whose recorded total is the preview
             // length) made the new item replay the same short
             // file and die at the same spot until attempts ran
             // out and the queue skipped or stopped.
-            try? FileManager.default.removeItem(at: fileURL)
-            try? FileManager.default.removeItem(
-                at: StreamCache.metaURL(for: fileURL))
+            try? fm.removeItem(at: fileURL)
+            try? fm.removeItem(at: metaURL)
             meta = StreamCache.Meta()
+            fm.createFile(atPath: fileURL.path, contents: nil)
+            return
         }
-        if !FileManager.default.fileExists(atPath: fileURL.path) {
-            FileManager.default.createFile(atPath: fileURL.path, contents: nil)
+        guard fm.fileExists(atPath: fileURL.path) else {
+            fm.createFile(atPath: fileURL.path, contents: nil)
+            try? fm.removeItem(at: metaURL)
             meta = StreamCache.Meta()
+            return
+        }
+        let fileBytes = (try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard let loaded = StreamCache.Meta.load(from: metaURL) else {
+            if !shared, fileBytes > 0,
+               let handle = try? FileHandle(forWritingTo: fileURL) {
+                try? handle.truncate(atOffset: 0)
+                try? handle.close()
+            }
+            try? fm.removeItem(at: metaURL)
+            meta = StreamCache.Meta()
+            return
+        }
+        meta = loaded.validated(fileBytes: fileBytes)
+        if meta != loaded {
+            meta.save(to: metaURL)
+        }
+        // A tail past the recorded total is stale bytes from an
+        // earlier encode; leaving it made the file longer than
+        // the song it claims to hold.
+        if !shared, meta.total > 0, fileBytes > meta.total,
+           let handle = try? FileHandle(forWritingTo: fileURL) {
+            try? handle.truncate(atOffset: UInt64(meta.total))
+            try? handle.close()
         }
     }
 
@@ -250,13 +585,25 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         return asset
     }
 
+    /// Stop every fetch and release the in-use pin before
+    /// returning. The old fire-and-forget version left queued
+    /// writes able to land in a successor loader's file (same
+    /// song, same cache name) after recovery had discarded it,
+    /// and left the pin held while the successor decided
+    /// whether the file was safe to discard.
     func invalidate() {
-        queue.async { [weak self] in
-            guard let self else { return }
+        let work = { [self] in
             for entry in pending.values { entry.task?.cancel() }
             pending.removeAll()
             session?.invalidateAndCancel()
             session = nil
+            meta.save(to: StreamCache.metaURL(for: fileURL))
+            releasePin()
+        }
+        if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
+            work()
+        } else {
+            queue.sync(execute: work)
         }
     }
 
@@ -265,22 +612,15 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
                         shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
         let dataRequest = loadingRequest.dataRequest
-        let start = dataRequest?.requestedOffset ?? 0
+        let start = max(0, dataRequest?.requestedOffset ?? 0)
         let toEnd = dataRequest?.requestsAllDataToEndOfResource ?? false
-        let length = toEnd ? Int64.max : Int64(dataRequest?.requestedLength ?? 2)
-        let end = toEnd ? meta.total : start + length
-        if meta.total > 0, end > start, meta.covers(start, end),
-           let dataRequest {
+        let length = toEnd ? Int64.max
+                           : max(0, Int64(dataRequest?.requestedLength ?? 2))
+        // A request for content information only, with the total
+        // already known, needs no fetch at all.
+        if dataRequest == nil, meta.total > 0 {
             fillContentInfo(loadingRequest)
-            if serveFromFile(dataRequest, start: start, end: end) >= end - start {
-                loadingRequest.finishLoading()
-                return true
-            }
-            // Short read despite the recorded range: the bytes
-            // already responded cannot be taken back, so finish
-            // with an error and let the player re-ask cleanly
-            // rather than report a truncated file as whole.
-            loadingRequest.finishLoading(with: URLError(.cannotDecodeContentData))
+            loadingRequest.finishLoading()
             return true
         }
         let entry = Pending(request: loadingRequest, start: start, length: length, toEnd: toEnd)
@@ -289,21 +629,36 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         // the remainder: re-downloading bytes already on disk
         // wasted the buffer that keeps playback alive on a weak
         // network, and every extra byte was another chance to
-        // drop mid-song.
-        let wantedEnd = toEnd ? (meta.total > 0 ? meta.total : Int64.max)
-                              : start + length
+        // drop mid-song. A short read against the recorded
+        // range (the file lost bytes the metadata still claims)
+        // simply moves the fetch start back to the last byte
+        // actually served; the remainder is fetched and the
+        // loading request continues, instead of failing a song
+        // whose missing bytes are one range request away.
+        let wantedEnd: Int64
+        if toEnd {
+            wantedEnd = meta.total > 0 ? meta.total : Int64.max
+        } else {
+            let sum = start.addingReportingOverflow(length)
+            wantedEnd = sum.overflow ? Int64.max : sum.partialValue
+        }
         if let range = meta.ranges.first(where: { $0[0] <= start && $0[1] > start }) {
             let cachedEnd = min(range[1], wantedEnd)
-            if cachedEnd > start {
+            if cachedEnd > start, let dataRequest {
                 fillContentInfo(loadingRequest)
-                if let dataRequest {
-                    let served = serveFromFile(dataRequest, start: start, end: cachedEnd)
-                    entry.delivered = served
-                    entry.fetchStart = start + served
-                    if served >= wantedEnd - start {
-                        finish(entry, error: nil)
-                        return true
-                    }
+                let served = serveFromFile(dataRequest, start: start, end: cachedEnd)
+                entry.delivered = served
+                entry.fetchStart = start + served
+                if served >= wantedEnd - start {
+                    finish(entry, error: nil)
+                    return true
+                }
+                // Cached bytes already reach the end of the
+                // resource; asking the network past it only
+                // earns a range error and a retry loop.
+                if meta.total > 0, start + served >= meta.total {
+                    finish(entry, error: nil)
+                    return true
                 }
             }
         }
@@ -352,6 +707,18 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
 
     private func startFetch(_ entry: Pending) {
         entry.awaitingRetry = false
+        entry.sawResponse = false
+        entry.rangeEnd = nil
+        entry.deliveredAtAttemptStart = entry.delivered
+        // Nothing left to fetch: the wanted bytes already reach
+        // the end of the resource. Asking past it earns a range
+        // error, and retrying that looped before failing a song
+        // that was in fact fully delivered.
+        if meta.total > 0, entry.fetchStart >= meta.total {
+            let reached = entry.wantedStart + entry.delivered >= meta.total
+            finish(entry, error: reached ? nil : URLError(.badServerResponse))
+            return
+        }
         var request = URLRequest(url: remoteURL, timeoutInterval: 60)
         for (field, value) in StreamCache.headers(for: remoteURL) {
             request.setValue(value, forHTTPHeaderField: field)
@@ -359,8 +726,11 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         if entry.toEnd || entry.wantedLength == Int64.max {
             request.setValue("bytes=\(entry.fetchStart)-", forHTTPHeaderField: "Range")
         } else {
+            var end = entry.wantedStart + entry.wantedLength - 1
+            if meta.total > 0 { end = min(end, meta.total - 1) }
+            end = max(end, entry.fetchStart)
             request.setValue(
-                "bytes=\(entry.fetchStart)-\(entry.wantedStart + entry.wantedLength - 1)",
+                "bytes=\(entry.fetchStart)-\(end)",
                 forHTTPHeaderField: "Range")
         }
         if session == nil {
@@ -370,11 +740,19 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             // the network path changes mid-song.
             config.multipathServiceType = .handover
             config.timeoutIntervalForRequest = 30
-            session = URLSession(configuration: config, delegate: self, delegateQueue: OperationQueue())
+            // Serial delegate queue: data chunks must reach the
+            // cache queue in arrival order, never reordered by
+            // concurrent delegate delivery.
+            let delegateQueue = OperationQueue()
+            delegateQueue.maxConcurrentOperationCount = 1
+            session = URLSession(configuration: config, delegate: self, delegateQueue: delegateQueue)
         }
-        let task = session?.dataTask(with: request)
+        guard let task = session?.dataTask(with: request) else {
+            finish(entry, error: URLError(.cannotConnectToHost))
+            return
+        }
         entry.task = task
-        task?.resume()
+        task.resume()
     }
 
     private func entry(for task: URLSessionTask) -> Pending? {
@@ -389,93 +767,128 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
                 completionHandler(.cancel)
                 return
             }
-            guard let http = response as? HTTPURLResponse,
-                  http.statusCode == 200 || http.statusCode == 206 else {
+            guard let http = response as? HTTPURLResponse else {
                 completionHandler(.cancel)
-                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                // 403/404/410 mean the signed address itself is
-                // dead: fail fast so the player re-resolves a
-                // fresh one instead of retrying a corpse.
-                if code == 403 || code == 404 || code == 410 {
-                    finish(entry, error: URLError(.badServerResponse))
-                } else {
-                    retryOrFinish(entry, error: URLError(.badServerResponse))
-                }
+                retryOrFinish(entry, error: URLError(.badServerResponse))
                 return
             }
-            entry.sawResponse = true
-            var total: Int64 = 0
-            var rangeStart: Int64 = 0
-            if let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
-               let slash = contentRange.lastIndex(of: "/") {
-                total = Int64(contentRange[contentRange.index(after: slash)...]) ?? 0
-                let bounds = contentRange[..<slash].split(separator: "-")
-                if let first = bounds.first {
-                    rangeStart = Int64(first.filter { $0.isNumber }) ?? 0
-                }
-            }
-            if total == 0, http.statusCode == 200 {
-                total = http.expectedContentLength
-            }
-            if total > 0 {
-                if meta.total > 0, meta.total != total {
+            // One verdict decides placement before any byte is
+            // accepted: status, Content-Range shape, and the
+            // gap check all live in the pure function, so a
+            // malformed or misplaced partial response can never
+            // be written into the file or delivered at the
+            // wrong offset.
+            let verdict = StreamCache.verdict(
+                statusCode: http.statusCode,
+                contentRange: http.value(forHTTPHeaderField: "Content-Range"),
+                expectedLength: http.expectedContentLength,
+                fetchStart: entry.fetchStart)
+            switch verdict {
+            case .failFast:
+                completionHandler(.cancel)
+                finish(entry, error: URLError(.badServerResponse))
+            case .retry:
+                completionHandler(.cancel)
+                retryOrFinish(entry, error: URLError(.badServerResponse))
+            case .accept(let writeOffset, let skip, let total, let rangeEnd):
+                if total > 0, meta.total > 0, meta.total != total {
                     // A different encode of the same song: cached
-                    // bytes no longer line up, start the file over.
+                    // bytes no longer line up. Starting the file
+                    // over is only safe while nothing from the
+                    // old encode has been delivered and no other
+                    // request is reading it; otherwise fail so
+                    // the player re-resolves and discards cleanly
+                    // instead of truncating a file in use.
+                    guard entry.delivered == 0, pending.count == 1 else {
+                        completionHandler(.cancel)
+                        finish(entry, error: URLError(.badServerResponse))
+                        return
+                    }
                     meta = StreamCache.Meta()
                     if let handle = try? FileHandle(forWritingTo: fileURL) {
                         try? handle.truncate(atOffset: 0)
                         try? handle.close()
                     }
                 }
-                meta.total = total
+                if total > 0 { meta.total = total }
+                if let mime = http.mimeType, mime.hasPrefix("audio/"),
+                   let uti = UTType(mimeType: mime) {
+                    meta.contentType = uti.identifier
+                }
+                entry.sawResponse = true
+                entry.writeOffset = writeOffset
+                entry.skip = skip
+                entry.rangeEnd = rangeEnd
+                entry.metaSavedAtOffset = writeOffset
+                meta.save(to: StreamCache.metaURL(for: fileURL))
+                fillContentInfo(entry.request)
+                completionHandler(.allow)
             }
-            if let mime = http.mimeType, mime.hasPrefix("audio/"),
-               let uti = UTType(mimeType: mime) {
-                meta.contentType = uti.identifier
-            }
-            if http.statusCode == 206 {
-                entry.writeOffset = rangeStart
-                entry.skip = max(0, entry.fetchStart - rangeStart)
-            } else {
-                entry.writeOffset = 0
-                entry.skip = entry.fetchStart
-            }
-            fillContentInfo(entry.request)
-            completionHandler(.allow)
         }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         queue.async { [weak self] in
             guard let self, let entry = entry(for: dataTask) else { return }
+            // Clamp to what this response may legitimately
+            // carry: its Content-Range end and the recorded
+            // total. Extra bytes past either used to be written
+            // and delivered, stretching the file past the song
+            // and feeding the player bytes beyond the resource.
+            var allowed = Int64(data.count)
+            if let rangeEnd = entry.rangeEnd {
+                allowed = min(allowed, max(0, rangeEnd - entry.writeOffset + 1))
+            }
+            if meta.total > 0 {
+                allowed = min(allowed, max(0, meta.total - entry.writeOffset))
+            }
+            guard allowed > 0 else { return }
+            let chunk = Data(data.prefix(Int(allowed)))
             var wrote = false
             if let handle = try? FileHandle(forWritingTo: fileURL) {
                 do {
                     try handle.seek(toOffset: UInt64(entry.writeOffset))
-                    try handle.write(contentsOf: data)
+                    try handle.write(contentsOf: chunk)
                     wrote = true
                 } catch { wrote = false }
                 try? handle.close()
             }
+            // Only bytes that landed are recorded; a failed
+            // write still delivers for playback but leaves a
+            // gap in the ranges, so the file is never marked
+            // complete over a hole.
             if wrote {
-                meta.add(entry.writeOffset, entry.writeOffset + Int64(data.count))
+                meta.add(entry.writeOffset, entry.writeOffset + Int64(chunk.count))
             }
-            entry.writeOffset += Int64(data.count)
+            entry.writeOffset += Int64(chunk.count)
+            if entry.writeOffset - entry.metaSavedAtOffset >= 1024 * 1024 {
+                entry.metaSavedAtOffset = entry.writeOffset
+                meta.save(to: StreamCache.metaURL(for: fileURL))
+            }
 
-            var deliverable = data
+            var deliverable = chunk
             if entry.skip > 0 {
-                let skipped = min(entry.skip, Int64(data.count))
+                let skipped = min(entry.skip, Int64(chunk.count))
                 entry.skip -= skipped
-                deliverable = data.dropFirst(Int(skipped))
+                deliverable = Data(chunk.dropFirst(Int(skipped)))
             }
+            var remaining = Int64.max
             if !entry.toEnd {
-                let remaining = entry.wantedLength - entry.delivered
-                if Int64(deliverable.count) > remaining {
-                    deliverable = deliverable.prefix(Int(max(remaining, 0)))
-                }
+                remaining = entry.wantedLength - entry.delivered
+            }
+            if meta.total > 0 {
+                remaining = min(remaining,
+                                meta.total - entry.wantedStart - entry.delivered)
+            }
+            if Int64(deliverable.count) > remaining {
+                deliverable = Data(deliverable.prefix(Int(max(remaining, 0))))
             }
             if !deliverable.isEmpty, let dataRequest = entry.request.dataRequest {
-                dataRequest.respond(with: Data(deliverable))
+                dataRequest.respond(with: deliverable)
+                entry.delivered += Int64(deliverable.count)
+            } else if entry.request.dataRequest == nil {
+                // Information-only request: count the bytes so
+                // completion can tell a real answer from a drop.
                 entry.delivered += Int64(deliverable.count)
             }
         }
@@ -498,10 +911,14 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             // dropped stream, not the end of the song: treating
             // it as success made the item "finish" halfway and
             // the queue cut away. Resume from the last byte.
+            // A bounded request that reaches the end of the
+            // resource is satisfied even when it asked past it.
+            let reachedResourceEnd = meta.total > 0
+                && entry.wantedStart + entry.delivered >= meta.total
             let reachedEnd = entry.toEnd
-                ? (meta.total <= 0
-                   || entry.wantedStart + entry.delivered >= meta.total)
-                : entry.delivered >= entry.wantedLength
+                ? (meta.total <= 0 || reachedResourceEnd)
+                : (entry.delivered >= entry.wantedLength
+                   || reachedResourceEnd)
             let satisfied = error == nil && entry.sawResponse && reachedEnd
             if satisfied {
                 finish(entry, error: nil)
@@ -517,11 +934,17 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
     /// the player as an error and triggers a re-resolve.
     private func retryOrFinish(_ entry: Pending, error: Error) {
         guard pending[ObjectIdentifier(entry.request)] === entry else { return }
-        entry.attempts += 1
-        guard entry.attempts <= 6 else {
+        let decision = StreamCache.retryDecision(
+            attempts: entry.attempts,
+            progressedBytes: entry.delivered - entry.deliveredAtAttemptStart)
+        entry.attempts = decision.attempts
+        guard decision.shouldRetry else {
             finish(entry, error: error)
             return
         }
+        // Resume exactly where delivery stopped: bytes already
+        // served from cache or network are never re-fetched,
+        // and the gap a truncated stream left is filled first.
         entry.fetchStart = entry.wantedStart + entry.delivered
         entry.sawResponse = false
         entry.awaitingRetry = true

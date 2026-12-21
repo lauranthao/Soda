@@ -458,7 +458,7 @@ enum LyricsPresentationStyle: String, CaseIterable {
     case classic, karaoke, poster, turntable, glass, vinyl
     var anchorY: CGFloat { switch self { case .karaoke: return 0.50; case .poster: return 0.42; case .glass: return 0.45; default: return 0.36 } }
     var spacing: CGFloat { switch self { case .karaoke: return 34; case .poster: return 40; case .turntable: return 18; case .glass: return 22; case .vinyl: return 14; case .classic: return 25 } }
-    var centered: Bool { self == .karaoke || self == .poster || self == .glass }
+    var centered: Bool { self == .karaoke || self == .glass }
     var fontScale: CGFloat { switch self { case .karaoke: return 1.15; case .poster: return 1.08; case .turntable, .vinyl: return 0.72; case .glass: return 0.9; case .classic: return 1 } }
     /// Structural identity of each layout, asserted by tests so
     /// the six styles can never silently collapse into one list.
@@ -801,7 +801,6 @@ struct LyricsView: View {
               }
               .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
             }
-            .modifier(LyricRowDecoration(presentation: presentation, isActive: isActive, tint: tint))
             .foregroundStyle(tint)
             .multilineTextAlignment(presentation.centered ? .center : .leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -923,11 +922,6 @@ private struct LyricInterludeRow: View {
     }
 }
 
-private struct LyricRowDecoration: ViewModifier {
-    let presentation: LyricsPresentationStyle; let isActive: Bool; let tint: Color
-    func body(content: Content) -> some View { content }
-}
-
 /// Six structurally different row layouts over one shared lyric
 /// engine. Classic: accent bar. Karaoke: centred stage + progress
 /// bar + next-line cue. Poster: asymmetric offset + time mark.
@@ -998,7 +992,7 @@ struct LyricRowLayout<Content: View>: View {
                     }
                     .frame(width: 18, height: 18)
                     Rectangle().fill(tint.opacity(0.2)).frame(width: 1)
-                        .frame(minHeight: 24)
+                        .frame(maxHeight: .infinity)
                 }
                 content()
             }
