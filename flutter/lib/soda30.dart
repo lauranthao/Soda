@@ -2086,16 +2086,16 @@ class SodaHomePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.only(top: SodaLayout.sm),
+      padding: const EdgeInsets.only(top: SodaLayout.sm, bottom: 24),
       children: [
         const PageHeader(
-          eyebrow: 'Soda · Home',
-          title: 'Soda',
-          subtitle: 'Soda Now、智能发现、电台、心情和你的听歌洞察都在这里。',
+          eyebrow: 'SODA · YOUR MUSIC SPACE',
+          title: '发现属于你的音乐',
+          subtitle: '从最近播放开始，也可以探索新的声音与灵感。',
         ),
+        const SizedBox(height: SodaLayout.xl),
+        Soda30EntrySection(store: store, player: player, title: '快速开始'),
         const SizedBox(height: SodaLayout.lg),
-        Soda30EntrySection(store: store, player: player, title: '开始听'),
-        const SizedBox(height: SodaLayout.md),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
           child: _CoverFlowHomeFeature(
