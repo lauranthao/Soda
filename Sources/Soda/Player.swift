@@ -1042,7 +1042,7 @@ final class Player: ObservableObject {
                 if nextStep < ladder.count {
                     await start(song, resumeAt: resumeAt, autoplay: autoplay,
                                 countPlay: countPlay, loadLyrics: loadLyrics,
-                                fresh: true, crossOnly: false,
+                                fresh: true, crossOnly: crossOnly,
                                 qualityOverride: ladder[nextStep],
                                 fallbackStep: nextStep)
                     return

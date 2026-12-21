@@ -200,7 +200,7 @@ struct NativeSourceConfig: Codable, Sendable {
     ]
     /// Per-endpoint request timeouts, milliseconds.
     var timeouts: [String: Int] = [
-        "mirror": 8000, "parser": 6000, "qqPublic": 9000,
+        "mirror": 8000, "parser": 6000, "qqPublic": 5000,
         "qqDetail": 3000, "musicu": 3000, "qishui": 4500,
         "migu": 3000, "wySearch": 4000, "kwSearch": 4000,
         "bili": 6000, "hot": 5000, "search": 5000,
@@ -672,13 +672,23 @@ struct NativeSourceProvider {
                     },
                     delayMS: config.wyLosslessHedgeMS)
             }
-            // A lossless answer can be a preview stub; the high
-            // tier behind it is a full stream and must get a turn
-            // instead of failing the song.
-            return try await hedged(
-                first: { try await parserResolve(platform: "kg", id: id.uppercased()) },
-                second: { try await parserResolve(platform: "kg", id: id.uppercased(), level: "exhigh") },
-                delayMS: config.wyLosslessHedgeMS)
+            // A lossless answer can be a preview stub; lower
+            // tiers behind it are full streams and must get a
+            // turn instead of failing the song. Some songs only
+            // answer at standard tier.
+            do {
+                return try await hedged(
+                    first: { try await parserResolve(platform: "kg", id: id.uppercased()) },
+                    second: { try await parserResolve(platform: "kg", id: id.uppercased(), level: "exhigh") },
+                    delayMS: config.wyLosslessHedgeMS)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                return try await raceFirst([
+                    { try await parserResolve(platform: "kg", id: id.uppercased(), level: "hq") },
+                    { try await parserResolve(platform: "kg", id: id.uppercased(), level: "standard") },
+                ])
+            }
         case .kw, .bd:
             // Bodian shares the KuWo catalog and its ids, so both
             // lines ask the same resolver.
@@ -840,7 +850,7 @@ struct NativeSourceProvider {
                          ("br", br)]
                             + config.extraQuery("mirror"))
                     let data = try await fetchJSON(
-                        url, headers: config.mergedHeaders("mirror"),
+                        url, headers: config.mergedHeaders("mirror", ["User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"]),
                         timeout: config.timeout("mirror", 8))
                     guard let address = text(data["url"]),
                           let rate = number(data["br"]), rate >= 96,
@@ -1004,20 +1014,12 @@ struct NativeSourceProvider {
             }
             return try await raceTiered(attempts)
         }
-        let publicRetry: Attempt = {
-            do { return try await publicLine() }
-            catch is CancellationError { throw CancellationError() }
-            catch {
-                try await Task.sleep(nanoseconds: UInt64(NativeSourceConfig.current.number("retryDelayMS", 300)) * 1_000_000)
-                return try await publicLine()
-            }
-        }
         // Anonymous vkey answers empty for paid songs, so holding
         // the public line behind it only added the hedge delay to
         // every track. Both start together; first full address
         // wins. Order and switches come from the configuration.
         let config = NativeSourceConfig.current
-        let routes: [String: Attempt] = ["public": publicRetry, "vkey": vkeyLine]
+        let routes: [String: Attempt] = ["public": publicLine, "vkey": vkeyLine]
         let attempts = config.list("qqOrder", ["public", "vkey"])
             .filter { config.isEnabled($0) }
             .compactMap { routes[$0] }
@@ -1026,18 +1028,21 @@ struct NativeSourceProvider {
     }
 
     private static func qqPublicResolve(songID: String, token: String) async throws -> URL {
-        // Ask for the tier the listener picked, then step down:
-        // no quality parameter defaults to the heaviest tier,
-        // which is slow to start and sometimes risk-controlled.
+        // Ask for the tier the listener picked, then step down.
+        // Tiers race with a hold for the higher tier: serial
+        // stepping cost seconds per downgrade, and the upstream
+        // risk control is intermittent per tier.
         let config = NativeSourceConfig.current
         let wanted = Int(config.tier("qqPublic", token, "14")) ?? 14
         let ladder = config.list("qqPublicLadder", ["14", "10", "8", "6"])
             .compactMap(Int.init)
-        var lastError: Error = miss("解析线路没有给出播放地址")
-        var seenQualities = Set<Int>()
+        var qualities: [Int] = []
         for quality in [wanted] + ladder
-        where quality <= wanted && seenQualities.insert(quality).inserted {
-            do {
+        where quality <= wanted && !qualities.contains(quality) {
+            qualities.append(quality)
+        }
+        let attempts: [Attempt] = qualities.map { quality in
+            {
                 let url = try makeURL(
                     config.endpoint("qqPublic", "https://api.vkeys.cn/music/tencent/song/link"),
                     [("id", songID), ("quality", String(quality))]
@@ -1046,26 +1051,20 @@ struct NativeSourceProvider {
                     url,
                     headers: config.mergedHeaders(
                         "qqPublic", ["User-Agent": "Mozilla/5.0"]),
-                    timeout: config.timeout("qqPublic", 9))
+                    timeout: config.timeout("qqPublic", 5))
                 guard number(data["code"]) == 0,
                       let payload = dict(data["data"]),
                       let address = text(payload["url"]),
                       let resolved = httpsURL(address)
                 else { throw miss("解析线路没有给出播放地址") }
-                // A near-silent bitrate is a preview stub, not the
-                // song; keep stepping down instead of playing it.
                 if let kbps = text(payload["kbps"]),
                    let value = Int(kbps.filter(\.isNumber)), value > 0, value < config.number("previewKbps", 48) {
                     throw miss("解析线路没有给出播放地址")
                 }
                 return resolved
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                lastError = error
             }
         }
-        throw lastError
+        return try await raceTiered(attempts)
     }
 
     private static func qqSongDetail(
@@ -1575,6 +1574,9 @@ struct NativeSourceProvider {
     /// including featuring credits.
     static func splitArtists(_ artist: String) -> [String] {
         var value = artist
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "\\u0026", with: "&")
         for marker in [" feat. ", " feat ", " ft. ", " ft ", " featuring "] {
             value = value.replacingOccurrences(
                 of: marker, with: ",", options: .caseInsensitive)
