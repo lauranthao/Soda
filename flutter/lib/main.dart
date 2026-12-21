@@ -27,12 +27,13 @@ part 'lyrics_styles.dart';
 part 'extra_pages.dart';
 part 'ui30.dart';
 part 'themes.dart';
+part 'cover_flow.dart';
 
 /// Default accent (奶油汽水); the active theme's accent is read through
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 144;
+const sodaBuild = 145;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -7409,6 +7410,15 @@ class _PlayerPageState extends State<PlayerPage> {
                 if (context.mounted) toast(context, '$e');
               }
             },
+          ),
+          const SizedBox(width: SodaLayout.xs),
+          utility(
+            CupertinoIcons.square_stack_3d_up,
+            'Cover Flow',
+            () => Navigator.of(context).push(MaterialPageRoute(
+                fullscreenDialog: true,
+                builder: (_) =>
+                    CoverFlowPage(store: widget.store, player: player))),
           ),
           const SizedBox(width: SodaLayout.xs),
           PopupMenuButton<PlayerStyle>(

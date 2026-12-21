@@ -316,6 +316,7 @@ struct ScreenshotPageView: View {
             case "ringtone": RingtoneView()
             case "poster": LyricPosterView()
             case "player": PlayerView()
+            case "coverflow": CoverFlowView()
             default: ContentView()
             }
         }

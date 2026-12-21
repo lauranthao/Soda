@@ -1142,3 +1142,65 @@ final class StreamCacheRetryTests: XCTestCase {
         XCTAssertFalse(decision.shouldRetry)
     }
 }
+
+final class CoverFlowMathTests: XCTestCase {
+    func testCentreIsFlatAndFullSize() {
+        let t = CoverFlowMath.transform(distance: 0)
+        XCTAssertEqual(t.rotationDegrees, 0, accuracy: 0.001)
+        XCTAssertEqual(t.scale, 1, accuracy: 0.001)
+        XCTAssertEqual(t.xFactor, 0, accuracy: 0.001)
+        XCTAssertEqual(t.opacity, 1, accuracy: 0.001)
+    }
+    func testSidesMirrorEachOther() {
+        let left = CoverFlowMath.transform(distance: -2)
+        let right = CoverFlowMath.transform(distance: 2)
+        XCTAssertEqual(left.rotationDegrees, -right.rotationDegrees, accuracy: 0.001)
+        XCTAssertEqual(left.xFactor, -right.xFactor, accuracy: 0.001)
+        XCTAssertEqual(left.scale, right.scale, accuracy: 0.001)
+        XCTAssertEqual(left.opacity, right.opacity, accuracy: 0.001)
+    }
+    func testFartherIsSmallerDarkerAndBehind() {
+        var previous = CoverFlowMath.transform(distance: 0)
+        for d in [0.5, 1.0, 2.0, 3.0, 4.0] {
+            let t = CoverFlowMath.transform(distance: d)
+            XCTAssertLessThan(t.scale, previous.scale)
+            XCTAssertLessThan(t.opacity, previous.opacity)
+            XCTAssertLessThan(t.zIndex, previous.zIndex)
+            XCTAssertLessThanOrEqual(t.brightness, previous.brightness)
+            previous = t
+        }
+    }
+    func testTransformIsContinuous() {
+        // No stepped positions: a small drag moves every value a
+        // small amount, never a jump.
+        for base in stride(from: -3.0, through: 3.0, by: 0.25) {
+            let a = CoverFlowMath.transform(distance: base)
+            let b = CoverFlowMath.transform(distance: base + 0.01)
+            XCTAssertLessThan(abs(b.rotationDegrees - a.rotationDegrees), 1)
+            XCTAssertLessThan(abs(b.xFactor - a.xFactor), 0.05)
+            XCTAssertLessThan(abs(b.scale - a.scale), 0.01)
+        }
+    }
+    func testSnapUsesInertiaAndClamps() {
+        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 5, projectedOffset: 5.2, count: 100), 5)
+        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 5, projectedOffset: 9, count: 100), 7)
+        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 1, projectedOffset: -10, count: 100), 0)
+        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 98, projectedOffset: 200, count: 100), 99)
+        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 0, projectedOffset: 0, count: 1), 0)
+        XCTAssertEqual(CoverFlowMath.snapTarget(offset: 0, projectedOffset: 0, count: 0), 0)
+    }
+    func testVisibleWindowIsBoundedAtAnyQueueSize() {
+        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 0, count: 1), [0])
+        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 0.4, count: 2), [0, 1])
+        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 500, count: 1000).count, 9)
+        XCTAssertEqual(CoverFlowMath.visibleRange(offset: 999, count: 1000).last, 999)
+        XCTAssertTrue(CoverFlowMath.visibleRange(offset: 0, count: 0).isEmpty)
+    }
+    func testRubberBandPastEnds() {
+        XCTAssertEqual(CoverFlowMath.rubberBanded(5, count: 10), 5)
+        XCTAssertLessThan(CoverFlowMath.rubberBanded(-2, count: 10), 0)
+        XCTAssertGreaterThan(CoverFlowMath.rubberBanded(-2, count: 10), -2)
+        XCTAssertGreaterThan(CoverFlowMath.rubberBanded(11, count: 10), 9)
+        XCTAssertLessThan(CoverFlowMath.rubberBanded(11, count: 10), 11)
+    }
+}

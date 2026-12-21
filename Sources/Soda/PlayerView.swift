@@ -330,6 +330,7 @@ struct PlayerView: View {
     @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
     @State private var showCarMode = false
+    @State private var showCoverFlow = false
     @State private var showPoster = false
     @State private var showRingtone = false
     @State private var editingQueue = false
@@ -394,6 +395,9 @@ struct PlayerView: View {
         // whatever the theme's own text colour is.
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
+        .fullScreenCover(isPresented: $showCoverFlow) {
+            CoverFlowView().environmentObject(player).environmentObject(library)
+        }
         .fullScreenCover(isPresented: $showCarMode) {
             CarModeView().environmentObject(player).environmentObject(library)
         }
@@ -2846,6 +2850,9 @@ struct PlayerView: View {
             }
             Button { showPoster = true } label: {
                 Label("歌词海报", systemImage: "photo.on.rectangle")
+            }
+            Button { showCoverFlow = true } label: {
+                Label("Cover Flow", systemImage: "square.stack.3d.up")
             }
             Button { showCarMode = true } label: {
                 Label("车载模式", systemImage: "car.fill")
