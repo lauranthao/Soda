@@ -102,6 +102,9 @@ struct SodaDiscoveryView: View {
     @State private var failed = false
     @State private var fromCache = false
     @State private var batch = 0
+    @State private var loadGeneration = 0
+    @State private var discoveryTask: Task<Void, Never>?
+    @State private var selectionTask: Task<Void, Never>?
     private let exploreStyles = ["流行", "摇滚", "民谣", "电子", "爵士", "轻音乐"]
 
     private var hasHistory: Bool {
@@ -193,7 +196,11 @@ struct SodaDiscoveryView: View {
         }
         .refreshable {
             batch += 1
-            await loadAndWait()
+            loadGeneration += 1
+            let generation = loadGeneration
+            discoveryTask?.cancel()
+            loading = false
+            await loadAndWait(generation: generation)
         }
         .onAppear {
             if roamItems.isEmpty && dailyItems.isEmpty {
@@ -210,6 +217,14 @@ struct SodaDiscoveryView: View {
                 }
                 load()
             }
+        }
+        .onDisappear {
+            loadGeneration += 1
+            discoveryTask?.cancel()
+            discoveryTask = nil
+            selectionTask?.cancel()
+            selectionTask = nil
+            loading = false
         }
     }
 
@@ -290,25 +305,42 @@ struct SodaDiscoveryView: View {
     }
 
     private func load() {
-        Task { await loadAndWait() }
+        guard !loading else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
+        discoveryTask?.cancel()
+        discoveryTask = Task { @MainActor in
+            await loadAndWait(generation: generation)
+        }
     }
 
     @MainActor
-    private func loadAndWait() async {
+    private func loadAndWait(generation: Int) async {
         guard !loading else { return }
         loading = true
         failed = false
+        defer {
+            if generation == loadGeneration {
+                loading = false
+                discoveryTask = nil
+            }
+        }
         if hasHistory {
             let result = await RoamService.recommend(
                 stats: library.stats, liked: library.liked,
                 recent: library.recent, downloads: library.downloads,
                 batch: batch)
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             if !result.items.isEmpty { roamItems = result.items }
         }
         await loadDaily()
+        guard !Task.isCancelled, generation == loadGeneration else { return }
         await loadSimilar()
+        guard !Task.isCancelled, generation == loadGeneration else { return }
         await loadNew()
+        guard !Task.isCancelled, generation == loadGeneration else { return }
         await loadAlbumExplore()
+        guard !Task.isCancelled, generation == loadGeneration else { return }
         applyFeedback()
         // Rank every discovery list with the 4.0 profile
             // scorer (event weights + feedback + queue exclusion
@@ -334,11 +366,11 @@ struct SodaDiscoveryView: View {
                                     now: Date())
             fromCache = false
         }
-        loading = false
     }
 
     private func loadNew() async {
         let page = await SearchService.searchPage("新歌", page: batch % 4)
+        guard !Task.isCancelled else { return }
         let known = Set(library.stats.map(\.song.id))
         let songs = Soda30Logic.deduped(page.songs)
             .filter { !known.contains($0.id) }
@@ -358,6 +390,7 @@ struct SodaDiscoveryView: View {
             return
         }
         let page = await SearchService.searchPage(album, page: 0)
+        guard !Task.isCancelled else { return }
         let known = Set(library.stats.map(\.song.id))
         let songs = Soda30Logic.deduped(page.songs)
             .filter { !known.contains($0.id) }
@@ -368,14 +401,17 @@ struct SodaDiscoveryView: View {
 
     private func loadStyle(_ style: String) {
         selectedStyle = style
-        Task { @MainActor in
+        selectionTask?.cancel()
+        selectionTask = Task { @MainActor in
             let page = await SearchService.searchPage(style + " 新歌",
                                                       page: batch % 4)
+            guard !Task.isCancelled, selectedStyle == style else { return }
             let songs = Soda30Logic.deduped(page.songs)
             styleItems = SodaRecommender.ranked(
                 songs.map { RoamItem(song: $0, reason: "\(style)风格探索") },
                 library: library, limit: 30, artistCap: 2)
             applyFeedback()
+            selectionTask = nil
         }
     }
 
@@ -391,6 +427,7 @@ struct SodaDiscoveryView: View {
             }
         } else {
             let page = await SearchService.searchPage("热门歌曲", page: 0)
+            guard !Task.isCancelled else { return }
             dailyItems = Soda30Logic.deduped(page.songs).prefix(20).map {
                 RoamItem(song: $0, reason: "今日热门搜索")
             }
@@ -409,6 +446,7 @@ struct SodaDiscoveryView: View {
         }
         let artist = Soda30Logic.primaryArtist(current.artist)
         let page = await SearchService.searchPage(artist, page: 0)
+        guard !Task.isCancelled else { return }
         let songs = Soda30Logic.deduped(page.songs)
             .filter { $0.id != current.id }
         similarItems = songs.prefix(20).map {
@@ -418,8 +456,10 @@ struct SodaDiscoveryView: View {
 
     private func loadArtist(_ artist: String) {
         selectedArtist = artist
-        Task { @MainActor in
+        selectionTask?.cancel()
+        selectionTask = Task { @MainActor in
             let page = await SearchService.searchPage(artist, page: batch % 4)
+            guard !Task.isCancelled, selectedArtist == artist else { return }
             let songs = Soda30Logic.deduped(page.songs).filter {
                 Soda30Logic.normalize($0.artist)
                     .contains(Soda30Logic.normalize(artist))
@@ -428,6 +468,7 @@ struct SodaDiscoveryView: View {
                 songs.map { RoamItem(song: $0, reason: "你常听 \(artist)") },
                 library: library, limit: 30, artistCap: 30)
             applyFeedback()
+            selectionTask = nil
         }
     }
 }
