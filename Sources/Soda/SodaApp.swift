@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct SodaApp: App {
+    @UIApplicationDelegateAdaptor(SodaApplicationDelegate.self) private var applicationDelegate
     @StateObject private var library = Library.shared
     @StateObject private var player = Player.shared
     @State private var pendingLineVersion: Int?
