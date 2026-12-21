@@ -58,23 +58,17 @@ struct SodaApp: App {
                 }
                 .onAppear {
                     player.onPlay = { [weak library] song in library?.addRecent(song) }
-                    // Check for a newer line configuration at most
-                    // every six hours and remind the user; applying
-                    // it is their tap, never silent.
-                    let defaults = UserDefaults.standard
-                    let lastCheck = defaults.double(
-                        forKey: "nativeSource.lastUpdateCheckAt")
-                    if Date().timeIntervalSince1970 - lastCheck > 6 * 3600 {
-                        defaults.set(Date().timeIntervalSince1970,
-                                     forKey: "nativeSource.lastUpdateCheckAt")
-                        Task {
-                            guard let version = await NativeSourceProvider
-                                    .availableConfigurationVersion(),
-                                  version != defaults.integer(
-                                    forKey: "nativeSource.dismissedVersion")
-                            else { return }
-                            pendingLineVersion = version
-                        }
+                    // Check on every launch so a freshly published
+                    // line configuration prompts right away.
+                    Task {
+                        try? await Task.sleep(nanoseconds: 800_000_000)
+                        let defaults = UserDefaults.standard
+                        guard let version = await NativeSourceProvider
+                                .availableConfigurationVersion(),
+                              version != defaults.integer(
+                                forKey: "nativeSource.dismissedVersion")
+                        else { return }
+                        pendingLineVersion = version
                     }
                 }
         }
