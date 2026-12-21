@@ -72,7 +72,9 @@ class SearchBundle {
     this.artists = const [],
     this.albums = const [],
     this.playlists = const [],
+    this.allFailed = false,
   });
+  final bool allFailed;
 
   final List<Song> songs;
   final List<ArtistItem> artists;
@@ -89,13 +91,17 @@ class ApiExtra {
   static Future<SearchBundle> searchAll(String keyword) async {
     final kw = keyword.trim();
     if (kw.isEmpty) return SearchBundle();
+    var failures = 0;
+    Future<T> guard<T>(Future<T> f, T empty) =>
+        f.catchError((_) { failures++; return empty; });
     final parts = await Future.wait<Object>([
-      Api.search(kw).catchError((_) => <Song>[]),
-      _wyArtists(kw).catchError((_) => <ArtistItem>[]),
-      _wyAlbums(kw).catchError((_) => <AlbumItem>[]),
-      _wyPlaylists(kw).catchError((_) => <PlaylistItem>[]),
+      guard(Api.search(kw), <Song>[]),
+      guard(_wyArtists(kw), <ArtistItem>[]),
+      guard(_wyAlbums(kw), <AlbumItem>[]),
+      guard(_wyPlaylists(kw), <PlaylistItem>[]),
     ]);
     return SearchBundle(
+      allFailed: failures == 4,
       songs: parts[0] as List<Song>,
       artists: parts[1] as List<ArtistItem>,
       albums: parts[2] as List<AlbumItem>,
@@ -107,7 +113,7 @@ class ApiExtra {
     String kw,
     String type,
   ) async {
-    final url = Uri.parse('https://music.163.com/api/cloudsearch/pc').replace(
+    final url = Uri.parse(Api.ep('wySearch','https://music.163.com/api/cloudsearch/pc')).replace(
       queryParameters: {'s': kw, 'type': type, 'offset': '0', 'limit': '20'},
     );
     final json = Api._m(await Api._json(url, headers: Api._wyHeaders));
@@ -209,7 +215,7 @@ class ApiExtra {
     try {
       switch (artist.line) {
         case Line.one:
-          final url = Uri.parse('https://music.163.com/api/v1/artist/songs')
+          final url = Uri.parse(Api.ep('wyArtistSongs','https://music.163.com/api/v1/artist/songs'))
               .replace(
                 queryParameters: {
                   'id': artist.id,
@@ -224,7 +230,7 @@ class ApiExtra {
           if (songs.isEmpty) {
             final detail = Api._m(
               await Api._json(
-                Uri.parse('https://music.163.com/api/artist/${artist.id}'),
+                Uri.parse(Api.ep('wyArtist','https://music.163.com/api/artist/{id}',id:artist.id)),
                 headers: Api._wyHeaders,
               ),
             );
@@ -263,7 +269,7 @@ class ApiExtra {
           if (songs.isEmpty) {
             json = Api._m(
               await Api._json(
-                Uri.parse('https://music.163.com/api/album/${album.id}'),
+                Uri.parse(Api.ep('wyAlbum','https://music.163.com/api/album/{id}',id:album.id)),
                 headers: Api._wyHeaders,
               ),
             );
@@ -308,7 +314,7 @@ class ApiExtra {
   /// Full line-one playlist: detail rows first, then any track ids the
   /// detail page truncated are filled in from the song-detail endpoint.
   static Future<List<Song>> _wyPlaylistSongs(String id) async {
-    final url = Uri.parse('https://music.163.com/api/v6/playlist/detail')
+    final url = Uri.parse(Api.ep('wyPlaylist','https://music.163.com/api/v6/playlist/detail'))
         .replace(queryParameters: {'id': id});
     final json = Api._m(
       await Api._json(
@@ -400,7 +406,7 @@ class ApiExtra {
           : await _matchLineOneId(song);
       if (id == null || id.isEmpty) return const [];
       var rows = await _commentRows(
-        'https://music.163.com/api/v1/resource/comments/R_SO_4_$id',
+        Api.ep('wyComments','https://music.163.com/api/v1/resource/comments/R_SO_4_{id}',id:id),
       );
       if (rows.isEmpty) {
         rows = await _commentRows(
@@ -551,7 +557,7 @@ class ApiExtra {
           RegExp(r'(?:playlist|playsquare|songlist)/(\d+)')
               .firstMatch(link)
               ?.group(1) ??
-          RegExp(r'(?:disstid|id)=(\d+)').firstMatch(link)?.group(1);
+          RegExp(r'(?:disstid|(?<![A-Za-z])id)=(\d+)').firstMatch(link)?.group(1);
       if (id == null) return null;
       return _qqPlaylist(id);
     }
@@ -560,7 +566,7 @@ class ApiExtra {
           RegExp(r'(?:special/single|songlist|plist/list)/(\d+)')
               .firstMatch(link)
               ?.group(1) ??
-          RegExp(r'(?:specialid|id)=(\d+)').firstMatch(link)?.group(1);
+          RegExp(r'(?:specialid|(?<![A-Za-z])id)=(\d+)').firstMatch(link)?.group(1);
       if (id == null) return null;
       return _kgPlaylist(id);
     }
@@ -643,7 +649,7 @@ class ApiExtra {
                 : Api._s(item['albumname']),
             cover: albumMid.isEmpty
                 ? null
-                : 'https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumMid.jpg',
+                : Api.ep('qqCover','https://y.gtimg.cn/music/photo_new/T002R500x500M000{mid}.jpg',mid:albumMid),
             durationMS: Api._i(item['interval']) * 1000,
             line: Line.two,
             handle: handle,
@@ -801,37 +807,87 @@ class ApiExtra {
         best = song;
       }
     }
-    return best;
+    return bestScore >= 4 ? best : null;
   }
 
   // ------------------------- config / update ----------------------------
 
-  /// Pulls the published line config and returns its version label
-  /// (for example `v8`). Throws when the config cannot be read.
+  static const _configMirrors = [
+    'https://gh-proxy.com/https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json',
+    'https://cdn.jsdelivr.net/gh/lauranthao/Soda@main/docs/line-config.json',
+    'https://fastly.jsdelivr.net/gh/lauranthao/Soda@main/docs/line-config.json',
+    'https://lauranthao.github.io/Soda/line-config.json',
+    'https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json',
+  ];
+  static const _configKey = 'soda.lineConfig.v1';
+
+  static Future<Map<String, dynamic>> _fetchLineConfig() async {
+    Object? last;
+    for (final url in _configMirrors) {
+      try {
+        final json = Api._m(await Api._json(Uri.parse(url),
+            headers: const {'User-Agent': 'Soda'},
+            timeout: const Duration(seconds: 8)));
+        final config = Api._m(json['config']);
+        if (config['version'] is num && config['endpoints'] is Map) {
+          return config;
+        }
+        last = Exception('bad config');
+      } catch (e) {
+        last = e;
+      }
+    }
+    throw last ?? Exception('config fetch failed');
+  }
+
+  /// Loads the last applied config at startup.
+  static Future<void> loadAppliedLineConfig() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_configKey);
+      if (raw == null) return;
+      final config = Api._m(jsonDecode(raw));
+      if (config['version'] is num) Api.lineConfig = config;
+    } catch (_) {}
+  }
+
+  /// Fetches, validates, persists and applies the published line
+  /// configuration. Returns its version label (for example `v11`).
   static Future<String> updateLineConfig() async {
-    final json = Api._m(
-      await Api._json(
-        Uri.parse(
-          'https://raw.githubusercontent.com/lauranthao/Soda/main/docs/line-config.json',
-        ),
-        headers: const {'User-Agent': 'Soda'},
-        timeout: const Duration(seconds: 10),
-      ),
-    );
-    final version =
-        json['version'] ??
-        Api._m(json['config'])['version'] ??
-        Api._m(json['payload'])['version'];
-    final label = Api._s(version).trim();
-    if (label.isEmpty) throw Exception('线路配置里没有版本号');
-    return label.startsWith('v') ? label : 'v$label';
+    final config = await _fetchLineConfig();
+    final version = (config['version'] as num).toInt();
+    final current = Api.lineConfig['version'];
+    if (current is num && version < current.toInt()) {
+      throw Exception('线路配置版本异常');
+    }
+    // Only https endpoints on known music/config hosts are applied.
+    final endpoints = Api._m(config['endpoints']);
+    const allowed = [
+      'music.163.com','y.qq.com','c.y.qq.com','u.y.qq.com','y.gtimg.cn',
+      'kugou.com','kuwo.cn','gdstudio.xyz','vkeys.cn','bilibili.com',
+      'douyin.com','migu.cn','haitangw.cc','haitangw.net','workers.dev',
+      'spotify.com','youtube.com',
+    ];
+    for (final value in endpoints.values) {
+      if (value is! String) continue;
+      final host = Uri.tryParse(value.replaceAll('{host}', 'x'))?.host ?? '';
+      if (!value.startsWith('https://') ||
+          !allowed.any((d) => host == d || host.endsWith('.$d'))) {
+        throw Exception('线路配置校验失败');
+      }
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_configKey, jsonEncode(config));
+    Api.lineConfig = config;
+    return 'v$version';
   }
 
   /// Published line-config version label, or null when the
   /// check fails. Checking applies nothing.
   static Future<String?> checkLineConfigVersion() async {
     try {
-      return await updateLineConfig();
+      final config = await _fetchLineConfig();
+      return 'v${(config['version'] as num).toInt()}';
     } catch (_) {
       return null;
     }

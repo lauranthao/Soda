@@ -720,9 +720,11 @@ class SodaSideNav extends StatelessWidget {
       radius: 0,
       blur: true,
       padding: const EdgeInsets.fromLTRB(14, 22, 14, 16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
+      child: SingleChildScrollView(
+        child: IntrinsicHeight(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
           Row(
             children: [
               Container(
@@ -866,7 +868,9 @@ class SodaSideNav extends StatelessWidget {
               scheme.onSurfaceVariant.withValues(alpha: 0.75),
             ),
           ),
-        ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -936,7 +940,7 @@ class SodaQueuePanel extends StatelessWidget {
                   )
                 : ListView.builder(
                     itemCount: songs.length,
-                    itemExtent: SodaLayout.rowHeight,
+                    itemExtent: SodaLayout.rowHeight * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.5),
                     itemBuilder: (context, i) {
                       final song = songs[i];
                       final current = i == currentIndex;

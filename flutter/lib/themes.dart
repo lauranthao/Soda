@@ -393,8 +393,16 @@ double sodaLuminance(Color color) =>
 /// Builds a full spec from the user's two picked colours. Card,
 /// text and secondary are derived so contrast holds on either a
 /// light or a dark background, with the same formulas as iOS.
-SodaThemeSpec sodaCustomSpec(Color accent, Color background) {
-  final dark = sodaLuminance(background) < 0.45;
+SodaThemeSpec sodaCustomSpec(Color accent, Color background,
+    {bool? darkMode}) {
+  if (darkMode != null) {
+    final hsl = HSLColor.fromColor(background);
+    background = hsl
+        .withLightness(darkMode ? 0.09 : 0.96)
+        .withSaturation((hsl.saturation * 0.6).clamp(0.0, 1.0))
+        .toColor();
+  }
+  final dark = darkMode ?? sodaLuminance(background) < 0.45;
   final text = dark ? const Color(0xFFF5F2EE) : const Color(0xFF1D1B19);
   return SodaThemeSpec(
     id: sodaCustomThemeId,

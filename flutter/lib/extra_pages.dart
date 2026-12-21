@@ -1049,20 +1049,15 @@ class _DownloadsPageState extends State<DownloadsPage> {
       '删除',
     );
     if (!ok || !mounted) return;
-    final path = song.localPath;
-    if (path != null) {
-      try {
-        final file = File(path);
-        if (await file.exists()) await file.delete();
-      } catch (_) {
-        if (mounted) toast(context, '文件正在使用，删除失败');
-        return;
-      }
+    if (player.current?.id == song.id && player.playing) {
+      await player.pauseByUser();
     }
-    store.downloads.removeWhere((s) => s.id == song.id);
-    await store.save();
+    final done = await store.deleteDownload(song);
     await _refreshSize();
-    if (mounted) toast(context, '已删除');
+    if (mounted) {
+      toast(context,
+          done && store.saveError == null ? '已删除' : '删除失败，文件可能正在使用');
+    }
   }
 
   Future<void> _import() async {
@@ -1081,7 +1076,15 @@ class _DownloadsPageState extends State<DownloadsPage> {
         final path = picked.path;
         if (path == null) continue;
         final source = File(path);
-        if (!await source.exists()) continue;
+        if (!await source.exists() || await source.length() == 0) continue;
+        final size = await source.length();
+        final duplicate = store.downloads.any((s) =>
+            s.line == Line.local &&
+            s.localPath != null &&
+            s.localPath!.split(RegExp(r'[/\\]')).last == picked.name &&
+            File(s.localPath!).existsSync() &&
+            File(s.localPath!).lengthSync() == size);
+        if (duplicate) continue;
         final dot = picked.name.lastIndexOf('.');
         final base = dot > 0 ? picked.name.substring(0, dot) : picked.name;
         final ext = dot > 0 ? picked.name.substring(dot) : '';
@@ -1091,7 +1094,11 @@ class _DownloadsPageState extends State<DownloadsPage> {
           suffix++;
           dest = File('${folder.path}/$base ($suffix)$ext');
         }
-        await source.copy(dest.path);
+        try {
+          await source.copy(dest.path);
+        } catch (_) {
+          continue;
+        }
         var title = base.trim();
         var artist = '本地导入';
         final parts = title.split(' - ');
@@ -1776,7 +1783,8 @@ class _CarPageState extends State<CarPage> {
                 ),
                 child: Slider(
                   value: fraction,
-                  onChanged: total.inMilliseconds <= 0
+                  onChanged: total.inMilliseconds <= 0 ? null : (_) {},
+                  onChangeEnd: total.inMilliseconds <= 0
                       ? null
                       : (v) => player.seek(
                             Duration(
@@ -2379,13 +2387,18 @@ class _StoragePageState extends State<StoragePage> {
               entity.path.contains(r'\Downloads\')) {
             continue;
           }
+          if (store.downloads.any((s) => s.localPath == entity.path)) {
+            continue;
+          }
           try {
+            var bytes = 0;
             if (entity is File) {
-              freed += await entity.length();
+              bytes = await entity.length();
             } else if (entity is Directory) {
-              freed += await _extraDirBytes(entity);
+              bytes = await _extraDirBytes(entity);
             }
             await entity.delete(recursive: true);
+            freed += bytes;
           } catch (_) {
             // 正在使用的缓存文件删不掉就跳过。
           }
@@ -2394,6 +2407,8 @@ class _StoragePageState extends State<StoragePage> {
         // 某个缓存目录读不了就跳过，不影响其他目录。
       }
     }
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
     await _refresh();
     if (!mounted) return;
     setState(() => _clearing = false);

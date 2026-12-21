@@ -8,7 +8,9 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
@@ -29,6 +31,8 @@ part 'themes.dart';
 /// Default accent (奶油汽水); the active theme's accent is read through
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
+const sodaVersion = '0.1.0 (build $sodaBuild)';
+const sodaBuild = 144;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -84,8 +88,14 @@ class AdaptiveContent extends StatelessWidget {
   }
 }
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await JustAudioBackground.init(
+    androidNotificationChannelId: 'com.haostudio.soda.audio',
+    androidNotificationChannelName: 'Soda 播放',
+    androidNotificationOngoing: true,
+    androidStopForegroundOnPause: true,
+  );
   // Covers decode at display size (cacheWidth at each call site);
   // cap the decoded-image cache so long sessions on low-memory
   // phones and small Windows windows stay bounded.
@@ -324,6 +334,29 @@ class ApiException implements Exception {
 }
 
 class Api {
+  /// Applied line configuration (endpoints/enabled/lists), loaded
+  /// from the last verified update; empty means built-in defaults.
+  static Map<String, dynamic> lineConfig = {};
+  static String ep(String name, String fallback,
+      {String? id, String? mid, String? host}) {
+    final endpoints = lineConfig['endpoints'];
+    var value = fallback;
+    if (endpoints is Map && endpoints[name] is String) {
+      final candidate = endpoints[name] as String;
+      if (candidate.startsWith('https://')) value = candidate;
+    }
+    if (id != null) value = value.replaceAll('{id}', id);
+    if (mid != null) value = value.replaceAll('{mid}', mid);
+    if (host != null) value = value.replaceAll('{host}', host);
+    return value;
+  }
+
+  static bool lineEnabled(String name) {
+    final enabled = lineConfig['enabled'];
+    if (enabled is Map && enabled[name] is bool) return enabled[name] as bool;
+    return true;
+  }
+
   static const _wyHeaders = {'Referer': 'https://music.163.com/'};
   static const _txHeaders = {'Referer': 'https://y.qq.com/'};
 
@@ -442,7 +475,7 @@ class Api {
   }
 
   static Future<List<Song>> _netease(String keyword) async {
-    final url = Uri.parse('https://music.163.com/api/cloudsearch/pc').replace(
+    final url = Uri.parse(Api.ep('wySearch','https://music.163.com/api/cloudsearch/pc')).replace(
       queryParameters: {
         's': keyword,
         'type': '1',
@@ -503,7 +536,7 @@ class Api {
     };
     final json = _m(
       await _json(
-        Uri.parse('https://u.y.qq.com/cgi-bin/musicu.fcg'),
+        Uri.parse(Api.ep('musicu','https://u.y.qq.com/cgi-bin/musicu.fcg')),
         method: 'POST',
         body: payload,
         headers: const {
@@ -530,7 +563,7 @@ class Api {
             album: _s(album['name']),
             cover: albumMid.isEmpty
                 ? null
-                : 'https://y.gtimg.cn/music/photo_new/T002R500x500M000$albumMid.jpg',
+                : Api.ep('qqCover','https://y.gtimg.cn/music/photo_new/T002R500x500M000{mid}.jpg',mid:albumMid),
             durationMS: _i(item['interval']) * 1000,
             line: Line.two,
             handle: _s(item['mid']),
@@ -543,7 +576,7 @@ class Api {
 
   static Future<List<Song>> _kugou(String keyword) async {
     final url =
-        Uri.parse('https://songsearch.kugou.com/song_search_v2').replace(
+        Uri.parse(Api.ep('kgSearch','https://songsearch.kugou.com/song_search_v2')).replace(
       queryParameters: {'keyword': keyword, 'page': '1', 'pagesize': '30'},
     );
     final json = _m(await _json(url));
@@ -569,7 +602,7 @@ class Api {
     try {
       final json = _m(
         await _json(
-          Uri.parse('https://music.163.com/api/search/hot'),
+          Uri.parse(Api.ep('hot','https://music.163.com/api/search/hot')),
           headers: _wyHeaders,
           timeout: const Duration(seconds: 5),
         ),
@@ -720,7 +753,7 @@ class Api {
     for (final br in ladder) {
       for (var attempt = 0; attempt < 2; attempt++) {
         try {
-          final url = Uri.parse('https://music-api.gdstudio.xyz/api.php')
+          final url = Uri.parse(Api.ep('mirror','https://music-api.gdstudio.xyz/api.php'))
               .replace(queryParameters: {
             'types': 'url',
             'source': 'netease',
@@ -840,7 +873,7 @@ class Api {
       for (var attempt = 0; attempt < 2; attempt++) {
         try {
           final url = Uri.parse(
-            'https://api.vkeys.cn/music/tencent/song/link',
+            Api.ep('qqPublic','https://api.vkeys.cn/music/tencent/song/link'),
           ).replace(queryParameters: {'id': id, 'quality': tier});
           final json = _m(
             await _json(
@@ -872,7 +905,7 @@ class Api {
   }
 
   static Future<List<Song>> _kuwo(String keyword) async {
-    final url = Uri.parse('https://search.kuwo.cn/r.s').replace(
+    final url = Uri.parse(Api.ep('kwSearch','https://search.kuwo.cn/r.s')).replace(
       queryParameters: {
         'all': keyword,
         'ft': 'music',
@@ -1086,7 +1119,7 @@ class Api {
   }
 
   static Future<LyricsSheet> _wyLyrics(String id) async {
-    final url = Uri.parse('https://music.163.com/api/song/lyric/v1').replace(
+    final url = Uri.parse(Api.ep('wyLyricV1','https://music.163.com/api/song/lyric/v1')).replace(
       queryParameters: {
         'id': id,
         'cp': 'false',
@@ -1116,7 +1149,7 @@ class Api {
     if (!sheet.isEmpty || sheet.isInstrumental) return sheet;
     // The v1 body sometimes comes back empty for older songs; the
     // classic endpoint still carries them.
-    final classic = Uri.parse('https://music.163.com/api/song/lyric').replace(
+    final classic = Uri.parse(Api.ep('wyLyric','https://music.163.com/api/song/lyric')).replace(
       queryParameters: {
         'id': id,
         'lv': '-1',
@@ -1143,7 +1176,7 @@ class Api {
 
   static Future<LyricsSheet> _qqLyrics(String mid) async {
     final url = Uri.parse(
-      'https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg',
+      Api.ep('txLyric','https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg'),
     ).replace(
       queryParameters: {
         'songmid': mid,
@@ -1554,7 +1587,7 @@ class Api {
         RegExp(r'playlist/(\d+)').firstMatch(trimmed);
     if (trimmed.contains('music.163.com') && idMatch != null) {
       final url = Uri.parse(
-        'https://music.163.com/api/v6/playlist/detail',
+        Api.ep('wyPlaylist','https://music.163.com/api/v6/playlist/detail'),
       ).replace(queryParameters: {'id': idMatch.group(1)!});
       final json = _m(
         await _json(
@@ -1674,8 +1707,8 @@ class Store extends ChangeNotifier {
     'diagnostics',
   };
 
-  SodaThemeSpec get customSpec =>
-      sodaCustomSpec(customAccent, customBackground);
+  SodaThemeSpec get customSpec => sodaCustomSpec(customAccent, customBackground,
+      darkMode: appearance == sodaSystemThemeId ? null : effectiveDark);
 
   bool get effectiveDark => switch (appearance) {
         'dark' => true,
@@ -1724,6 +1757,16 @@ class Store extends ChangeNotifier {
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
+    if (raw == null) {
+      final backup = prefs.getString(_backupKey);
+      final restored = backup == null ? null : _tryParse(backup);
+      if (restored != null) {
+        _apply(restored);
+        saveError = '资料库已从备份恢复';
+      } else if (backup != null) {
+        await _quarantine(prefs, backup, suffix: 'backup');
+      }
+    }
     if (raw != null) {
       final parsed = _tryParse(raw);
       if (parsed != null) {
@@ -1736,7 +1779,7 @@ class Store extends ChangeNotifier {
           _apply(restored);
           saveError = '资料库已从备份恢复';
         } else {
-          if (backup != null) await _quarantine(prefs, backup);
+          if (backup != null) await _quarantine(prefs, backup, suffix: 'backup');
           saveError = '资料库损坏，已保留原数据并从空白开始';
         }
       }
@@ -1775,7 +1818,7 @@ class Store extends ChangeNotifier {
       final source = File(path);
       if (!await source.exists()) continue;
       final dot = path.lastIndexOf('.');
-      final slash = path.lastIndexOf('/');
+      final slash = path.lastIndexOf(RegExp(r'[/\\]'));
       final stem = dot > slash ? path.substring(0, dot) : path;
       final ext = dot > slash ? path.substring(dot) : '';
       var dest = File('$stem-${_stableHash(song.id)}$ext');
@@ -1838,10 +1881,12 @@ class Store extends ChangeNotifier {
     }
   }
 
-  Future<void> _quarantine(SharedPreferences prefs, String raw) async {
+  Future<void> _quarantine(SharedPreferences prefs, String raw,
+      {String suffix = 'main'}) async {
     try {
-      if (prefs.getString(_corruptKey) != raw) {
-        await prefs.setString(_corruptKey, raw);
+      final key = suffix == 'main' ? _corruptKey : '$_corruptKey.$suffix';
+      if (prefs.getString(key) != raw) {
+        await prefs.setString(key, raw);
       }
     } catch (_) {
       // Quarantine is best-effort; startup must not block on it.
@@ -2143,6 +2188,20 @@ bool _isDownloadTempName(String name) =>
 
 enum RepeatMode { off, all, one }
 
+bool _looksLikeAudio(File file) {
+  try {
+    final raf = file.openSync();
+    final head = raf.readSync(16);
+    raf.closeSync();
+    if (head.isEmpty) return false;
+    final s = String.fromCharCodes(head.take(4));
+    if (s.startsWith('<') || s.startsWith('{')) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 class PlayerCtl extends ChangeNotifier {
   PlayerCtl(this.store) {
     _equalizer = AndroidEqualizer();
@@ -2159,9 +2218,15 @@ class PlayerCtl extends ChangeNotifier {
       if (now.difference(_lastPositionNotify) >=
           const Duration(milliseconds: 100)) {
         _lastPositionNotify = now;
+        _positionTrail?.cancel();
         _notify();
+      } else {
+        _positionTrail?.cancel();
+        _positionTrail = Timer(const Duration(milliseconds: 110), _notify);
       }
-    }));
+    }, onError: (_) {}));
+    _subscriptions.add(_player.playbackEventStream.listen((_) {},
+        onError: (Object e) => _onStreamError(e)));
     _subscriptions.add(_player.durationStream.listen((d) {
       if (d != null) {
         duration = d;
@@ -2208,6 +2273,9 @@ class PlayerCtl extends ChangeNotifier {
   static int _tempCounter = 0;
   static final Set<String> _activeTempPaths = {};
   DateTime _lastPositionNotify = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _positionTrail;
+  bool _startedSounding = false;
+  final List<int> _history = [];
   bool lyricsInstrumental = false;
   bool _wantsPlay = false;
   bool _recovering = false;
@@ -2241,6 +2309,50 @@ class PlayerCtl extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  static const _stateKey = 'soda.playerState.v1';
+  Future<void> saveState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+          _stateKey,
+          jsonEncode({
+            'queue': queue.map((s) => s.toJson()).toList(),
+            'index': index,
+            'positionMS': position.inMilliseconds,
+            'volume': volume,
+            'speed': speed,
+            'shuffle': shuffle,
+            'repeat': repeat.name,
+          }));
+    } catch (_) {}
+  }
+
+  Future<void> restoreState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_stateKey);
+      if (raw == null) return;
+      final j = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+      queue = ((j['queue'] as List?) ?? [])
+          .map((e) => Song.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
+      index = (j['index'] as num?)?.toInt() ?? -1;
+      if (index >= queue.length) index = queue.isEmpty ? -1 : 0;
+      position =
+          Duration(milliseconds: (j['positionMS'] as num?)?.toInt() ?? 0);
+      volume = ((j['volume'] as num?)?.toDouble() ?? 1).clamp(0.0, 1.0);
+      speed = (j['speed'] as num?)?.toDouble() ?? 1;
+      shuffle = j['shuffle'] == true;
+      repeat = RepeatMode.values.firstWhere(
+          (r) => r.name == j['repeat'],
+          orElse: () => RepeatMode.all);
+      if (current != null) {
+        duration = Duration(milliseconds: current!.durationMS);
+      }
+      _notify();
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     if (_disposed) return;
@@ -2248,6 +2360,7 @@ class PlayerCtl extends ChangeNotifier {
     _generation++;
     _sleepTimer?.cancel();
     _stallTimer?.cancel();
+    _positionTrail?.cancel();
     for (final subscription in _subscriptions) {
       subscription.cancel();
     }
@@ -2274,8 +2387,33 @@ class PlayerCtl extends ChangeNotifier {
   }
 
   Future<void> playQueue(List<Song> songs, int start) async {
+    if (songs.isEmpty || start < 0 || start >= songs.length) return;
     queue = List.of(songs);
+    saveState();
     await _playAt(start);
+  }
+
+  void _onStreamError(Object e) {
+    if (_disposed || !_wantsPlay || current == null) return;
+    store.logDiagnostic('播放流错误 ${current!.name}');
+    if (store.smartAudio) {
+      _lastAdvanceAt = DateTime.fromMillisecondsSinceEpoch(0);
+      _recoverStall();
+    } else {
+      error = '播放中断，网络或解析服务异常';
+      buffering = false;
+      _notify();
+    }
+  }
+
+  Future<void> pauseByUser() async {
+    _wantsPlay = false;
+    _generation++;
+    _stopStallTimer();
+    await _player.pause();
+    playing = false;
+    buffering = false;
+    _notify();
   }
 
   Future<void> _stage(String stage, Song song, Future<void> Function() run) {
@@ -2292,7 +2430,10 @@ class PlayerCtl extends ChangeNotifier {
     final song = queue[i];
     final ticket = ++_generation;
     error = null;
+    buffering = true;
+    _startedSounding = false;
     _wantsPlay = true;
+    if (_history.isEmpty || _history.last != i) _history.add(i);
     _ensureStallTimer();
     if (countPlay) _recoveryAttempts = 0;
     activeQuality = qualityOverride ?? store.quality;
@@ -2305,7 +2446,7 @@ class PlayerCtl extends ChangeNotifier {
     _notify();
     // Lyrics are a side fetch; the test seam for resolution also
     // stands in for it so tests stay off the network.
-    if (debugResolve == null) {
+    if (debugResolve == null && !store.offline) {
       Api.lyrics(song).then((sheet) {
         if (ticket == _generation && !_disposed) {
           lyricLines = sheet.lines;
@@ -2316,11 +2457,23 @@ class PlayerCtl extends ChangeNotifier {
     }
     try {
       final local = store.downloads
-          .where((s) => s.id == song.id && s.localPath != null)
+          .where((s) =>
+              s.localPath != null &&
+              (s.id == song.id ||
+                  (s.line == song.line && s.handle == song.handle)))
           .firstOrNull;
+      String? localPath;
+      for (final candidate in [song.localPath, local?.localPath]) {
+        if (candidate == null) continue;
+        final f = File(candidate);
+        if (f.existsSync() && f.lengthSync() > 0) {
+          localPath = candidate;
+          break;
+        }
+      }
       String address;
-      if (local != null && File(local.localPath!).existsSync()) {
-        address = local.localPath!;
+      if (localPath != null) {
+        address = localPath;
       } else if (store.offline) {
         throw Exception('离线模式，只显示已下载');
       } else if (_prefetchedID == song.id &&
@@ -2336,15 +2489,35 @@ class PlayerCtl extends ChangeNotifier {
       if (ticket != _generation || _disposed) return;
       buffering = true;
       _notify();
-      await _stage(
-        'setAudioSource',
-        song,
-        () => _player.setAudioSource(
-          address.startsWith('http')
-              ? AudioSource.uri(Uri.parse(address))
-              : AudioSource.file(address),
-        ),
+      final mediaItem = MediaItem(
+        id: song.id,
+        title: song.name,
+        artist: song.artist,
+        album: song.album,
+        duration: song.durationMS > 0
+            ? Duration(milliseconds: song.durationMS)
+            : null,
+        artUri: (song.cover == null || song.cover!.isEmpty) ? null : Uri.tryParse(song.cover!),
       );
+      Future<void> load(String addr) => _stage(
+            'setAudioSource',
+            song,
+            () => _player.setAudioSource(
+              addr.startsWith('http')
+                  ? AudioSource.uri(Uri.parse(addr), tag: mediaItem)
+                  : AudioSource.file(addr, tag: mediaItem),
+            ),
+          );
+      try {
+        await load(address);
+      } catch (_) {
+        if (address.startsWith('http') || store.offline) rethrow;
+        // Corrupt local file must not brick the song: fall back online.
+        if (ticket != _generation || _disposed) return;
+        address = await _resolveWithFallback(song, activeQuality, ticket);
+        if (ticket != _generation || _disposed) return;
+        await load(address);
+      }
       if (ticket != _generation || _disposed) return;
       await _stage('setVolume', song, () => _player.setVolume(_effectiveVolume));
       if (ticket != _generation || _disposed) return;
@@ -2354,8 +2527,14 @@ class PlayerCtl extends ChangeNotifier {
         await _player.seek(resumeAt);
         if (ticket != _generation || _disposed) return;
       }
+      if (!_wantsPlay) {
+        buffering = false;
+        _notify();
+        return;
+      }
       await _stage('play', song, () => _player.play());
       if (ticket != _generation || _disposed) return;
+      _startedSounding = true;
       _lastAdvancePosition = resumeAt;
       _lastAdvanceAt = DateTime.now();
       // Playback has actually started; count it once for this
@@ -2368,6 +2547,10 @@ class PlayerCtl extends ChangeNotifier {
     } catch (e) {
       if (ticket != _generation || _disposed) return;
       buffering = false;
+      playing = false;
+      _wantsPlay = false;
+      _stopStallTimer();
+      unawaited(_player.stop().catchError((_) {}));
       error = store.offline
           ? '离线模式，这首还没下载'
           : (e is ApiException && e.isConnectivity)
@@ -2418,7 +2601,7 @@ class PlayerCtl extends ChangeNotifier {
       _maybePrefetchNext();
       return;
     }
-    if (!store.smartAudio || debugResolve != null) return;
+    if (!store.smartAudio || debugResolve != null || !_startedSounding) return;
     final nearEnd =
         duration > Duration.zero && duration - position < const Duration(seconds: 2);
     if (nearEnd) return;
@@ -2473,9 +2656,9 @@ class PlayerCtl extends ChangeNotifier {
         quality: store.quality)) {
       return;
     }
-    final nextIndex = shuffle
-        ? queue.indexWhere((s) => s.id != current?.id)
-        : (index + 1) % queue.length;
+    if (shuffle) return;
+    if (index + 1 >= queue.length && repeat != RepeatMode.all) return;
+    final nextIndex = (index + 1) % queue.length;
     if (nextIndex < 0) return;
     final nextSong = queue[nextIndex];
     if (_prefetchedID == nextSong.id) return;
@@ -2493,6 +2676,8 @@ class PlayerCtl extends ChangeNotifier {
     if (_disposed) return;
     if (sleepAfterSong) {
       sleepAfterSong = false;
+      _wantsPlay = false;
+      _stopStallTimer();
       _player.pause();
       _notify();
       return;
@@ -2521,16 +2706,22 @@ class PlayerCtl extends ChangeNotifier {
 
   Future<void> toggle() async {
     if (current == null) return;
-    if (playing) {
-      _wantsPlay = false;
-      _stopStallTimer();
-      await _player.pause();
+    if (playing || buffering) {
+      await pauseByUser();
+    } else if (error != null) {
+      await _playAt(index);
     } else {
       _wantsPlay = true;
       _ensureStallTimer();
       _lastAdvancePosition = position;
       _lastAdvanceAt = DateTime.now();
+      if (duration > Duration.zero &&
+          position >= duration - const Duration(milliseconds: 300)) {
+        await _player.seek(Duration.zero);
+        position = Duration.zero;
+      }
       await _player.play();
+      _startedSounding = true;
     }
   }
 
@@ -2557,19 +2748,33 @@ class PlayerCtl extends ChangeNotifier {
       await _player.seek(Duration.zero);
       return;
     }
+    if (shuffle && _history.length > 1) {
+      _history.removeLast();
+      await _playAt(_history.last);
+      return;
+    }
     await _playAt(index - 1 < 0 ? queue.length - 1 : index - 1);
   }
 
-  Future<void> seek(Duration target) => _player.seek(target);
+  Future<void> seek(Duration target) async {
+    position = target;
+    _lastAdvancePosition = target;
+    _lastAdvanceAt = DateTime.now();
+    _notify();
+    await _player.seek(target);
+    _notify();
+  }
 
   Future<void> setVolume(double v) async {
     volume = v.clamp(0.0, 1.0);
+    saveState();
     await _player.setVolume(_effectiveVolume);
     _notify();
   }
 
   Future<void> setSpeed(double v) async {
     speed = v;
+    saveState();
     await _player.setSpeed(v);
     _notify();
   }
@@ -2581,9 +2786,8 @@ class PlayerCtl extends ChangeNotifier {
         minutes == null ? null : DateTime.now().add(Duration(minutes: minutes));
     if (minutes != null) {
       _sleepTimer = Timer(Duration(minutes: minutes), () {
-        _player.pause();
         sleepEndsAt = null;
-        _notify();
+        pauseByUser();
       });
     }
     _notify();
@@ -2600,6 +2804,11 @@ class PlayerCtl extends ChangeNotifier {
       // highlight slide onto a song that is not sounding.
       index = -1;
       _generation++;
+      _wantsPlay = false;
+      _stopStallTimer();
+      sleepAfterSong = false;
+      duration = Duration.zero;
+      error = null;
       playing = false;
       buffering = false;
       lyricLines = [];
@@ -2701,7 +2910,9 @@ class PlayerCtl extends ChangeNotifier {
       final path = existing.localPath;
       if (path == null) continue;
       final file = File(path);
-      if (file.existsSync() && file.lengthSync() > 0) {
+      if (file.existsSync() &&
+          file.lengthSync() > 0 &&
+          _looksLikeAudio(file)) {
         if (sameId.length > 1) {
           final others = sameId.where((s) => !identical(s, existing)).toList();
           store.downloads
@@ -2814,6 +3025,9 @@ class PlayerCtl extends ChangeNotifier {
         if (received == 0 || (total > 0 && received != total)) {
           throw const ApiException(ApiErrorKind.network, '下载不完整，请重试');
         }
+        if (!_looksLikeAudio(tempFile)) {
+          throw const ApiException(ApiErrorKind.network, '下载到的不是音频，请重试');
+        }
       } on TimeoutException {
         throw const ApiException(ApiErrorKind.timeout, '下载超时，请重试');
       } on SocketException {
@@ -2890,7 +3104,7 @@ class PlayerCtl extends ChangeNotifier {
     try {
       await for (final entry in folder.list()) {
         if (entry is! File) continue;
-        final name = entry.path.split('/').last;
+        final name = entry.path.split(RegExp(r'[/\\]')).last;
         if (!_isDownloadTempName(name)) continue;
         // A download running right now owns its temp file.
         if (_activeTempPaths.contains(entry.path)) continue;
@@ -2996,7 +3210,7 @@ class Cover extends StatelessWidget {
                   url!,
                   key: ValueKey(url),
                   fit: BoxFit.cover,
-                  cacheWidth: (size * 3).round().clamp(96, 1200),
+                  cacheWidth: (size * MediaQuery.devicePixelRatioOf(context)).round().clamp(96, 1200),
                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                 ),
               ),
@@ -3610,6 +3824,17 @@ void toast(BuildContext context, String message) {
 
 // --------------------------------- app -------------------------------------
 
+class SodaScrollBehavior extends MaterialScrollBehavior {
+  const SodaScrollBehavior();
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+      };
+}
+
 class SodaApp extends StatefulWidget {
   const SodaApp({super.key});
   @override
@@ -3626,7 +3851,11 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     store.systemBrightness =
         WidgetsBinding.instance.platformDispatcher.platformBrightness;
-    store.load();
+    ApiExtra.loadAppliedLineConfig();
+    store.load().then((_) async {
+      await player.restoreState();
+      player.applyEq();
+    });
   }
 
   @override
@@ -3648,9 +3877,22 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
     return AnimatedBuilder(
       animation: store,
       builder: (context, _) {
+        final dark = store.themeSpec.dark;
+        SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+          systemNavigationBarColor: store.themeSpec.background,
+          systemNavigationBarIconBrightness:
+              dark ? Brightness.light : Brightness.dark,
+        ));
         return MaterialApp(
           title: 'Soda',
           debugShowCheckedModeBanner: false,
+          locale: const Locale('zh', 'CN'),
+          supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          scrollBehavior: const SodaScrollBehavior(),
           theme: _theme(store.themeSpec),
           home: Shell(store: store, player: player),
         );
@@ -3797,7 +4039,7 @@ class _ShellState extends State<Shell> {
     final latest = await ApiExtra.checkLineConfigVersion();
     if (!mounted || latest == null) return;
     int numOf(String v) =>
-        int.tryParse(v.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+        int.tryParse(RegExp(r'\d+').firstMatch(v)?.group(0) ?? '') ?? 0;
     if (numOf(latest) <= numOf(store.lineConfigVersion) ||
         latest == store.lineConfigDismissedVersion) {
       return;
@@ -3906,6 +4148,11 @@ class _ShellState extends State<Shell> {
                           SodaBreakpoints.layoutFor(constraints.maxWidth);
                       final sideNav = SodaBreakpoints.usesSideNav(layout);
                       final showQueue = sideNav && queueOpen;
+                      if (!sideNav && queueOpen) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted) setState(() => queueOpen = false);
+                        });
+                      }
                       final content = _contentColumn(
                         context,
                         pages: pages,
@@ -3938,7 +4185,12 @@ class _ShellState extends State<Shell> {
                             width:
                                 showQueue ? SodaBreakpoints.queuePanelWidth : 0,
                             child: showQueue
-                                ? SafeArea(
+                                ? ClipRect(
+                                    child: OverflowBox(
+                                      alignment: Alignment.centerLeft,
+                                      minWidth: SodaBreakpoints.queuePanelWidth,
+                                      maxWidth: SodaBreakpoints.queuePanelWidth,
+                                      child: SafeArea(
                                     left: false,
                                     child: SodaQueuePanel(
                                       songs: player.queue,
@@ -3949,6 +4201,8 @@ class _ShellState extends State<Shell> {
                                       onRemove: player.removeFromQueue,
                                       onClose: () =>
                                           setState(() => queueOpen = false),
+                                    ),
+                                      ),
                                     ),
                                   )
                                 : const SizedBox.shrink(),
@@ -3976,8 +4230,12 @@ class _ShellState extends State<Shell> {
     final hasSong = player.current != null;
     // Bottom chrome height: capsule (+ mini player) on compact,
     // mini player alone when the side nav carries navigation.
-    final bottomInset =
-        sideNav ? (hasSong ? 84.0 : 16.0) : (hasSong ? 148.0 : 84.0);
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
+    final bottomInset = keyboardOpen
+        ? 0.0
+        : (sideNav ? (hasSong ? 84.0 : 16.0) : (hasSong ? 148.0 : 84.0)) +
+            safeBottom;
     return Stack(
       children: [
         Positioned.fill(
@@ -4003,10 +4261,11 @@ class _ShellState extends State<Shell> {
             ),
           ),
         ),
+        if (!keyboardOpen)
         Positioned(
           left: 0,
           right: 0,
-          bottom: 12,
+          bottom: 12 + safeBottom,
           child: AdaptiveContent(
             shrinkHeight: true,
             maxWidth: SodaBreakpoints.contentMaxWidth(layout),
@@ -4108,9 +4367,10 @@ class MiniPlayer extends StatelessWidget {
     final song = player.current!;
     final scheme = Theme.of(context).colorScheme;
     final total = player.duration.inMilliseconds;
-    final progress = total <= 0
-        ? 0.0
-        : (player.position.inMilliseconds / total).clamp(0.0, 1.0);
+    final progress =
+        (total <= 0
+            ? 0.0
+            : (player.position.inMilliseconds / total).clamp(0.0, 1.0));
     void open() => Navigator.of(context).push(
           MaterialPageRoute(
             fullscreenDialog: true,
@@ -4761,6 +5021,7 @@ class _SearchPageState extends State<SearchPage> {
   SearchBundle? bundle;
   String category = '单曲';
   List<String> hot = [];
+  bool hotFailed = false;
   bool loading = false;
   String? error;
   Timer? debounce;
@@ -4769,9 +5030,18 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
-    Api.hotSearch().then((v) {
-      if (mounted) setState(() => hot = v);
-    });
+    if (widget.store.offline) {
+      hotFailed = true;
+    } else {
+      Api.hotSearch().then((v) {
+        if (mounted) {
+          setState(() {
+            hot = v;
+            hotFailed = v.isEmpty;
+          });
+        }
+      });
+    }
   }
 
   @override
@@ -4782,7 +5052,12 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Future<void> runSearch(String keyword) async {
+    debounce?.cancel();
     final word = keyword.trim();
+    if (widget.store.offline && word.isNotEmpty) {
+      setState(() => error = '离线模式，搜索不可用');
+      return;
+    }
     if (word.isEmpty) {
       generation++;
       setState(() {
@@ -4798,16 +5073,20 @@ class _SearchPageState extends State<SearchPage> {
       loading = true;
       error = null;
     });
-    widget.store.addHistory(word);
     try {
       final foundBundle = await ApiExtra.searchAll(word);
       final found = foundBundle.songs;
       if (!mounted || ticket != generation) return;
+      if (found.isNotEmpty) widget.store.addHistory(word);
       setState(() {
         results = found;
         bundle = foundBundle;
         loading = false;
-        if (found.isEmpty) error = '没有找到，换个关键词试试';
+        if (found.isEmpty) {
+          error = foundBundle.allFailed
+              ? '搜索失败，检查网络后重试'
+              : '没有找到，换个关键词试试';
+        }
       });
     } catch (_) {
       if (!mounted || ticket != generation) return;
@@ -4840,7 +5119,7 @@ class _SearchPageState extends State<SearchPage> {
           child: AnimatedContainer(
             duration: SodaMotion.of(context, SodaMotion.fast),
             curve: SodaMotion.enter,
-            height: 48,
+            constraints: const BoxConstraints(minHeight: 48),
             decoration: BoxDecoration(
               color: scheme.surface.withValues(alpha: dark ? 0.10 : 0.72),
               borderRadius: BorderRadius.circular(16),
@@ -5229,6 +5508,8 @@ class _SearchPageState extends State<SearchPage> {
                 ),
               ),
             ),
+        ] else if (hotFailed && error == null) ...[
+          const SectionHeader(title: '热门搜索', subtitle: '暂时加载不了'),
         ] else if (error == null) ...[
           const SectionHeader(title: '热门搜索', subtitle: '正在整理'),
           const SizedBox(height: SodaLayout.md),
@@ -5566,6 +5847,8 @@ class LibraryPage extends StatelessWidget {
         content: TextField(
           controller: controller,
           autofocus: true,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (v) => Navigator.pop(context, v.trim()),
           decoration: const InputDecoration(hintText: '歌单名'),
         ),
         actions: [
@@ -5580,6 +5863,7 @@ class LibraryPage extends StatelessWidget {
         ],
       ),
     );
+    controller.dispose();
     if (name == null || name.isEmpty) return;
     store.playlists.add(
       Playlist(id: '${DateTime.now().millisecondsSinceEpoch}', name: name),
@@ -5596,6 +5880,8 @@ class LibraryPage extends StatelessWidget {
         content: TextField(
           controller: controller,
           autofocus: true,
+          minLines: 1,
+          maxLines: 6,
           decoration: const InputDecoration(hintText: '粘贴歌单链接或歌曲文本'),
         ),
         actions: [
@@ -5610,16 +5896,19 @@ class LibraryPage extends StatelessWidget {
         ],
       ),
     );
+    controller.dispose();
     if (link == null || link.isEmpty || !context.mounted) return;
     try {
       final playlist = await ApiExtra.importAny(link);
       store.playlists.insert(0, playlist);
-      store.save();
+      await store.save();
       if (context.mounted) {
         toast(context, '已导入「${playlist.name}」${playlist.songs.length} 首');
       }
     } catch (e) {
-      if (context.mounted) toast(context, '$e');
+      if (context.mounted) {
+        toast(context, e.toString().replaceFirst('Exception: ', ''));
+      }
     }
   }
 }
@@ -5670,7 +5959,7 @@ class SongListPage extends StatelessWidget {
                         LayoutBuilder(
                           builder: (context, constraints) {
                             final side = SodaLayout.heroSide(
-                                constraints.maxWidth + SodaLayout.inset * 2);
+                                constraints.maxWidth);
                             return Container(
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(
@@ -5741,14 +6030,20 @@ class SongListPage extends StatelessWidget {
                                   ? () {}
                                   : () async {
                                       var done = 0;
+                                      var failed = 0;
                                       for (final song in songs) {
                                         try {
                                           await player.downloadSong(song);
                                           done++;
-                                        } catch (_) {}
+                                        } catch (_) {
+                                          failed++;
+                                        }
                                       }
                                       if (context.mounted) {
-                                        toast(context, '已下载 $done 首');
+                                        toast(context,
+                                            failed == 0
+                                                ? '已下载 $done 首'
+                                                : '已下载 $done 首，$failed 首失败');
                                       }
                                     },
                             ),
@@ -5759,6 +6054,12 @@ class SongListPage extends StatelessWidget {
                               onTap: songs.isEmpty
                                   ? () {}
                                   : () {
+                                      if (store.playlists.any((p) =>
+                                          p.name == title &&
+                                          p.songs.length == songs.length)) {
+                                        toast(context, '已经收藏过了');
+                                        return;
+                                      }
                                       store.playlists.insert(
                                           0,
                                           Playlist(
@@ -5913,6 +6214,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   value: store.loudnessNormalize,
                   onChanged: (v) {
                     store.loudnessNormalize = v;
+                    player.setVolume(player.volume);
                     store.save();
                   },
                 ),
@@ -5983,7 +6285,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         physics: const NeverScrollableScrollPhysics(),
                         mainAxisSpacing: 10,
                         crossAxisSpacing: 10,
-                        childAspectRatio: 1.05,
+                        childAspectRatio: 1.05 / MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.6),
                         children: [
                           for (final v in PlayerStyle.values)
                             InkWell(
@@ -6116,7 +6418,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ListTile(
                   title: Text('配置版本',
                       style: TextStyle(color: scheme.onSurfaceVariant)),
-                  trailing: valueText('v${store.lineConfigVersion}'),
+                  trailing: valueText(store.lineConfigVersion.startsWith('v') ? store.lineConfigVersion : 'v${store.lineConfigVersion}'),
                 ),
                 ListTile(
                   title: const Text('一键换线'),
@@ -6202,7 +6504,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _group(context, '关于', CupertinoIcons.info_circle_fill, [
                 ListTile(
                   title: const Text('Soda'),
-                  trailing: valueText('0.1.0'),
+                  trailing: valueText('0.1.0 (build $sodaBuild)'),
                 ),
                 ListTile(
                   title: const Text('发行人'),
@@ -6256,13 +6558,37 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _exportBackup(BuildContext context) async {
+    Map<String, dynamic> clean(Song s) =>
+        s.toJson()..remove('localPath');
     final data = jsonEncode({
-      'liked': store.liked.map((s) => s.toJson()).toList(),
-      'recent': store.recent.map((s) => s.toJson()).toList(),
-      'playlists': store.playlists.map((p) => p.toJson()).toList(),
-      'playCounts': store.playCounts
+      'app': 'Soda',
+      'version': 1,
+      'exportedAt': DateTime.now().toIso8601String(),
+      'liked': store.liked.map(clean).toList(),
+      'recent': store.recent.map(clean).toList(),
+      'playlists': store.playlists
+          .map((p) => {
+                'id': p.id,
+                'name': p.name,
+                'songs': p.songs.map(clean).toList(),
+              })
+          .toList(),
+      'playCounts': store.playCounts,
+      'playedSongs': store.playedSongs
+          .map((k, v) => MapEntry(k, clean(v))),
     });
-    await Share.share(data, subject: 'Soda歌单备份');
+    final path = await FilePicker.platform.saveFile(
+      dialogTitle: '导出歌单备份',
+      fileName: 'soda-backup.json',
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+      bytes: Uint8List.fromList(utf8.encode(data)),
+    );
+    if (path == null) {
+      await Share.share(data, subject: 'Soda歌单备份');
+    } else if (context.mounted) {
+      toast(context, '备份已导出');
+    }
   }
 
   Future<void> _importBackup(BuildContext context) async {
@@ -6272,16 +6598,55 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       final j = Map<String, dynamic>.from(
           jsonDecode(await File(path).readAsString()) as Map);
+      if (!j.containsKey('liked') && !j.containsKey('playlists')) {
+        throw const FormatException('not a backup');
+      }
       List<Song> songs(dynamic v) => ((v as List?) ?? [])
-          .map((e) => Song.fromJson(Map<String, dynamic>.from(e as Map)))
+          .map((e) => Song.fromJson(Map<String, dynamic>.from(e as Map))
+            ..localPath = null)
           .toList();
-      for (final song in songs(j['liked'])) {
+      // Parse everything first; only merge once all of it is valid.
+      final liked = songs(j['liked']);
+      final recent = songs(j['recent']);
+      final playlists = ((j['playlists'] as List?) ?? [])
+          .map((raw) =>
+              Playlist.fromJson(Map<String, dynamic>.from(raw as Map)))
+          .toList();
+      for (final pl in playlists) {
+        for (final s in pl.songs) {
+          s.localPath = null;
+        }
+      }
+      final counts = <String, int>{};
+      if (j['playCounts'] is Map) {
+        (j['playCounts'] as Map).forEach((k, v) {
+          if (v is num) counts['$k'] = v.toInt();
+        });
+      }
+      final played = <String, Song>{};
+      if (j['playedSongs'] is Map) {
+        (j['playedSongs'] as Map).forEach((k, v) {
+          if (v is Map) {
+            played['$k'] =
+                Song.fromJson(Map<String, dynamic>.from(v))..localPath = null;
+          }
+        });
+      }
+      for (final song in liked) {
         if (!store.liked.any((s) => s.id == song.id)) store.liked.add(song);
       }
-      for (final raw in (j['playlists'] as List?) ?? []) {
-        final pl = Playlist.fromJson(Map<String, dynamic>.from(raw as Map));
+      for (final song in recent) {
+        if (!store.recent.any((s) => s.id == song.id)) {
+          store.recent.add(song);
+        }
+      }
+      counts.forEach((k, v) {
+        if (v > (store.playCounts[k] ?? 0)) store.playCounts[k] = v;
+      });
+      played.forEach((k, v) => store.playedSongs.putIfAbsent(k, () => v));
+      for (final pl in playlists) {
         final existing =
-            store.playlists.where((p) => p.name == pl.name).firstOrNull;
+            store.playlists.where((p) => p.id == pl.id).firstOrNull;
         if (existing == null) {
           store.playlists.add(pl);
         } else {
@@ -6292,8 +6657,11 @@ class _SettingsPageState extends State<SettingsPage> {
           }
         }
       }
-      store.save();
-      if (context.mounted) toast(context, '导入完成，已合并去重');
+      await store.save();
+      if (context.mounted) {
+        toast(context,
+            store.saveError == null ? '导入完成，已合并去重' : '导入后保存失败，请重试');
+      }
     } catch (_) {
       if (context.mounted) toast(context, '这个文件不是 Soda 的歌单备份，导入不了');
     }
@@ -6421,6 +6789,7 @@ class PlayerPage extends StatefulWidget {
 class _PlayerPageState extends State<PlayerPage> {
   bool showLyrics = false;
   bool scrubHover = false;
+  double? scrubValue;
   final lyricScroll = ScrollController();
   int lastLyricIndex = -1;
 
@@ -6790,9 +7159,10 @@ class _PlayerPageState extends State<PlayerPage> {
     final player = widget.player;
     final scheme = Theme.of(context).colorScheme;
     final total = player.duration.inMilliseconds;
-    final progress = total <= 0
-        ? 0.0
-        : (player.position.inMilliseconds / total).clamp(0.0, 1.0);
+    final progress = scrubValue ??
+        (total <= 0
+            ? 0.0
+            : (player.position.inMilliseconds / total).clamp(0.0, 1.0));
     final timeStyle = TextStyle(
       fontSize: 11,
       fontFeatures: const [FontFeature.tabularFigures()],
@@ -6817,8 +7187,14 @@ class _PlayerPageState extends State<PlayerPage> {
               value: progress,
               onChanged: total <= 0
                   ? null
-                  : (v) =>
-                      player.seek(Duration(milliseconds: (v * total).round())),
+                  : (v) => setState(() => scrubValue = v),
+              onChangeEnd: total <= 0
+                  ? null
+                  : (v) {
+                      setState(() => scrubValue = null);
+                      player.seek(
+                          Duration(milliseconds: (v * total).round()));
+                    },
             ),
           ),
         ),
@@ -7137,7 +7513,7 @@ class _PlayerPageState extends State<PlayerPage> {
             const Icon(CupertinoIcons.waveform, size: 11),
             const SizedBox(width: 5),
             Text(
-              widget.store.quality.label,
+              widget.player.activeQuality.label,
               style: const TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
