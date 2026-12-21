@@ -4317,6 +4317,7 @@ class QuickAction extends StatelessWidget {
       ),
     );
   }
+}
 
 /// iOS SodaChip: capsule, 44 min height, gradient when selected.
 /// A null [onTap] disables the chip (dimmed, not tappable).
