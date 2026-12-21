@@ -2732,8 +2732,21 @@ struct PlayerView: View {
                         SystemVolume.shared.refresh()
                     }
             )
+            .accessibilityElement()
             .accessibilityLabel("音量")
             .accessibilityValue("\(Int(level * 100))%")
+            .accessibilityHint("上下滑动调整系统音量")
+            .accessibilityAdjustableAction { direction in
+                let step = 0.05
+                let next: Double
+                switch direction {
+                case .increment: next = min(level + step, 1)
+                case .decrement: next = max(level - step, 0)
+                @unknown default: return
+                }
+                SystemVolume.shared.show(Float(next))
+                knobWriter.set(Float(next))
+            }
             VStack(spacing: 1) {
                 Text("音量").font(.system(size: 12 * s))
                 Text("VOLUME").font(.system(size: 8 * s)).tracking(2).opacity(0.75)
