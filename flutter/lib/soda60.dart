@@ -787,7 +787,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   void _reorderLocalPlaylist(int from, int to) {
     final playlist = widget.localPlaylist;
     if (playlist == null) return;
-    // onReorderItem already adjusts `to` for the removed item.
+    // Caller adjusts `to` for the removed item (onReorder semantics).
     setState(() {
       final song = playlist.songs.removeAt(from);
       playlist.songs.insert(to, song);
@@ -1003,7 +1003,9 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                             // (remove still works there).
                             SliverReorderableList(
                               itemCount: shown.length,
-                              onReorderItem: _reorderLocalPlaylist,
+                              // ignore: deprecated_member_use
+                              onReorder: (from, to) => _reorderLocalPlaylist(
+                                  from, to > from ? to - 1 : to),
                               itemBuilder: (context, i) => SongRow(
                                 key: ValueKey('local-$i-${shown[i].id}'),
                                 song: shown[i],
