@@ -238,12 +238,12 @@ struct ArtistView: View {
         }
         .task(id: "albums-\(artist.id)") {
             guard fixtureSongs == nil else { return }
-            let found = await SearchService.searchAlbums(artist.name)
-                .filter {
-                    $0.artist.lowercased().contains(artist.name.lowercased())
-                        || artist.name.lowercased().contains($0.artist.lowercased())
-                }
-            if !Task.isCancelled { albums = found }
+            let results = await SearchService.searchAlbums(artist.name)
+            guard !Task.isCancelled else { return }
+            albums = results.filter {
+                $0.artist.localizedCaseInsensitiveContains(artist.name)
+                    || artist.name.localizedCaseInsensitiveContains($0.artist)
+            }
         }
         .onDisappear {
             similarTask?.cancel()
@@ -394,22 +394,27 @@ struct AlbumView: View {
                 ArtistView(artist: artistTarget)
             }
         }
-        .task {
+        .task(id: "album-content-\(album.id)") {
             guard fixtureSongs == nil else { return }
-            songs = await SearchService.albumSongs(album.id); loading = false
+            let loadedSongs = await SearchService.albumSongs(album.id)
+            guard !Task.isCancelled else { return }
+            songs = loadedSongs
+            loading = false
             if album.publishTime == nil || album.type == nil {
                 let meta = await SearchService.albumMeta(album.id)
-                if !Task.isCancelled {
-                    metaPublishTime = meta.publishTime
-                    metaType = meta.type
-                }
+                guard !Task.isCancelled else { return }
+                metaPublishTime = meta.publishTime
+                metaType = meta.type
             }
         }
         .task(id: "related-\(album.id)") {
             guard fixtureSongs == nil, !album.artist.isEmpty else { return }
-            let found = await SearchService.searchAlbums(album.artist)
-                .filter { $0.id != album.id && $0.name != album.name }
-            if !Task.isCancelled { related = Array(found.prefix(12)) }
+            let results = await SearchService.searchAlbums(album.artist)
+            guard !Task.isCancelled else { return }
+            let found = results.filter {
+                $0.id != album.id && $0.name != album.name
+            }
+            related = Array(found.prefix(12))
         }
         .onDisappear {
             artistTask?.cancel()
