@@ -102,7 +102,8 @@ struct SystemVolumeSlider: View {
     @State private var bridge = VolumeWriteBridge.Writer()
 
     var body: some View {
-        AppleSlider(fraction: Double(volume.value), trackHeight: trackHeight) { fraction in
+        AppleSlider(fraction: Double(volume.value), accessibilityTitle: "系统音量",
+                    trackHeight: trackHeight) { fraction in
             let level = Float(fraction)
             volume.show(level)
             bridge.set(level)
@@ -191,6 +192,7 @@ private struct AppleSliderRail: View {
 
 private struct AppleSlider: View {
     var fraction: Double
+    var accessibilityTitle: String = "播放进度"
     var fillColor: Color = .white
     var trackColor: Color = .white.opacity(AppleSliderStyle.trackOpacity)
     var trackHeight: CGFloat = AppleSliderStyle.trackHeight
@@ -248,6 +250,21 @@ private struct AppleSlider: View {
             if acceptedGesture { onCancelled() }
             acceptedGesture = false
             isDragging = false
+        }
+        .accessibilityElement()
+        .accessibilityLabel(accessibilityTitle)
+        .accessibilityValue("\(Int((fraction.isFinite ? min(max(fraction, 0), 1) : 0) * 100))%")
+        .accessibilityHint("上下滑动调整")
+        .accessibilityAdjustableAction { direction in
+            let current = fraction.isFinite ? min(max(fraction, 0), 1) : 0
+            let next: Double
+            switch direction {
+            case .increment: next = min(current + 0.05, 1)
+            case .decrement: next = max(current - 0.05, 0)
+            @unknown default: return
+            }
+            onChanged(next)
+            onEnded(next)
         }
     }
 
