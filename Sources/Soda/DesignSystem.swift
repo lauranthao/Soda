@@ -87,9 +87,16 @@ struct PageTitleHeader: View {
     let title: String
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Text(title).font(.largeTitle.bold()).tracking(-0.5).lineLimit(1).minimumScaleFactor(0.7)
-            Spacer()
+            Text(title)
+                .font(.largeTitle.bold())
+                .tracking(-0.6)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .minimumScaleFactor(0.82)
+            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 2)
     }
 }
 
@@ -111,7 +118,11 @@ struct SodaSectionHeader: View {
                 }
             }
             if let subtitle {
-                Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                Text(subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -151,9 +162,15 @@ struct DetailHero<Actions: View>: View {
                         }
                     }
                     .shadow(color: .black.opacity(0.20), radius: 20, y: 12)
-                Text(title).font(.title2.bold()).tracking(-0.5)
-                    .multilineTextAlignment(.center).lineLimit(2)
-                    .padding(.top, 24).padding(.horizontal, SodaLayout.inset)
+                Text(title)
+                    .font(.title2.bold())
+                    .tracking(-0.55)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .minimumScaleFactor(0.86)
+                    .padding(.top, 22)
+                    .padding(.horizontal, SodaLayout.inset)
                 if let subtitle, !subtitle.isEmpty {
                     if let onSubtitleTap {
                         Button(action: onSubtitleTap) {
