@@ -900,9 +900,6 @@ private struct LyricInterludeRow: View {
     let interlude: SodaLyricInterlude
     var tint: Color = .white
     var presentation: LyricsPresentationStyle = .classic
-    private var alignment: HorizontalAlignment {
-        presentation.centered ? .center : .leading
-    }
     private var rowAlignment: Alignment {
         presentation.centered ? .center : .leading
     }
