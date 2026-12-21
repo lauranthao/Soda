@@ -1270,7 +1270,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           children: [
             Positioned.fill(child: SodaDynamicBackdrop(cover: cover)),
             Padding(
-              padding: EdgeInsets.all(wide ? SodaLayout.xxxl : SodaLayout.xl),
+              padding: const EdgeInsets.all(SodaLayout.xxl),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final wide = constraints.maxWidth >= 640;
