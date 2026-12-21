@@ -1206,18 +1206,21 @@ struct LibraryCoverFlowView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(category == item ? .black : .white)
                         .padding(.horizontal, 16)
-                        .frame(minHeight: 38)
+                        .frame(minHeight: 44)
                         .background(category == item
                                     ? AnyShapeStyle(Color.white)
                                     : AnyShapeStyle(Color.white.opacity(0.14)),
                                     in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(item.title)
+                .accessibilityHint(category == item ? "当前浏览分类" : "切换到\(item.title)")
                 .accessibilityAddTraits(category == item ? [.isSelected] : [])
             }
         }
         .padding(.horizontal, 16)
         }
+        .accessibilityLabel("Cover Flow 浏览分类")
     }
 
     private var emptyState: some View {
