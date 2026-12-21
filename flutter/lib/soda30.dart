@@ -1,0 +1,2282 @@
+part of 'main.dart';
+
+// Soda 3.0 Premium (Android + Windows): smart discovery, radio,
+// mood, visualizer, music DNA, memories, insights, audio lab,
+// smart library and stronger backup. Everything is computed from
+// real local data (liked / recent / play counts / timed play
+// events recorded from now on) plus real catalog search results.
+// Nothing is invented: unknown audio facts stay 未知, and the
+// visualizer is an honest rhythm preview driven by playback
+// position and lyric timing, never a fake spectrum (the player
+// exposes no PCM/FFT data on either platform).
+
+// ------------------------------ data ---------------------------------------
+
+class PlayEvent {
+  const PlayEvent(this.songId, this.atMs);
+  final String songId;
+  final int atMs;
+  DateTime get at => DateTime.fromMillisecondsSinceEpoch(atMs);
+  Map<String, dynamic> toJson() => {'id': songId, 'at': atMs};
+  static PlayEvent? fromJson(dynamic v) {
+    if (v is! Map) return null;
+    final id = v['id'];
+    final at = v['at'];
+    if (id is! String || id.isEmpty || at is! num) return null;
+    return PlayEvent(id, at.toInt());
+  }
+}
+
+class CustomEqPreset {
+  const CustomEqPreset(this.name, this.gains);
+  final String name;
+  final List<double> gains;
+  Map<String, dynamic> toJson() => {'name': name, 'gains': gains};
+  static CustomEqPreset? fromJson(dynamic v) {
+    if (v is! Map) return null;
+    final name = v['name'];
+    final gains = v['gains'];
+    if (name is! String || name.trim().isEmpty || gains is! List) return null;
+    if (gains.length != 5 || gains.any((g) => g is! num)) return null;
+    return CustomEqPreset(
+      name.trim(),
+      [for (final g in gains) (g as num).toDouble().clamp(-12.0, 12.0)],
+    );
+  }
+}
+
+/// A saved smart-playlist rule, re-evaluated against the library
+/// every time it is opened (dynamic, never a frozen copy).
+class SmartRule {
+  const SmartRule({
+    required this.name,
+    this.artistContains = '',
+    this.minPlays = 0,
+    this.likedOnly = false,
+    this.downloadedOnly = false,
+    this.missingCoverOnly = false,
+  });
+  final String name;
+  final String artistContains;
+  final int minPlays;
+  final bool likedOnly;
+  final bool downloadedOnly;
+  final bool missingCoverOnly;
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'artistContains': artistContains,
+        'minPlays': minPlays,
+        'likedOnly': likedOnly,
+        'downloadedOnly': downloadedOnly,
+        'missingCoverOnly': missingCoverOnly,
+      };
+
+  static SmartRule? fromJson(dynamic v) {
+    if (v is! Map) return null;
+    final name = v['name'];
+    if (name is! String || name.trim().isEmpty) return null;
+    return SmartRule(
+      name: name.trim(),
+      artistContains:
+          v['artistContains'] is String ? v['artistContains'] as String : '',
+      minPlays: v['minPlays'] is num ? (v['minPlays'] as num).toInt() : 0,
+      likedOnly: v['likedOnly'] == true,
+      downloadedOnly: v['downloadedOnly'] == true,
+      missingCoverOnly: v['missingCoverOnly'] == true,
+    );
+  }
+
+  String get summary {
+    final parts = <String>[
+      if (artistContains.isNotEmpty) '歌手含「$artistContains」',
+      if (minPlays > 0) '播放不少于 $minPlays 次',
+      if (likedOnly) '只看我喜欢',
+      if (downloadedOnly) '只看已下载',
+      if (missingCoverOnly) '只看缺封面',
+    ];
+    return parts.isEmpty ? '全部歌曲' : parts.join(' · ');
+  }
+}
+
+/// Premium-side state kept beside the library snapshot under its
+/// own key, so older builds never see or strip it.
+class Soda30Data extends ChangeNotifier {
+  Soda30Data._();
+  static final Soda30Data instance = Soda30Data._();
+
+  /// Fresh, unshared instance for tests.
+  @visibleForTesting
+  factory Soda30Data.fresh() => Soda30Data._().._loaded = true;
+
+  static const _key = 'soda.premium.v1';
+  static const maxEvents = 3000;
+
+  final Set<String> dislikedIds = {};
+  final Set<String> dislikedArtists = {};
+  final List<PlayEvent> events = [];
+  final Map<String, int> firstPlayedMs = {};
+  final List<CustomEqPreset> customEqPresets = [];
+  final List<SmartRule> smartRules = [];
+  int visualizerEffect = 0;
+  bool visualizerReduceMotion = false;
+  String dailyDate = '';
+  List<Song> dailySongs = [];
+  bool _loaded = false;
+  Future<void> _saveChain = Future.value();
+
+  Future<void> load() async {
+    if (_loaded) return;
+    _loaded = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_key);
+      if (raw != null) applyJson(jsonDecode(raw));
+    } catch (_) {
+// Damaged premium state must never block the library.
+    }
+    notifyListeners();
+  }
+
+  void applyJson(dynamic decoded) {
+    if (decoded is! Map) return;
+    final j = Map<String, dynamic>.from(decoded);
+    dislikedIds
+      ..clear()
+      ..addAll(_stringList(j['dislikedIds']));
+    dislikedArtists
+      ..clear()
+      ..addAll(_stringList(j['dislikedArtists']));
+    events
+      ..clear()
+      ..addAll([
+        for (final e in (j['events'] as List? ?? const []))
+          if (PlayEvent.fromJson(e) case final event?) event,
+      ]);
+    firstPlayedMs.clear();
+    if (j['firstPlayedMs'] is Map) {
+      (j['firstPlayedMs'] as Map).forEach((k, v) {
+        if (v is num) firstPlayedMs['$k'] = v.toInt();
+      });
+    }
+    customEqPresets
+      ..clear()
+      ..addAll([
+        for (final e in (j['customEqPresets'] as List? ?? const []))
+          if (CustomEqPreset.fromJson(e) case final preset?) preset,
+      ]);
+    smartRules
+      ..clear()
+      ..addAll([
+        for (final e in (j['smartRules'] as List? ?? const []))
+          if (SmartRule.fromJson(e) case final rule?) rule,
+      ]);
+    visualizerEffect = j['visualizerEffect'] is num
+        ? (j['visualizerEffect'] as num).toInt()
+        : 0;
+    visualizerReduceMotion = j['visualizerReduceMotion'] == true;
+    dailyDate = j['dailyDate'] is String ? j['dailyDate'] as String : '';
+    dailySongs = [
+      for (final e in (j['dailySongs'] as List? ?? const []))
+        if (e is Map) Song.fromJson(Map<String, dynamic>.from(e)),
+    ];
+  }
+
+  static List<String> _stringList(dynamic v) => v is List
+      ? [
+          for (final e in v)
+            if (e is String) e
+        ]
+      : const [];
+
+  Map<String, dynamic> toJson() => {
+        'version': 1,
+        'dislikedIds': dislikedIds.toList(),
+        'dislikedArtists': dislikedArtists.toList(),
+        'events': events.map((e) => e.toJson()).toList(),
+        'firstPlayedMs': firstPlayedMs,
+        'customEqPresets': customEqPresets.map((p) => p.toJson()).toList(),
+        'smartRules': smartRules.map((r) => r.toJson()).toList(),
+        'visualizerEffect': visualizerEffect,
+        'visualizerReduceMotion': visualizerReduceMotion,
+        'dailyDate': dailyDate,
+        'dailySongs': dailySongs.map((s) => s.toJson()).toList(),
+      };
+
+  Future<void> save() {
+    final encoded = jsonEncode(toJson());
+    final run = _saveChain.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_key, encoded);
+      } catch (_) {}
+    });
+    _saveChain = run.catchError((_) {});
+    notifyListeners();
+    return run;
+  }
+
+  /// Timed play record: the honest basis for memories, trends and
+  /// time-of-day insights. Older plays only have counts, and the
+  /// UI says so instead of inventing times for them.
+  void recordPlayEvent(Song song, {DateTime? at}) {
+    if (!_loaded) {
+      // Never save over stored premium state before reading it.
+      load().then((_) => recordPlayEvent(song, at: at));
+      return;
+    }
+    final when = at ?? DateTime.now();
+    events.add(PlayEvent(song.id, when.millisecondsSinceEpoch));
+    if (events.length > maxEvents) {
+      events.removeRange(0, events.length - maxEvents);
+    }
+    firstPlayedMs.putIfAbsent(song.id, () => when.millisecondsSinceEpoch);
+    save();
+  }
+
+  bool isDisliked(Song song) =>
+      dislikedIds.contains(song.id) ||
+      Api.splitArtists(song.artist)
+          .any((a) => dislikedArtists.contains(a.trim()));
+
+  void dislike(Song song, {bool artistToo = false}) {
+    dislikedIds.add(song.id);
+    if (artistToo) {
+      for (final a in Api.splitArtists(song.artist)) {
+        if (a.trim().isNotEmpty) dislikedArtists.add(a.trim());
+      }
+    }
+    dailySongs.removeWhere((s) => s.id == song.id);
+    save();
+  }
+
+  void undislike(Song song) {
+    dislikedIds.remove(song.id);
+    save();
+  }
+
+  void clearDislikes() {
+    dislikedIds.clear();
+    dislikedArtists.clear();
+    save();
+  }
+}
+
+// --------------------------- pure helpers ----------------------------------
+
+String soda30Norm(String value) => value
+    .toLowerCase()
+    .replaceAll(RegExp(r'[\s\-_·・,，.。!！?？:：;；()（）\[\]"“”‘’]'), '');
+
+String soda30SongKey(Song song) =>
+    '${soda30Norm(song.name)}|${soda30Norm(song.artist)}';
+
+/// Drops exact repeats and same title+artist on another line,
+/// keeping the first (best-ranked) copy.
+List<Song> soda30Dedupe(Iterable<Song> songs,
+    {Set<String> excludeIds = const {}}) {
+  final seenIds = <String>{};
+  final seenKeys = <String>{};
+  final out = <Song>[];
+  for (final song in songs) {
+    if (song.name.trim().isEmpty || excludeIds.contains(song.id)) continue;
+    if (!seenIds.add(song.id)) continue;
+    if (!seenKeys.add(soda30SongKey(song))) continue;
+    out.add(song);
+  }
+  return out;
+}
+
+/// Every distinct song the user actually has: liked, recent,
+/// downloads, playlists and played history, deduped.
+List<Song> soda30LibrarySongs(Store store) => soda30Dedupe([
+      ...store.liked,
+      ...store.recent,
+      ...store.downloads,
+      for (final p in store.playlists) ...p.songs,
+      ...store.playedSongs.values,
+    ]);
+
+Map<String, int> soda30ArtistPlays(Store store) {
+  final counts = <String, int>{};
+  store.playCounts.forEach((id, n) {
+    final song = store.playedSongs[id];
+    if (song == null || n <= 0) return;
+    for (final artist in Api.splitArtists(song.artist)) {
+      final name = artist.trim();
+      if (name.isNotEmpty) counts[name] = (counts[name] ?? 0) + n;
+    }
+  });
+  return counts;
+}
+
+List<MapEntry<String, int>> soda30Ranked(Map<String, int> counts,
+    {int take = 10}) {
+  final entries = counts.entries.where((e) => e.value > 0).toList()
+    ..sort((a, b) {
+      final byCount = b.value.compareTo(a.value);
+      return byCount != 0 ? byCount : a.key.compareTo(b.key);
+    });
+  return entries.take(take).toList();
+}
+
+int soda30Hash(String input) {
+  var hash = 0x811c9dc5;
+  for (final unit in input.codeUnits) {
+    hash ^= unit;
+    hash = (hash * 0x01000193) & 0x7fffffff;
+  }
+  return hash;
+}
+
+/// Deterministic per-day ordering: the same list on the same day
+/// always yields the same daily picks, a new day reshuffles.
+List<Song> soda30DailyOrder(List<Song> songs, String dateKey) {
+  final copy = List<Song>.of(songs);
+  copy.sort((a, b) =>
+      soda30Hash('$dateKey|${a.id}').compareTo(soda30Hash('$dateKey|${b.id}')));
+  return copy;
+}
+
+String soda30DateKey(DateTime now) =>
+    '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+
+// --------------------------- discovery -------------------------------------
+
+class DiscoveryPick {
+  const DiscoveryPick(this.song, this.reason);
+  final Song song;
+  final String reason;
+}
+
+abstract final class DiscoveryEngine {
+  /// Ranks fresh candidates by real affinity: artists the user
+  /// plays and likes score up, already-worn-out songs score down,
+  /// disliked songs/artists never appear. Each pick carries the
+  /// honest reason it was chosen.
+  static List<DiscoveryPick> rank({
+    required List<Song> candidates,
+    required Store store,
+    required Soda30Data data,
+    int take = 30,
+    bool coldOnly = false,
+  }) {
+    final artistPlays = soda30ArtistPlays(store);
+    final likedArtists = <String>{
+      for (final s in store.liked)
+        ...Api.splitArtists(s.artist).map((a) => a.trim()),
+    };
+    final likedIds = store.liked.map((s) => s.id).toSet();
+    final scored = <(Song, double, String)>[];
+    for (final song in soda30Dedupe(candidates)) {
+      if (data.isDisliked(song)) continue;
+      final plays = store.playCounts[song.id] ?? 0;
+      if (coldOnly && (plays > 0 || likedIds.contains(song.id))) continue;
+      final artists = Api.splitArtists(song.artist).map((a) => a.trim());
+      var bestArtist = '';
+      var bestPlays = 0;
+      for (final artist in artists) {
+        final n = artistPlays[artist] ?? 0;
+        if (n > bestPlays) {
+          bestPlays = n;
+          bestArtist = artist;
+        }
+      }
+      final likedArtist = artists.any(likedArtists.contains);
+      var score = bestPlays * 2.0 + (likedArtist ? 6 : 0);
+      if (plays == 0) score += 3;
+      if (plays >= 5) score -= plays.toDouble();
+      if (likedIds.contains(song.id)) score -= 8;
+      final reason = bestPlays > 0
+          ? '因为你常听 $bestArtist（$bestPlays 次）'
+          : likedArtist
+              ? '来自你喜欢的歌手'
+              : plays == 0
+                  ? '还没听过的新歌'
+                  : '和你最近听的歌相近';
+      scored.add((song, score, reason));
+    }
+    scored.sort((a, b) {
+      final byScore = b.$2.compareTo(a.$2);
+      return byScore != 0 ? byScore : a.$1.name.compareTo(b.$1.name);
+    });
+    return [for (final s in scored.take(take)) DiscoveryPick(s.$1, s.$3)];
+  }
+
+  /// Similar to a seed song: same artist first, then same album,
+  /// then title neighbours from search; the seed itself and
+  /// disliked entries are excluded.
+  static List<DiscoveryPick> similar({
+    required Song seed,
+    required List<Song> candidates,
+    required Soda30Data data,
+    int take = 30,
+  }) {
+    final seedArtists =
+        Api.splitArtists(seed.artist).map((a) => a.trim()).toSet();
+    final picks = <DiscoveryPick>[];
+    final rest = <DiscoveryPick>[];
+    for (final song in soda30Dedupe(candidates)) {
+      if (song.id == seed.id || soda30SongKey(song) == soda30SongKey(seed)) {
+        continue;
+      }
+      if (data.isDisliked(song)) continue;
+      final sameArtist = Api.splitArtists(song.artist)
+          .map((a) => a.trim())
+          .any(seedArtists.contains);
+      if (sameArtist) {
+        picks.add(DiscoveryPick(song, '同为 ${seed.artist} 的歌'));
+      } else if (seed.album.isNotEmpty && song.album == seed.album) {
+        picks.add(DiscoveryPick(song, '出自同一张专辑《${seed.album}》'));
+      } else {
+        rest.add(DiscoveryPick(song, '和《${seed.name}》相近'));
+      }
+    }
+    return [...picks, ...rest].take(take).toList();
+  }
+}
+
+// ------------------------------ radio --------------------------------------
+
+enum RadioKind { mine, similar, artist, album, style, mood }
+
+extension RadioKindName on RadioKind {
+  String get label => switch (this) {
+        RadioKind.mine => '我的电台',
+        RadioKind.similar => '相似电台',
+        RadioKind.artist => '歌手电台',
+        RadioKind.album => '专辑电台',
+        RadioKind.style => '风格电台',
+        RadioKind.mood => '心情电台',
+      };
+}
+
+/// Finite-window radio queue: keeps a bounded lookahead, refills
+/// from fresh candidates when it runs low, and remembers the
+/// queue that was playing before radio started so exiting can
+/// restore it.
+class RadioSession {
+  RadioSession({this.windowSize = 20, this.refillBelow = 5});
+  final int windowSize;
+  final int refillBelow;
+  final List<Song> window = [];
+  final Set<String> playedIds = {};
+  List<Song> previousQueue = [];
+  int previousIndex = -1;
+  bool active = false;
+
+  void start(List<Song> songs,
+      {required List<Song> currentQueue, required int currentIndex}) {
+    previousQueue = List.of(currentQueue);
+    previousIndex = currentIndex;
+    window
+      ..clear()
+      ..addAll(soda30Dedupe(songs).take(windowSize));
+    playedIds.clear();
+    active = window.isNotEmpty;
+  }
+
+  bool needsRefill(int currentIndex) =>
+      active && window.length - currentIndex - 1 < refillBelow;
+
+  /// Adds fresh songs not already in the window or played in this
+  /// session. Returns how many were added.
+  int refill(List<Song> candidates) {
+    final known = {...window.map((s) => s.id), ...playedIds};
+    var added = 0;
+    for (final song in soda30Dedupe(candidates)) {
+      if (known.contains(song.id)) continue;
+      window.add(song);
+      known.add(song.id);
+      added++;
+      if (window.length >= windowSize + refillBelow * 2) break;
+    }
+    return added;
+  }
+
+  void markPlayed(Song song) => playedIds.add(song.id);
+
+  bool remove(Song song) {
+    final before = window.length;
+    window.removeWhere((s) => s.id == song.id);
+    playedIds.add(song.id);
+    return window.length != before;
+  }
+
+  void regenerate(List<Song> songs, {Song? keepCurrent}) {
+    final fresh = soda30Dedupe(songs)
+        .where((s) => s.id != keepCurrent?.id)
+        .take(windowSize)
+        .toList();
+    window
+      ..clear()
+      ..addAll([if (keepCurrent != null) keepCurrent, ...fresh]);
+    playedIds.clear();
+    if (keepCurrent != null) playedIds.add(keepCurrent.id);
+    active = window.isNotEmpty;
+  }
+
+  /// The queue to restore on exit, or null when there was none.
+  (List<Song>, int)? exitRestore() {
+    active = false;
+    if (previousQueue.isEmpty) return null;
+    final index = previousIndex.clamp(0, previousQueue.length - 1);
+    return (List.of(previousQueue), index);
+  }
+}
+
+// ------------------------------- mood --------------------------------------
+
+class MoodDef {
+  const MoodDef(this.name, this.detail, this.keyword, this.icon,
+      {this.minMinutes = 0, this.maxMinutes = 0});
+  final String name;
+  final String detail;
+  final String keyword;
+  final IconData icon;
+  final int minMinutes;
+  final int maxMinutes;
+
+  bool fitsLocal(Song song) {
+    if (song.durationMS <= 0) return true;
+    final minutes = song.durationMS / 60000;
+    if (minMinutes > 0 && minutes < minMinutes) return false;
+    if (maxMinutes > 0 && minutes > maxMinutes) return false;
+    return true;
+  }
+}
+
+const soda30Moods = <MoodDef>[
+  MoodDef('清晨', '轻快开场，慢慢醒来', '清晨 轻音乐', CupertinoIcons.sunrise_fill),
+  MoodDef('专注', '少打扰，陪你做事', '专注 纯音乐', CupertinoIcons.scope, minMinutes: 2),
+  MoodDef('运动', '节奏拉满，跟着动', '运动 节奏', CupertinoIcons.bolt_fill),
+  MoodDef('夜晚', '安静收尾，适合夜听', '夜晚 安静', CupertinoIcons.moon_fill),
+  MoodDef('放松', '松一口气，慢下来', '放松 舒缓', CupertinoIcons.leaf_arrow_circlepath),
+  MoodDef('通勤', '路上听，不无聊', '通勤 流行', CupertinoIcons.tram_fill),
+  MoodDef('学习', '背景音，不抢注意力', '学习 背景音乐', CupertinoIcons.book_fill,
+      minMinutes: 2),
+  MoodDef('派对', '热闹一点，全场一起', '派对 热门', CupertinoIcons.sparkles),
+];
+
+const soda30Styles = ['流行', '摇滚', '民谣', '电子', '爵士', '古典', '说唱', '国风'];
+
+// ------------------------------ DNA ----------------------------------------
+
+class DnaProfile {
+  const DnaProfile({
+    required this.totalPlays,
+    required this.distinctSongs,
+    required this.distinctArtists,
+    required this.topArtists,
+    required this.topShare,
+    required this.repeatRate,
+    required this.exploreRate,
+    required this.likedRatio,
+    required this.avgMinutes,
+    required this.activeHour,
+    required this.traits,
+  });
+  final int totalPlays;
+  final int distinctSongs;
+  final int distinctArtists;
+  final List<MapEntry<String, int>> topArtists;
+
+  /// Share of all plays taken by the top artist, 0..1.
+  final double topShare;
+
+  /// Plays beyond the first per song, as a share of all plays.
+  final double repeatRate;
+
+  /// Songs played exactly once, as a share of distinct songs.
+  final double exploreRate;
+  final double likedRatio;
+  final double avgMinutes;
+
+  /// Most common listening hour from timed events, -1 when the
+  /// timed record is still empty.
+  final int activeHour;
+  final List<String> traits;
+
+  bool get hasData => totalPlays > 0;
+
+  static DnaProfile compute(Store store, Soda30Data data) {
+    final total = store.playCounts.values.fold<int>(0, (a, b) => a + b);
+    final distinct = store.playCounts.values.where((n) => n > 0).length;
+    final artistPlays = soda30ArtistPlays(store);
+    final top = soda30Ranked(artistPlays, take: 5);
+    final topShare = total == 0 || top.isEmpty ? 0.0 : top.first.value / total;
+    final repeatRate = total == 0 ? 0.0 : (total - distinct) / total;
+    final once = store.playCounts.values.where((n) => n == 1).length;
+    final exploreRate = distinct == 0 ? 0.0 : once / distinct;
+    final likedRatio =
+        distinct == 0 ? 0.0 : store.liked.length / max(distinct, 1);
+    var durationSum = 0;
+    var durationCount = 0;
+    store.playCounts.forEach((id, n) {
+      final song = store.playedSongs[id];
+      if (song != null && song.durationMS > 0 && n > 0) {
+        durationSum += song.durationMS * n;
+        durationCount += n;
+      }
+    });
+    final avgMinutes =
+        durationCount == 0 ? 0.0 : durationSum / durationCount / 60000;
+    final hours = List.filled(24, 0);
+    for (final e in data.events) {
+      hours[e.at.hour]++;
+    }
+    var activeHour = -1;
+    var best = 0;
+    for (var h = 0; h < 24; h++) {
+      if (hours[h] > best) {
+        best = hours[h];
+        activeHour = h;
+      }
+    }
+    final traits = <String>[
+      if (total == 0)
+        '还没有播放记录，听几首歌后这里会长出你的画像。'
+      else ...[
+        if (top.isNotEmpty && topShare >= 0.35)
+          '专一型：${top.first.key} 占了你 ${(topShare * 100).round()}% 的播放。'
+        else if (artistPlays.length >= 20)
+          '广听型：已经听过 ${artistPlays.length} 位歌手，不容易被单一风格绑住。'
+        else
+          '均衡型：常听歌手比较集中，也在慢慢往外听。',
+        if (repeatRate >= 0.6)
+          '循环型：大部分播放都是回头再听喜欢的歌。'
+        else if (exploreRate >= 0.5)
+          '探索型：过半的歌只听过一次，一直在找新歌。'
+        else
+          '新旧搭配：新歌和老歌都在听。',
+        if (avgMinutes > 0) '常听时长约 ${avgMinutes.toStringAsFixed(1)} 分钟一首。',
+        if (activeHour >= 0) '最常在 $activeHour 点左右听歌。',
+      ],
+    ];
+    return DnaProfile(
+      totalPlays: total,
+      distinctSongs: distinct,
+      distinctArtists: artistPlays.length,
+      topArtists: top,
+      topShare: topShare,
+      repeatRate: repeatRate,
+      exploreRate: exploreRate,
+      likedRatio: likedRatio.clamp(0.0, 1.0).toDouble(),
+      avgMinutes: avgMinutes,
+      activeHour: activeHour,
+      traits: traits,
+    );
+  }
+}
+
+// ---------------------------- memories -------------------------------------
+
+class MemoryShelf {
+  const MemoryShelf(this.title, this.detail, this.songs);
+  final String title;
+  final String detail;
+  final List<Song> songs;
+}
+
+abstract final class MemoriesEngine {
+  /// Shelves built only from timed events and first-played stamps.
+  /// Songs played before timed recording existed have counts but
+  /// no dates, so they never appear with an invented date.
+  static List<MemoryShelf> shelves(Store store, Soda30Data data, DateTime now) {
+    Song? byId(String id) => store.playedSongs[id];
+    List<Song> rankedSongs(Iterable<PlayEvent> events, {int take = 10}) {
+      final counts = <String, int>{};
+      for (final e in events) {
+        counts[e.songId] = (counts[e.songId] ?? 0) + 1;
+      }
+      return [
+        for (final entry in soda30Ranked(counts, take: take))
+          if (byId(entry.key) case final song?) song,
+      ];
+    }
+
+    final shelves = <MemoryShelf>[];
+    final lastWeek = data.events
+        .where((e) => now.difference(e.at).inDays < 7 && !e.at.isAfter(now));
+    final weekSongs = rankedSongs(lastWeek);
+    if (weekSongs.isNotEmpty) {
+      shelves.add(MemoryShelf('最近一周', '按带时间的播放记录统计', weekSongs));
+    }
+    final lastMonth = data.events
+        .where((e) => now.difference(e.at).inDays < 30 && !e.at.isAfter(now));
+    final monthSongs = rankedSongs(lastMonth);
+    if (monthSongs.isNotEmpty) {
+      shelves.add(MemoryShelf('最近一月', '按带时间的播放记录统计', monthSongs));
+    }
+    final sameDay = data.events.where((e) =>
+        e.at.month == now.month && e.at.day == now.day && e.at.year < now.year);
+    final sameDaySongs = rankedSongs(sameDay);
+    if (sameDaySongs.isNotEmpty) {
+      shelves.add(MemoryShelf('往年今日', '以前的今天听过的歌', sameDaySongs));
+    }
+    final anniversaries = <Song>[];
+    data.firstPlayedMs.forEach((id, ms) {
+      final first = DateTime.fromMillisecondsSinceEpoch(ms);
+      if (first.month == now.month &&
+          first.day == now.day &&
+          first.year < now.year) {
+        final song = byId(id);
+        if (song != null) anniversaries.add(song);
+      }
+    });
+    if (anniversaries.isNotEmpty) {
+      shelves.add(
+          MemoryShelf('初听纪念日', '往年的今天第一次听到的歌', soda30Dedupe(anniversaries)));
+    }
+    // Long-unplayed: known songs whose last timed play is old, or
+    // that have counts but never entered the recent list lately.
+    final lastPlayed = <String, int>{};
+    for (final e in data.events) {
+      lastPlayed[e.songId] = max(lastPlayed[e.songId] ?? 0, e.atMs);
+    }
+    final recentIds = store.recent.map((s) => s.id).toSet();
+    final stale = <(Song, int)>[];
+    store.playCounts.forEach((id, n) {
+      final song = byId(id);
+      if (song == null || n <= 0 || recentIds.contains(id)) return;
+      final last = lastPlayed[id];
+      if (last != null &&
+          now.millisecondsSinceEpoch - last < 30 * 24 * 3600 * 1000) {
+        return;
+      }
+      stale.add((song, n));
+    });
+    stale.sort((a, b) => b.$2.compareTo(a.$2));
+    if (stale.isNotEmpty) {
+      shelves.add(MemoryShelf(
+        '久未播放',
+        '以前常听、最近没再打开的歌',
+        [for (final s in stale.take(10)) s.$1],
+      ));
+    }
+    return shelves;
+  }
+}
+
+// -------------------------- music intelligence -----------------------------
+
+class InsightReport {
+  const InsightReport({
+    required this.last7,
+    required this.prev7,
+    required this.hourBuckets,
+    required this.weekdayCounts,
+    required this.topSongs,
+    required this.topArtists,
+    required this.topAlbums,
+    required this.timedPlays,
+  });
+  final int last7;
+  final int prev7;
+
+  /// 凌晨 / 上午 / 下午 / 晚上 from timed events.
+  final List<int> hourBuckets;
+
+  /// Monday..Sunday from timed events.
+  final List<int> weekdayCounts;
+  final List<MapEntry<Song, int>> topSongs;
+  final List<MapEntry<String, int>> topArtists;
+  final List<MapEntry<String, int>> topAlbums;
+  final int timedPlays;
+
+  double? get trendRatio => prev7 == 0 ? null : (last7 - prev7) / prev7;
+}
+
+abstract final class InsightEngine {
+  static InsightReport compute(Store store, Soda30Data data, DateTime now) {
+    var last7 = 0;
+    var prev7 = 0;
+    final buckets = List.filled(4, 0);
+    final weekdays = List.filled(7, 0);
+    for (final e in data.events) {
+      final days = now.difference(e.at).inDays;
+      if (!e.at.isAfter(now) && days < 7) {
+        last7++;
+      } else if (!e.at.isAfter(now) && days < 14) {
+        prev7++;
+      }
+      final h = e.at.hour;
+      buckets[h < 6
+          ? 0
+          : h < 12
+              ? 1
+              : h < 18
+                  ? 2
+                  : 3]++;
+      weekdays[e.at.weekday - 1]++;
+    }
+    final songEntries = <MapEntry<Song, int>>[];
+    final albumCounts = <String, int>{};
+    store.playCounts.forEach((id, n) {
+      final song = store.playedSongs[id];
+      if (song == null || n <= 0) return;
+      songEntries.add(MapEntry(song, n));
+      if (song.album.trim().isNotEmpty) {
+        albumCounts[song.album.trim()] =
+            (albumCounts[song.album.trim()] ?? 0) + n;
+      }
+    });
+    songEntries.sort((a, b) => b.value.compareTo(a.value));
+    return InsightReport(
+      last7: last7,
+      prev7: prev7,
+      hourBuckets: buckets,
+      weekdayCounts: weekdays,
+      topSongs: songEntries.take(10).toList(),
+      topArtists: soda30Ranked(soda30ArtistPlays(store)),
+      topAlbums: soda30Ranked(albumCounts),
+      timedPlays: data.events.length,
+    );
+  }
+}
+
+// --------------------------- smart library ---------------------------------
+
+enum LibrarySort { recent, name, artist, plays, duration }
+
+extension LibrarySortName on LibrarySort {
+  String get label => switch (this) {
+        LibrarySort.recent => '最近加入',
+        LibrarySort.name => '歌名',
+        LibrarySort.artist => '歌手',
+        LibrarySort.plays => '播放次数',
+        LibrarySort.duration => '时长',
+      };
+}
+
+abstract final class SmartLibraryEngine {
+  static List<Song> filterSort(
+    List<Song> songs, {
+    required Store store,
+    String query = '',
+    LibrarySort sort = LibrarySort.recent,
+    bool likedOnly = false,
+    bool downloadedOnly = false,
+    bool missingCoverOnly = false,
+  }) {
+    final likedIds = store.liked.map((s) => s.id).toSet();
+    final downloadedIds = store.downloads.map((s) => s.id).toSet();
+    final q = soda30Norm(query);
+    final out = songs.where((song) {
+      if (likedOnly && !likedIds.contains(song.id)) return false;
+      if (downloadedOnly && !downloadedIds.contains(song.id)) return false;
+      if (missingCoverOnly && (song.cover?.isNotEmpty ?? false)) return false;
+      if (q.isNotEmpty &&
+          !soda30Norm('${song.name}${song.artist}${song.album}').contains(q)) {
+        return false;
+      }
+      return true;
+    }).toList();
+    switch (sort) {
+      case LibrarySort.recent:
+        break;
+      case LibrarySort.name:
+        out.sort((a, b) => a.name.compareTo(b.name));
+      case LibrarySort.artist:
+        out.sort((a, b) => a.artist.compareTo(b.artist));
+      case LibrarySort.plays:
+        out.sort((a, b) => (store.playCounts[b.id] ?? 0)
+            .compareTo(store.playCounts[a.id] ?? 0));
+      case LibrarySort.duration:
+        out.sort((a, b) => b.durationMS.compareTo(a.durationMS));
+    }
+    return out;
+  }
+
+  static Map<String, List<Song>> groupByArtist(List<Song> songs) {
+    final groups = <String, List<Song>>{};
+    for (final song in songs) {
+      final artists = Api.splitArtists(song.artist);
+      final key = artists.isEmpty ? '未知歌手' : artists.first.trim();
+      groups.putIfAbsent(key.isEmpty ? '未知歌手' : key, () => []).add(song);
+    }
+    return groups;
+  }
+
+  static Map<String, List<Song>> groupByAlbum(List<Song> songs) {
+    final groups = <String, List<Song>>{};
+    for (final song in songs) {
+      final key = song.album.trim().isEmpty ? '未知专辑' : song.album.trim();
+      groups.putIfAbsent(key, () => []).add(song);
+    }
+    return groups;
+  }
+
+  /// Same normalized title + artist held more than once (for
+  /// example on two lines). Groups of one are not duplicates.
+  static List<List<Song>> duplicates(List<Song> songs) {
+    final groups = <String, List<Song>>{};
+    for (final song in songs) {
+      groups.putIfAbsent(soda30SongKey(song), () => []).add(song);
+    }
+    final out = groups.values.where((g) => g.length > 1).toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    return out;
+  }
+
+  static List<Song> missingCover(List<Song> songs) =>
+      songs.where((s) => s.cover == null || s.cover!.isEmpty).toList();
+
+  /// Evaluates a smart rule against the current library; called
+  /// fresh on every open so the playlist is always current.
+  static List<Song> evaluateRule(SmartRule rule, Store store) {
+    final all = soda30LibrarySongs(store);
+    final likedIds = store.liked.map((s) => s.id).toSet();
+    final downloadedIds = store.downloads.map((s) => s.id).toSet();
+    final needle = soda30Norm(rule.artistContains);
+    return all.where((song) {
+      if (needle.isNotEmpty && !soda30Norm(song.artist).contains(needle)) {
+        return false;
+      }
+      if ((store.playCounts[song.id] ?? 0) < rule.minPlays) return false;
+      if (rule.likedOnly && !likedIds.contains(song.id)) return false;
+      if (rule.downloadedOnly && !downloadedIds.contains(song.id)) {
+        return false;
+      }
+      if (rule.missingCoverOnly && (song.cover?.isNotEmpty ?? false)) {
+        return false;
+      }
+      return true;
+    }).toList()
+      ..sort((a, b) =>
+          (store.playCounts[b.id] ?? 0).compareTo(store.playCounts[a.id] ?? 0));
+  }
+}
+
+// ------------------------------ backup -------------------------------------
+
+class BackupPreview {
+  const BackupPreview({
+    required this.ok,
+    required this.problems,
+    required this.version,
+    required this.exportedAt,
+    required this.liked,
+    required this.recent,
+    required this.playlists,
+    required this.playlistSongs,
+    required this.newLiked,
+    required this.newPlaylists,
+    required this.checksumOk,
+  });
+  final bool ok;
+  final List<String> problems;
+  final int version;
+  final String exportedAt;
+  final int liked;
+  final int recent;
+  final int playlists;
+  final int playlistSongs;
+  final int newLiked;
+  final int newPlaylists;
+
+  /// Null when the file carries no checksum (older export).
+  final bool? checksumOk;
+}
+
+abstract final class Backup30 {
+  static String checksum(String payload) => _stableHash(payload);
+
+  /// Enhanced export: library + premium state, with a checksum
+  /// over the payload so a truncated or edited file is caught
+  /// before anything is merged.
+  static String exportJson(Store store, Soda30Data data) {
+    Map<String, dynamic> clean(Song s) => s.toJson()..remove('localPath');
+    final payload = <String, dynamic>{
+      'app': 'Soda',
+      'version': 2,
+      'exportedAt': DateTime.now().toIso8601String(),
+      'liked': store.liked.map(clean).toList(),
+      'recent': store.recent.map(clean).toList(),
+      'playlists': store.playlists
+          .map((p) => {
+                'id': p.id,
+                'name': p.name,
+                'songs': p.songs.map(clean).toList(),
+              })
+          .toList(),
+      'playCounts': store.playCounts,
+      'playedSongs': store.playedSongs.map((k, v) => MapEntry(k, clean(v))),
+      'premium': data.toJson(),
+    };
+    final encodedPayload = jsonEncode(payload);
+    return jsonEncode({...payload, 'checksum': checksum(encodedPayload)});
+  }
+
+  static Map<String, dynamic>? _decode(String text, List<String> problems) {
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is! Map) {
+        problems.add('文件内容不是备份格式');
+        return null;
+      }
+      return Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      problems.add('文件损坏或不是文本备份，无法读取');
+      return null;
+    }
+  }
+
+  static List<Song> _songs(dynamic v, List<String> problems, String field) {
+    if (v == null) return const [];
+    if (v is! List) {
+      problems.add('「$field」格式不对');
+      return const [];
+    }
+    final out = <Song>[];
+    for (final e in v) {
+      if (e is Map) {
+        final song = Song.fromJson(Map<String, dynamic>.from(e))
+          ..localPath = null;
+        if (song.name.isNotEmpty) out.add(song);
+      }
+    }
+    return out;
+  }
+
+  /// Validates a backup and previews what merging it would add,
+  /// without touching the library.
+  static BackupPreview preview(String text, Store store) {
+    final problems = <String>[];
+    final j = _decode(text, problems);
+    if (j == null) {
+      return BackupPreview(
+        ok: false,
+        problems: problems,
+        version: 0,
+        exportedAt: '',
+        liked: 0,
+        recent: 0,
+        playlists: 0,
+        playlistSongs: 0,
+        newLiked: 0,
+        newPlaylists: 0,
+        checksumOk: null,
+      );
+    }
+    if (j['app'] != 'Soda' &&
+        !j.containsKey('liked') &&
+        !j.containsKey('playlists')) {
+      problems.add('这不是 Soda 的备份文件');
+    }
+    bool? checksumOk;
+    if (j['checksum'] is String) {
+      final payload = Map<String, dynamic>.from(j)..remove('checksum');
+      checksumOk = checksum(jsonEncode(payload)) == j['checksum'];
+      if (!checksumOk) problems.add('校验未通过，文件可能已损坏或被改动');
+    }
+    final liked = _songs(j['liked'], problems, '我喜欢');
+    final recent = _songs(j['recent'], problems, '最近播放');
+    var playlistCount = 0;
+    var playlistSongs = 0;
+    var newPlaylists = 0;
+    if (j['playlists'] is List) {
+      for (final raw in j['playlists'] as List) {
+        if (raw is! Map) continue;
+        playlistCount++;
+        final songs = _songs(raw['songs'], problems, '歌单歌曲');
+        playlistSongs += songs.length;
+        final id = raw['id'];
+        if (!store.playlists.any((p) => p.id == id)) newPlaylists++;
+      }
+    } else if (j['playlists'] != null) {
+      problems.add('「歌单」格式不对');
+    }
+    final likedIds = store.liked.map((s) => s.id).toSet();
+    final newLiked = liked.where((s) => !likedIds.contains(s.id)).length;
+    return BackupPreview(
+      ok: problems.isEmpty,
+      problems: problems,
+      version: j['version'] is num ? (j['version'] as num).toInt() : 1,
+      exportedAt: j['exportedAt'] is String ? j['exportedAt'] as String : '',
+      liked: liked.length,
+      recent: recent.length,
+      playlists: playlistCount,
+      playlistSongs: playlistSongs,
+      newLiked: newLiked,
+      newPlaylists: newPlaylists,
+      checksumOk: checksumOk,
+    );
+  }
+
+  /// Merge import: adds what is missing, keeps the higher play
+  /// count, never overwrites or deletes existing data. Returns a
+  /// human summary. Caller must preview first.
+  static String merge(String text, Store store, Soda30Data data) {
+    final problems = <String>[];
+    final j = _decode(text, problems);
+    if (j == null) throw const FormatException('不是备份文件');
+    final liked = _songs(j['liked'], problems, '我喜欢');
+    final recent = _songs(j['recent'], problems, '最近播放');
+    var addedLiked = 0;
+    for (final song in liked) {
+      if (!store.liked.any((s) => s.id == song.id)) {
+        store.liked.add(song);
+        addedLiked++;
+      }
+    }
+    for (final song in recent) {
+      if (!store.recent.any((s) => s.id == song.id)) store.recent.add(song);
+    }
+    if (j['playCounts'] is Map) {
+      (j['playCounts'] as Map).forEach((k, v) {
+        if (v is num && v.toInt() > (store.playCounts['$k'] ?? 0)) {
+          store.playCounts['$k'] = v.toInt();
+        }
+      });
+    }
+    if (j['playedSongs'] is Map) {
+      (j['playedSongs'] as Map).forEach((k, v) {
+        if (v is Map) {
+          store.playedSongs.putIfAbsent(
+            '$k',
+            () => Song.fromJson(Map<String, dynamic>.from(v))..localPath = null,
+          );
+        }
+      });
+    }
+    var addedPlaylists = 0;
+    if (j['playlists'] is List) {
+      for (final raw in j['playlists'] as List) {
+        if (raw is! Map) continue;
+        final incoming = Playlist.fromJson(Map<String, dynamic>.from(raw));
+        for (final s in incoming.songs) {
+          s.localPath = null;
+        }
+        final existing =
+            store.playlists.where((p) => p.id == incoming.id).firstOrNull;
+        if (existing == null) {
+          store.playlists.add(incoming);
+          addedPlaylists++;
+        } else {
+          for (final song in incoming.songs) {
+            if (!existing.songs.any((s) => s.id == song.id)) {
+              existing.songs.add(song);
+            }
+          }
+        }
+      }
+    }
+    if (j['premium'] is Map) {
+      final incoming = Soda30Data.fresh()..applyJson(j['premium']);
+      data.dislikedIds.addAll(incoming.dislikedIds);
+      data.dislikedArtists.addAll(incoming.dislikedArtists);
+      final knownEvents =
+          data.events.map((e) => '${e.songId}@${e.atMs}').toSet();
+      for (final e in incoming.events) {
+        if (knownEvents.add('${e.songId}@${e.atMs}')) data.events.add(e);
+      }
+      data.events.sort((a, b) => a.atMs.compareTo(b.atMs));
+      if (data.events.length > Soda30Data.maxEvents) {
+        data.events.removeRange(0, data.events.length - Soda30Data.maxEvents);
+      }
+      incoming.firstPlayedMs.forEach((id, ms) {
+        final current = data.firstPlayedMs[id];
+        if (current == null || ms < current) data.firstPlayedMs[id] = ms;
+      });
+      for (final preset in incoming.customEqPresets) {
+        if (!data.customEqPresets.any((p) => p.name == preset.name)) {
+          data.customEqPresets.add(preset);
+        }
+      }
+      for (final rule in incoming.smartRules) {
+        if (!data.smartRules.any((r) => r.name == rule.name)) {
+          data.smartRules.add(rule);
+        }
+      }
+      data.save();
+    }
+    store.save();
+    return '已合并：新增喜欢 $addedLiked 首、新歌单 $addedPlaylists 个，原有数据未覆盖';
+  }
+}
+
+// --------------------------- EQ preset codec -------------------------------
+
+abstract final class EqPresetCodec {
+  static String encode(CustomEqPreset preset) => jsonEncode({
+        'app': 'Soda',
+        'kind': 'eq-preset',
+        'name': preset.name,
+        'gains': preset.gains,
+      });
+
+  static CustomEqPreset? decode(String text) {
+    try {
+      final decoded = jsonDecode(text);
+      if (decoded is! Map) return null;
+      return CustomEqPreset.fromJson(decoded);
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+// --------------------------- visualizer math -------------------------------
+
+enum VisualizerEffect { bars, wave, ring, particles, halo, minimal }
+
+extension VisualizerEffectName on VisualizerEffect {
+  String get label => switch (this) {
+        VisualizerEffect.bars => '律动柱',
+        VisualizerEffect.wave => '波形线',
+        VisualizerEffect.ring => '环形',
+        VisualizerEffect.particles => '粒子',
+        VisualizerEffect.halo => '封面光晕',
+        VisualizerEffect.minimal => '极简线条',
+      };
+}
+
+abstract final class VisualizerMath {
+  static const bandCount = 24;
+
+  /// Target band levels from real playback facts only: elapsed
+  /// position, whether a lyric line is being sung right now and
+  /// how far through it we are, output volume, speed and the
+  /// user's own EQ gains shaping each band. Paused means silence:
+  /// every target is zero. This is a rhythm preview, not a
+  /// spectrum, and the UI labels it that way.
+  static List<double> targetLevels({
+    required double positionSeconds,
+    required bool playing,
+    required double lyricProgress,
+    required bool singing,
+    required double volume,
+    required double speed,
+    required List<double> eqGains,
+  }) {
+    if (!playing) return List.filled(bandCount, 0);
+    final envelope = (singing ? 0.75 + 0.25 * sin(lyricProgress * pi) : 0.35) *
+        volume.clamp(0.0, 1.0) *
+        speed.clamp(0.5, 2.0);
+    return List.generate(bandCount, (band) {
+      final t = positionSeconds;
+      final wave = 0.55 +
+          0.28 * sin(t * (2.1 + band * 0.37) + band * 1.7) +
+          0.17 * sin(t * (5.3 + band * 0.11) + band * 0.6);
+      final eqIndex = min(band * 5 ~/ bandCount, 4);
+      final eqGain = eqIndex < eqGains.length ? eqGains[eqIndex] : 0.0;
+      final eqShape = 1 + eqGain.clamp(-12.0, 12.0) / 24;
+      return (wave * envelope * eqShape).clamp(0.0, 1.0).toDouble();
+    });
+  }
+
+  /// Attack/release smoothing so bars rise fast and fall gently;
+  /// frame-rate independent through [dtSeconds].
+  static List<double> smooth(
+      List<double> previous, List<double> target, double dtSeconds) {
+    final attack = 1 - exp(-dtSeconds * 18);
+    final release = 1 - exp(-dtSeconds * 5);
+    return List.generate(target.length, (i) {
+      final prev = i < previous.length ? previous[i] : 0.0;
+      final rate = target[i] > prev ? attack : release;
+      return prev + (target[i] - prev) * rate;
+    });
+  }
+}
+
+// --------------------------- shared UI -------------------------------------
+
+Widget soda30Note(BuildContext context, String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12,
+          height: 1.45,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+
+Widget soda30SongRows(
+  BuildContext context, {
+  required List<Song> songs,
+  required Store store,
+  required PlayerCtl player,
+  List<String>? reasons,
+  void Function(Song song)? onDislike,
+}) {
+  return Column(
+    children: [
+      for (var i = 0; i < songs.length; i++) ...[
+        SongRow(
+          song: songs[i],
+          playing: player.current?.id == songs[i].id,
+          liked: store.isLiked(songs[i]),
+          onLike: () => store.toggleLiked(songs[i]),
+          onTap: () => player.playQueue(songs, i),
+          trailing: onDislike == null
+              ? null
+              : IconButton(
+                  tooltip: '不喜欢，减少这类推荐',
+                  icon: Icon(
+                    CupertinoIcons.hand_thumbsdown,
+                    size: 17,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                  onPressed: () => onDislike(songs[i]),
+                ),
+        ),
+        if (reasons != null && i < reasons.length)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(82, 0, 20, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                reasons[i],
+                style: TextStyle(
+                  fontSize: 12,
+                  color: context.sodaAccent,
+                ),
+              ),
+            ),
+          ),
+      ],
+    ],
+  );
+}
+
+Future<List<Song>> soda30SearchMerged(List<String> keywords) async {
+  final groups = await Future.wait([
+    for (final kw in keywords) Api.search(kw).catchError((_) => <Song>[]),
+  ]);
+  return soda30Dedupe(groups.expand((g) => g));
+}
+
+// ------------------------------- hub ---------------------------------------
+
+class Soda30HubPage extends StatelessWidget {
+  const Soda30HubPage({super.key, required this.store, required this.player});
+  final Store store;
+  final PlayerCtl player;
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = <(String, String, IconData, Widget)>[
+      (
+        '智能发现',
+        '每日推荐、相似、歌手探索、冷门好歌',
+        CupertinoIcons.sparkles,
+        DiscoveryPage(store: store, player: player),
+      ),
+      (
+        '电台',
+        '我的、相似、歌手、专辑、风格、心情',
+        CupertinoIcons.dot_radiowaves_left_right,
+        RadioPage(store: store, player: player),
+      ),
+      (
+        '心情',
+        '八种心情，一键开听',
+        CupertinoIcons.heart_circle_fill,
+        MoodPage(store: store, player: player),
+      ),
+      (
+        '律动可视化',
+        '六种效果，随播放律动',
+        CupertinoIcons.waveform,
+        VisualizerPage(store: store, player: player),
+      ),
+      (
+        '音乐 DNA',
+        '你的听歌画像',
+        CupertinoIcons.chart_pie_fill,
+        DnaPage(store: store, player: player),
+      ),
+      (
+        '回忆',
+        '最近一周、往年今日、久未播放',
+        CupertinoIcons.clock_fill,
+        MemoriesPage(store: store, player: player),
+      ),
+      (
+        '听歌洞察',
+        '趋势、时段与排行',
+        CupertinoIcons.chart_bar_fill,
+        InsightPage(store: store, player: player),
+      ),
+      (
+        '音频实验室',
+        '音频信息、均衡器预设与诊断',
+        CupertinoIcons.slider_horizontal_3,
+        AudioLabPage(store: store, player: player),
+      ),
+      (
+        '智能资料库',
+        '歌手专辑视图、重复与智能歌单',
+        CupertinoIcons.music_note_list,
+        SmartLibraryPage(store: store, player: player),
+      ),
+      (
+        '备份增强',
+        '校验、恢复预览与合并导入',
+        CupertinoIcons.shield_fill,
+        BackupPage(store: store, player: player),
+      ),
+    ];
+    return _extraScaffold(
+      context,
+      title: 'Soda 3.0',
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final columns = constraints.maxWidth >= 900
+              ? 3
+              : constraints.maxWidth >= 560
+                  ? 2
+                  : 1;
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+            children: [
+              const SectionHeader(
+                title: '发现与洞察',
+                subtitle: '按你的真实听歌记录整理，不编数据',
+              ),
+              const SizedBox(height: SodaLayout.lg),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: columns,
+                  mainAxisSpacing: SodaLayout.md,
+                  crossAxisSpacing: SodaLayout.md,
+                  mainAxisExtent: 134,
+                ),
+                itemCount: entries.length,
+                itemBuilder: (context, i) {
+                  final entry = entries[i];
+                  return QuickAction(
+                    title: entry.$1,
+                    detail: entry.$2,
+                    icon: entry.$3,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => entry.$4),
+                    ),
+                  );
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Entry section used on the roam and library pages.
+class Soda30EntrySection extends StatelessWidget {
+  const Soda30EntrySection(
+      {super.key, required this.store, required this.player});
+  final Store store;
+  final PlayerCtl player;
+
+  @override
+  Widget build(BuildContext context) {
+    void open(Widget page) =>
+        Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeader(
+            title: 'Soda 3.0',
+            subtitle: '智能发现、电台、心情与听歌洞察',
+            trailing: SodaChip(
+              title: '全部',
+              icon: CupertinoIcons.chevron_right,
+              selected: true,
+              onTap: () => open(Soda30HubPage(store: store, player: player)),
+            ),
+          ),
+          const SizedBox(height: SodaLayout.md),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: QuickAction(
+                  title: '智能发现',
+                  detail: '每日推荐与冷门好歌',
+                  icon: CupertinoIcons.sparkles,
+                  emphasized: true,
+                  onTap: () =>
+                      open(DiscoveryPage(store: store, player: player)),
+                ),
+              ),
+              const SizedBox(width: SodaLayout.md),
+              Expanded(
+                child: QuickAction(
+                  title: '电台',
+                  detail: '连续听，不用选歌',
+                  icon: CupertinoIcons.dot_radiowaves_left_right,
+                  onTap: () => open(RadioPage(store: store, player: player)),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: SodaLayout.md),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: QuickAction(
+                  title: '心情',
+                  detail: '八种心情一键开听',
+                  icon: CupertinoIcons.heart_circle_fill,
+                  onTap: () => open(MoodPage(store: store, player: player)),
+                ),
+              ),
+              const SizedBox(width: SodaLayout.md),
+              Expanded(
+                child: QuickAction(
+                  title: '律动可视化',
+                  detail: '六种效果随播放律动',
+                  icon: CupertinoIcons.waveform,
+                  onTap: () =>
+                      open(VisualizerPage(store: store, player: player)),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------- discovery page -------------------------------
+
+enum _DiscoveryTab { daily, similar, artists, cold }
+
+extension on _DiscoveryTab {
+  String get label => switch (this) {
+        _DiscoveryTab.daily => '每日推荐',
+        _DiscoveryTab.similar => '相似歌曲',
+        _DiscoveryTab.artists => '歌手探索',
+        _DiscoveryTab.cold => '冷门好歌',
+      };
+}
+
+class DiscoveryPage extends StatefulWidget {
+  const DiscoveryPage({super.key, required this.store, required this.player});
+  final Store store;
+  final PlayerCtl player;
+  @override
+  State<DiscoveryPage> createState() => _DiscoveryPageState();
+}
+
+class _DiscoveryPageState extends State<DiscoveryPage> {
+  _DiscoveryTab tab = _DiscoveryTab.daily;
+  bool loading = false;
+  String? error;
+  List<DiscoveryPick> picks = [];
+  final data = Soda30Data.instance;
+
+  Store get store => widget.store;
+  PlayerCtl get player => widget.player;
+
+  @override
+  void initState() {
+    super.initState();
+    data.load().then((_) => _load());
+  }
+
+  Song? get _seed {
+    if (player.current != null) return player.current;
+    if (store.recent.isNotEmpty) return store.recent.first;
+    if (store.liked.isNotEmpty) return store.liked.first;
+    return null;
+  }
+
+  Future<List<Song>> _candidates() async {
+    final topArtists = soda30Ranked(soda30ArtistPlays(store), take: 3)
+        .map((e) => e.key)
+        .toList();
+    final parts = await Future.wait([
+      ApiExtra.roam().catchError((_) => <Song>[]),
+      soda30SearchMerged(topArtists),
+    ]);
+    return soda30Dedupe([...parts[0], ...parts[1]]);
+  }
+
+  Future<void> _load({bool refresh = false}) async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final today = soda30DateKey(DateTime.now());
+      switch (tab) {
+        case _DiscoveryTab.daily:
+          if (!refresh &&
+              data.dailyDate == today &&
+              data.dailySongs.isNotEmpty) {
+            final songs =
+                data.dailySongs.where((s) => !data.isDisliked(s)).toList();
+            picks = [for (final s in songs) DiscoveryPick(s, '今日为你挑的')];
+          } else {
+            final candidates = await _candidates();
+            final ranked = DiscoveryEngine.rank(
+                candidates: candidates, store: store, data: data, take: 60);
+            final ordered =
+                soda30DailyOrder(ranked.map((p) => p.song).toList(), today);
+            final reasonById = {for (final p in ranked) p.song.id: p.reason};
+            final daily = ordered.take(20).toList();
+            data.dailyDate = today;
+            data.dailySongs = daily;
+            data.save();
+            picks = [
+              for (final s in daily)
+                DiscoveryPick(s, reasonById[s.id] ?? '今日为你挑的')
+            ];
+          }
+        case _DiscoveryTab.similar:
+          final seed = _seed;
+          if (seed == null) {
+            picks = const [];
+            error = '先播放一首歌，这里会找和它相近的歌。';
+          } else {
+            final candidates = await soda30SearchMerged([
+              seed.artist,
+              seed.name,
+              if (seed.album.isNotEmpty) seed.album
+            ]);
+            picks = DiscoveryEngine.similar(
+                seed: seed, candidates: candidates, data: data);
+          }
+        case _DiscoveryTab.artists:
+          final known = soda30ArtistPlays(store).keys.toSet();
+          final roam = await ApiExtra.roam().catchError((_) => <Song>[]);
+          final freshArtists = <String>[];
+          for (final song in roam) {
+            for (final artist in Api.splitArtists(song.artist)) {
+              final name = artist.trim();
+              if (name.isNotEmpty &&
+                  !known.contains(name) &&
+                  !data.dislikedArtists.contains(name) &&
+                  !freshArtists.contains(name)) {
+                freshArtists.add(name);
+              }
+            }
+          }
+          final candidates =
+              await soda30SearchMerged(freshArtists.take(4).toList());
+          picks = [
+            for (final song in soda30Dedupe(candidates)
+                .where((s) => !data.isDisliked(s))
+                .take(30))
+              DiscoveryPick(song, '你还没听过的歌手：${song.artist}'),
+          ];
+        case _DiscoveryTab.cold:
+          final candidates = await _candidates();
+          picks = DiscoveryEngine.rank(
+              candidates: candidates, store: store, data: data, coldOnly: true);
+      }
+      if (picks.isEmpty && error == null) {
+        error = '暂时没有找到合适的歌，换一批或稍后再试。';
+      }
+    } catch (_) {
+      error = '加载失败，请检查网络后重试。';
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  void _dislike(Song song) {
+    data.dislike(song);
+    setState(() => picks.removeWhere((p) => p.song.id == song.id));
+    toast(context, '已减少这类推荐，可在智能发现底部恢复');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _extraScaffold(
+      context,
+      title: '智能发现',
+      child: AnimatedBuilder(
+        animation: Listenable.merge([store, player, data]),
+        builder: (context, _) {
+          final songs = picks.map((p) => p.song).toList();
+          return ListView(
+            padding: const EdgeInsets.only(bottom: 32),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final t in _DiscoveryTab.values)
+                      SodaChip(
+                        title: t.label,
+                        selected: tab == t,
+                        onTap: () {
+                          setState(() => tab = t);
+                          _load();
+                        },
+                      ),
+                    SodaChip(
+                      title: '换一批',
+                      icon: CupertinoIcons.arrow_2_circlepath,
+                      selected: true,
+                      onTap: loading ? () {} : () => _load(refresh: true),
+                    ),
+                  ],
+                ),
+              ),
+              if (tab == _DiscoveryTab.similar && _seed != null)
+                soda30Note(context, '以《${_seed!.name}》— ${_seed!.artist} 为参照。'),
+              soda30Note(context, '推荐按你的播放次数、喜欢和不喜欢记录排序；点拇指会记住并减少这类推荐。'),
+              const SizedBox(height: SodaLayout.lg),
+              if (loading)
+                const Padding(
+                  padding: EdgeInsets.all(32),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (songs.isEmpty)
+                SodaEmptyState(
+                  title: '暂时没有推荐',
+                  icon: CupertinoIcons.sparkles,
+                  message: error ?? '换一批再试一次。',
+                )
+              else ...[
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+                  child: PlayShuffleActions(songs: songs, player: player),
+                ),
+                const SizedBox(height: SodaLayout.md),
+                soda30SongRows(
+                  context,
+                  songs: songs,
+                  store: store,
+                  player: player,
+                  reasons: picks.map((p) => p.reason).toList(),
+                  onDislike: _dislike,
+                ),
+              ],
+              if (data.dislikedIds.isNotEmpty ||
+                  data.dislikedArtists.isNotEmpty) ...[
+                const SizedBox(height: SodaLayout.lg),
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+                  child: OutlinedButton(
+                    onPressed: () {
+                      data.clearDislikes();
+                      toast(context, '已恢复全部不喜欢记录');
+                      _load(refresh: true);
+                    },
+                    child: Text(
+                        '恢复不喜欢记录（${data.dislikedIds.length} 首歌、${data.dislikedArtists.length} 位歌手）'),
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ------------------------------ radio page ---------------------------------
+
+class RadioPage extends StatefulWidget {
+  const RadioPage({super.key, required this.store, required this.player});
+  final Store store;
+  final PlayerCtl player;
+  @override
+  State<RadioPage> createState() => _RadioPageState();
+}
+
+class _RadioPageState extends State<RadioPage> {
+  final session = RadioSession();
+  final data = Soda30Data.instance;
+  RadioKind kind = RadioKind.mine;
+  String style = soda30Styles.first;
+  MoodDef mood = soda30Moods.first;
+  bool loading = false;
+  String? error;
+  bool _refilling = false;
+
+  Store get store => widget.store;
+  PlayerCtl get player => widget.player;
+
+  @override
+  void initState() {
+    super.initState();
+    data.load();
+    player.addListener(_onPlayer);
+  }
+
+  @override
+  void dispose() {
+    player.removeListener(_onPlayer);
+    super.dispose();
+  }
+
+  void _onPlayer() {
+    final current = player.current;
+    if (current != null && session.active) session.markPlayed(current);
+    if (session.needsRefill(player.index) && !_refilling) {
+      _refilling = true;
+      _fetchCandidates().then((candidates) {
+        _refilling = false;
+        if (!mounted || !session.active) return;
+        final added = session
+            .refill(candidates.where((s) => !data.isDisliked(s)).toList());
+        if (added > 0) {
+          // Extend the live queue without restarting playback.
+          player.queue = List.of(session.window);
+          setState(() {});
+        }
+      });
+    }
+  }
+
+  Song? get _seed =>
+      player.current ??
+      (store.recent.isNotEmpty
+          ? store.recent.first
+          : store.liked.isNotEmpty
+              ? store.liked.first
+              : null);
+
+  Future<List<Song>> _fetchCandidates() async {
+    switch (kind) {
+      case RadioKind.mine:
+        final local = soda30LibrarySongs(store)
+            .where((s) => !data.isDisliked(s))
+            .toList()
+          ..shuffle();
+        final fresh = await _candidatesFromTaste();
+        return soda30Dedupe([...local.take(10), ...fresh]);
+      case RadioKind.similar:
+        final seed = _seed;
+        if (seed == null) return const [];
+        final found = await soda30SearchMerged([seed.artist, seed.name]);
+        return DiscoveryEngine.similar(
+                seed: seed, candidates: found, data: data, take: 40)
+            .map((p) => p.song)
+            .toList();
+      case RadioKind.artist:
+        final seed = _seed;
+        final artist = seed == null
+            ? (soda30Ranked(soda30ArtistPlays(store), take: 1).firstOrNull?.key)
+            : Api.splitArtists(seed.artist).firstOrNull;
+        if (artist == null || artist.isEmpty) return const [];
+        return soda30SearchMerged([artist]);
+      case RadioKind.album:
+        final seed = _seed;
+        if (seed == null || seed.album.isEmpty) return const [];
+        final found = await soda30SearchMerged([seed.album]);
+        return found.where((s) => s.album == seed.album).toList();
+      case RadioKind.style:
+        return soda30SearchMerged(['$style 音乐', style]);
+      case RadioKind.mood:
+        final found = await soda30SearchMerged([mood.keyword]);
+        final local = soda30LibrarySongs(store)
+            .where((s) => mood.fitsLocal(s) && !data.isDisliked(s))
+            .toList()
+          ..shuffle();
+        return soda30Dedupe([...found, ...local.take(8)]);
+    }
+  }
+
+  Future<List<Song>> _candidatesFromTaste() async {
+    final topArtists = soda30Ranked(soda30ArtistPlays(store), take: 3)
+        .map((e) => e.key)
+        .toList();
+    final parts = await Future.wait([
+      ApiExtra.roam().catchError((_) => <Song>[]),
+      soda30SearchMerged(topArtists),
+    ]);
+    final ranked = DiscoveryEngine.rank(
+        candidates: soda30Dedupe([...parts[0], ...parts[1]]),
+        store: store,
+        data: data,
+        take: 40);
+    return ranked.map((p) => p.song).toList();
+  }
+
+  Future<void> _start({bool regenerate = false}) async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final candidates = (await _fetchCandidates())
+          .where((s) => !data.isDisliked(s))
+          .toList()
+        ..shuffle();
+      if (candidates.isEmpty) {
+        error = switch (kind) {
+          RadioKind.album => '当前歌曲没有专辑信息，换一首再开专辑电台。',
+          RadioKind.similar || RadioKind.artist => '先播放一首歌，电台才有参照。',
+          _ => '暂时没有找到可播的歌，稍后再试。',
+        };
+      } else if (regenerate && session.active) {
+        session.regenerate(candidates, keepCurrent: player.current);
+        player.queue = List.of(session.window);
+        player.index = 0;
+      } else {
+        session.start(candidates,
+            currentQueue: player.queue, currentIndex: player.index);
+        await player.playQueue(session.window, 0);
+      }
+    } catch (_) {
+      error = '电台加载失败，请检查网络后重试。';
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  Future<void> _exitRadio() async {
+    final restore = session.exitRestore();
+    setState(() {});
+    if (restore == null) {
+      toast(context, '已退出电台');
+      return;
+    }
+    await player.playQueue(restore.$1, restore.$2);
+    if (mounted) toast(context, '已恢复之前的队列');
+  }
+
+  void _dislikeCurrent() {
+    final current = player.current;
+    if (current == null) return;
+    data.dislike(current);
+    session.remove(current);
+    player.queue = List.of(session.window);
+    toast(context, '已跳过并减少这类推荐');
+    player.next();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _extraScaffold(
+      context,
+      title: '电台',
+      child: AnimatedBuilder(
+        animation: Listenable.merge([store, player, data]),
+        builder: (context, _) {
+          final current = player.current;
+          return CallbackShortcuts(
+            bindings: {
+              const SingleActivator(LogicalKeyboardKey.space): () =>
+                  player.toggle(),
+              const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+                  player.next(),
+              const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+                  player.previous(),
+            },
+            child: Focus(
+              autofocus: true,
+              child: ListView(
+                padding: const EdgeInsets.only(bottom: 32),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final k in RadioKind.values)
+                          SodaChip(
+                            title: k.label,
+                            selected: kind == k,
+                            onTap: () => setState(() => kind = k),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (kind == RadioKind.style)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final s in soda30Styles)
+                            SodaChip(
+                              title: s,
+                              selected: style == s,
+                              onTap: () => setState(() => style = s),
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (kind == RadioKind.mood)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final m in soda30Moods)
+                            SodaChip(
+                              title: m.name,
+                              icon: m.icon,
+                              selected: mood == m,
+                              onTap: () => setState(() => mood = m),
+                            ),
+                        ],
+                      ),
+                    ),
+                  soda30Note(context,
+                      '电台保持有限窗口，听下去会自动补充新歌；退出电台会恢复之前的队列。键盘：空格暂停，左右方向键切歌。'),
+                  const SizedBox(height: SodaLayout.lg),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: SodaLayout.inset),
+                    child: _extraPrimaryButton(
+                      context,
+                      label: loading
+                          ? '正在准备电台…'
+                          : session.active
+                              ? '重新生成${kind.label}'
+                              : '开启${kind.label}',
+                      icon: CupertinoIcons.dot_radiowaves_left_right,
+                      onPressed: loading
+                          ? null
+                          : () => _start(regenerate: session.active),
+                    ),
+                  ),
+                  if (error != null) soda30Note(context, error!),
+                  if (session.active && current != null) ...[
+                    const SizedBox(height: SodaLayout.xl),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: SodaLayout.inset),
+                      child: SectionHeader(
+                        title: '正在播放',
+                        subtitle:
+                            '窗口内 ${session.window.length} 首 · 已听 ${session.playedIds.length} 首',
+                      ),
+                    ),
+                    const SizedBox(height: SodaLayout.md),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: SodaLayout.inset),
+                      child: Row(
+                        children: [
+                          Cover(url: current.cover, size: 64),
+                          const SizedBox(width: SodaLayout.md),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(current.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        fontSize: 17,
+                                        fontWeight: FontWeight.w600)),
+                                Text(current.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 13,
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .onSurfaceVariant)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: SodaLayout.md),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: SodaLayout.inset),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          SodaChip(
+                            title: player.playing ? '暂停' : '播放',
+                            icon: player.playing
+                                ? CupertinoIcons.pause_fill
+                                : CupertinoIcons.play_fill,
+                            selected: true,
+                            onTap: () => player.toggle(),
+                          ),
+                          SodaChip(
+                            title: '跳过',
+                            icon: CupertinoIcons.forward_fill,
+                            onTap: () => player.next(),
+                          ),
+                          SodaChip(
+                            title: store.isLiked(current) ? '已喜欢' : '喜欢',
+                            icon: CupertinoIcons.heart_fill,
+                            selected: store.isLiked(current),
+                            onTap: () => store.toggleLiked(current),
+                          ),
+                          SodaChip(
+                            title: '不喜欢',
+                            icon: CupertinoIcons.hand_thumbsdown,
+                            onTap: _dislikeCurrent,
+                          ),
+                          SodaChip(
+                            title: '退出电台',
+                            icon: CupertinoIcons.xmark_circle,
+                            onTap: _exitRadio,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: SodaLayout.lg),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: SodaLayout.inset),
+                      child: const SectionHeader(title: '接下来'),
+                    ),
+                    const SizedBox(height: SodaLayout.sm),
+                    soda30SongRows(
+                      context,
+                      songs: session.window,
+                      store: store,
+                      player: player,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ------------------------------ mood page ----------------------------------
+
+class MoodPage extends StatefulWidget {
+  const MoodPage({super.key, required this.store, required this.player});
+  final Store store;
+  final PlayerCtl player;
+  @override
+  State<MoodPage> createState() => _MoodPageState();
+}
+
+class _MoodPageState extends State<MoodPage> {
+  MoodDef? picked;
+  bool loading = false;
+  List<Song> songs = [];
+  String? error;
+  final data = Soda30Data.instance;
+
+  Store get store => widget.store;
+  PlayerCtl get player => widget.player;
+
+  @override
+  void initState() {
+    super.initState();
+    data.load();
+  }
+
+  Future<void> _open(MoodDef mood) async {
+    setState(() {
+      picked = mood;
+      loading = true;
+      error = null;
+      songs = [];
+    });
+    try {
+      final found = await soda30SearchMerged([mood.keyword]);
+      final local = soda30LibrarySongs(store)
+          .where((s) => mood.fitsLocal(s) && !data.isDisliked(s))
+          .toList()
+        ..shuffle();
+      final merged = soda30Dedupe([
+        ...found.where((s) => !data.isDisliked(s)),
+        ...local.take(8),
+      ]);
+      songs = merged.take(30).toList();
+      if (songs.isEmpty) error = '暂时没有找到合适的歌，稍后再试。';
+    } catch (_) {
+      error = '加载失败，请检查网络后重试。';
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _extraScaffold(
+      context,
+      title: '心情',
+      child: AnimatedBuilder(
+        animation: Listenable.merge([store, player, data]),
+        builder: (context, _) => LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = constraints.maxWidth >= 900
+                ? 4
+                : constraints.maxWidth >= 560
+                    ? 3
+                    : 2;
+            return ListView(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+              children: [
+                const SectionHeader(
+                    title: '现在想听什么感觉？', subtitle: '点一张卡，马上组一队歌'),
+                const SizedBox(height: SodaLayout.lg),
+                GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    mainAxisSpacing: SodaLayout.md,
+                    crossAxisSpacing: SodaLayout.md,
+                    mainAxisExtent: 134,
+                  ),
+                  itemCount: soda30Moods.length,
+                  itemBuilder: (context, i) {
+                    final mood = soda30Moods[i];
+                    return QuickAction(
+                      title: mood.name,
+                      detail: mood.detail,
+                      icon: mood.icon,
+                      emphasized: picked == mood,
+                      onTap: () => _open(mood),
+                    );
+                  },
+                ),
+                if (picked != null) ...[
+                  const SizedBox(height: SodaLayout.xl),
+                  SectionHeader(
+                    title: '${picked!.name}歌单',
+                    subtitle: '按「${picked!.keyword}」搜索，并混入你的收藏',
+                  ),
+                  const SizedBox(height: SodaLayout.md),
+                  if (loading)
+                    const Padding(
+                      padding: EdgeInsets.all(32),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else if (songs.isEmpty)
+                    SodaEmptyState(
+                      title: '暂时没有歌',
+                      icon: picked!.icon,
+                      message: error ?? '换个心情试试。',
+                    )
+                  else ...[
+                    PlayShuffleActions(songs: songs, player: player),
+                    const SizedBox(height: SodaLayout.md),
+                    soda30SongRows(context,
+                        songs: songs, store: store, player: player),
+                  ],
+                ],
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}

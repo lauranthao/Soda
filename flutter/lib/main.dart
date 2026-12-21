@@ -28,12 +28,14 @@ part 'extra_pages.dart';
 part 'ui30.dart';
 part 'themes.dart';
 part 'cover_flow.dart';
+part 'soda30.dart';
+part 'soda30_pages.dart';
 
 /// Default accent (奶油汽水); the active theme's accent is read through
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 145;
+const sodaBuild = 146;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -2137,6 +2139,8 @@ class Store extends ChangeNotifier {
   void recordPlay(Song song) {
     playCounts[song.id] = (playCounts[song.id] ?? 0) + 1;
     playedSongs[song.id] = song;
+    // Timed record for Soda 3.0 memories / trends / DNA.
+    Soda30Data.instance.recordPlayEvent(song);
     addRecent(song);
   }
 
@@ -3853,6 +3857,7 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
     store.systemBrightness =
         WidgetsBinding.instance.platformDispatcher.platformBrightness;
     ApiExtra.loadAppliedLineConfig();
+    Soda30Data.instance.load();
     store.load().then((_) async {
       await player.restoreState();
       player.applyEq();
@@ -4625,6 +4630,8 @@ class _RoamPageState extends State<RoamPage> {
             ],
             const SizedBox(height: SodaLayout.xxl),
             _recommendationSection(context, hasHistory),
+            const SizedBox(height: SodaLayout.xxl),
+            Soda30EntrySection(store: store, player: player),
             const SizedBox(height: SodaLayout.xxl),
             _quickSection(context),
             if (store.liked.isNotEmpty) ...[
@@ -5621,6 +5628,8 @@ class LibraryPage extends StatelessWidget {
                 ],
               ),
             ),
+            const SizedBox(height: SodaLayout.xxl),
+            Soda30EntrySection(store: store, player: player),
             const SizedBox(height: SodaLayout.xxl),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),

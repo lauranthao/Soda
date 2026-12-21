@@ -1,5 +1,6 @@
 import Foundation
 import UserNotifications
+import CryptoKit
 
 @MainActor
 final class Library: ObservableObject {
@@ -11,6 +12,11 @@ final class Library: ObservableObject {
     @Published var stats: [PlayStat] = []
     @Published var todayPlays: Int = 0
     @Published var playDays: [String: Int] = [:]
+    /// Plays per hour of day ("0"..."23"), recorded from Soda 3.0
+    /// on. Older history has no hour data and stays absent.
+    @Published var playHours: [String: Int] = [:]
+    /// Dated play entries for Memories, newest last, capped.
+    @Published var playHistory: [PlayHistoryEntry] = []
     @Published var saveError: String?
     private var todayKey: String = ""
 
@@ -22,14 +28,18 @@ final class Library: ObservableObject {
         var liked: [Song] = []; var playlists: [Playlist] = []
         var recent: [Song] = []; var downloads: [Song] = []
         var stats: [PlayStat]?; var todayPlays: Int?; var todayKey: String?; var playDays: [String: Int]?
+        var playHours: [String: Int]?; var playHistory: [PlayHistoryEntry]?
         enum CodingKeys: String, CodingKey {
             case liked, playlists, recent, downloads, stats, todayPlays, todayKey, playDays
+            case playHours, playHistory
         }
         init(liked: [Song], playlists: [Playlist], recent: [Song], downloads: [Song],
-             stats: [PlayStat]?, todayPlays: Int?, todayKey: String?, playDays: [String: Int]?) {
+             stats: [PlayStat]?, todayPlays: Int?, todayKey: String?, playDays: [String: Int]?,
+             playHours: [String: Int]? = nil, playHistory: [PlayHistoryEntry]? = nil) {
             self.liked = liked; self.playlists = playlists; self.recent = recent
             self.downloads = downloads; self.stats = stats; self.todayPlays = todayPlays
             self.todayKey = todayKey; self.playDays = playDays
+            self.playHours = playHours; self.playHistory = playHistory
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -41,6 +51,8 @@ final class Library: ObservableObject {
             todayPlays = try c.decodeIfPresent(Int.self, forKey: .todayPlays)
             todayKey = try c.decodeIfPresent(String.self, forKey: .todayKey)
             playDays = try c.decodeIfPresent([String: Int].self, forKey: .playDays)
+            playHours = try c.decodeIfPresent([String: Int].self, forKey: .playHours)
+            playHistory = try c.decodeIfPresent([PlayHistoryEntry].self, forKey: .playHistory)
         }
     }
     init() {
@@ -49,11 +61,13 @@ final class Library: ObservableObject {
             liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
             likedIDs = Set(s.liked.map(\.id))
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
+            playHours = s.playHours ?? [:]; playHistory = s.playHistory ?? []
         } else if let bak = try? Data(contentsOf: file.appendingPathExtension("bak")),
                   let s = try? JSONDecoder().decode(Store.self, from: bak) {
             liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
             likedIDs = Set(s.liked.map(\.id))
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
+            playHours = s.playHours ?? [:]; playHistory = s.playHistory ?? []
             saveError = "资料文件损坏，已从备份恢复。"
         } else {
             // Never let the next save overwrite a library that
@@ -65,7 +79,7 @@ final class Library: ObservableObject {
         }
     }
     func save() {
-        let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey, playDays: playDays)
+        let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey, playDays: playDays, playHours: playHours, playHistory: playHistory)
         do {
             let data = try JSONEncoder().encode(s)
             let backup = file.appendingPathExtension("bak")
@@ -94,6 +108,12 @@ final class Library: ObservableObject {
         if todayKey != key { todayKey = key; todayPlays = 0 }
         todayPlays += 1
         playDays[key, default: 0] += 1
+        let hour = Calendar.current.component(.hour, from: Date())
+        playHours["\(hour)", default: 0] += 1
+        playHistory.append(PlayHistoryEntry(song: song, day: key))
+        if playHistory.count > 3000 {
+            playHistory = Array(playHistory.suffix(3000))
+        }
         if playDays.count > 400 {
             for old in playDays.keys.sorted().prefix(playDays.count - 400) {
                 playDays.removeValue(forKey: old)
@@ -232,9 +252,12 @@ struct SodaBackup: Codable {
     var playlists: [Playlist] = []
     var recent: [Song] = []
     var stats: [PlayStat] = []
+    /// SHA-256 of the backup encoded without this field (v2+).
+    /// Absent in v1 files, which still import.
+    var checksum: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case app, version, exportedAt, liked, playlists, recent, stats
+        case app, version, exportedAt, liked, playlists, recent, stats, checksum
     }
     init(exportedAt: String, liked: [Song], playlists: [Playlist],
          recent: [Song], stats: [PlayStat]) {
@@ -250,6 +273,23 @@ struct SodaBackup: Codable {
         playlists = try c.decodeIfPresent([Playlist].self, forKey: .playlists) ?? []
         recent = try c.decodeIfPresent([Song].self, forKey: .recent) ?? []
         stats = try c.decodeIfPresent([PlayStat].self, forKey: .stats) ?? []
+        checksum = try c.decodeIfPresent(String.self, forKey: .checksum)
+    }
+
+    /// Checksum over the canonical encoding with the checksum
+    /// field cleared, so export and import hash the same bytes.
+    func computedChecksum() -> String? {
+        var copy = self
+        copy.checksum = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(copy) else { return nil }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    var checksumIsValid: Bool {
+        guard let checksum else { return true }
+        return computedChecksum() == checksum.lowercased()
     }
 }
 
@@ -291,9 +331,11 @@ extension Library {
         let cleanStats = stats.map {
             PlayStat(song: clean([$0.song])[0], count: $0.count, lastMS: $0.lastMS)
         }
-        let backup = SodaBackup(exportedAt: f.string(from: Date()),
+        var backup = SodaBackup(exportedAt: f.string(from: Date()),
                                 liked: clean(liked), playlists: cleanPlaylists,
                                 recent: clean(recent), stats: cleanStats)
+        backup.version = 2
+        backup.checksum = backup.computedChecksum()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(backup)
@@ -307,8 +349,40 @@ extension Library {
         return url
     }
 
+
+    /// Read a backup without applying it: counts, conflicts with
+    /// same-named playlists and checksum state for the confirm UI.
+    func previewBackup(data: Data) throws -> SodaBackupPreview {
+        guard data.count <= 32 * 1024 * 1024 else { throw SodaBackupError.damaged }
+        var payload = data
+        if payload.starts(with: [0xEF, 0xBB, 0xBF]) { payload = payload.dropFirst(3) }
+        let backup: SodaBackup
+        do {
+            backup = try JSONDecoder().decode(SodaBackup.self, from: payload)
+        } catch {
+            throw SodaBackupError.damaged
+        }
+        guard backup.app == "Soda" else { throw SodaBackupError.notSodaBackup }
+        guard backup.version <= 2 else { throw SodaBackupError.unsupportedVersion(backup.version) }
+        let existingNames = Set(playlists.map(\.name))
+        let conflicts = backup.playlists.map(\.name).filter { existingNames.contains($0) }
+        let newLiked = backup.liked.filter { !likedIDs.contains($0.id) }.count
+        return SodaBackupPreview(
+            version: backup.version,
+            exportedAt: backup.exportedAt,
+            likedCount: backup.liked.count,
+            playlistCount: backup.playlists.count,
+            playlistSongCount: backup.playlists.reduce(0) { $0 + $1.songs.count },
+            recentCount: backup.recent.count,
+            statsCount: backup.stats.count,
+            newLikedCount: newLiked,
+            conflictingPlaylists: conflicts,
+            checksumPresent: backup.checksum != nil,
+            checksumValid: backup.checksumIsValid)
+    }
+
     @discardableResult
-    func importBackup(data: Data) throws -> SodaImportResult {
+    func importBackup(data: Data, strategy: SodaBackupStrategy = .merge) throws -> SodaImportResult {
         guard data.count <= 32 * 1024 * 1024 else { throw SodaBackupError.damaged }
         // Files passed through chat apps can gain a UTF-8 BOM,
         // which JSONDecoder rejects outright.
@@ -321,7 +395,8 @@ extension Library {
             throw SodaBackupError.damaged
         }
         guard backup.app == "Soda" else { throw SodaBackupError.notSodaBackup }
-        guard backup.version <= 1 else { throw SodaBackupError.unsupportedVersion(backup.version) }
+        guard backup.version <= 2 else { throw SodaBackupError.unsupportedVersion(backup.version) }
+        guard backup.checksumIsValid else { throw SodaBackupError.damaged }
 
         // Imported file references are untrusted: strip them so
         // nothing imported can point at local files.
@@ -335,6 +410,14 @@ extension Library {
         }
         let incomingStats = backup.stats.map {
             PlayStat(song: clean([$0.song])[0], count: $0.count, lastMS: $0.lastMS)
+        }
+
+        if strategy == .replaceCollections {
+            // Liked and playlists become the backup's; recent and
+            // play stats still merge below so history is not lost.
+            liked = []
+            likedIDs = []
+            playlists = []
         }
 
         var newSongs = 0

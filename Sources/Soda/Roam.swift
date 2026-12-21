@@ -202,6 +202,7 @@ struct RoamView: View {
     @State private var loaded = false
     @State private var failed = false
     @State private var batch = 0
+    @State private var showVisualizer = false
 
     private var hasHistory: Bool {
         !library.stats.isEmpty || !library.liked.isEmpty || !library.recent.isEmpty
@@ -227,6 +228,7 @@ struct RoamView: View {
                     if !library.recent.isEmpty { recentSection }
                     recommendationSection
                     quickSection
+                    soda30Section
                     Color.clear.frame(height: 96)
                 }
                 .padding(.horizontal, SodaLayout.inset)
@@ -383,6 +385,41 @@ struct RoamView: View {
                     SodaQuickAction(title: "听歌报告", detail: "看看最近听了什么", icon: "chart.bar.fill")
                 }.buttonStyle(.plain)
             }
+        }
+    }
+
+
+    private var soda30Section: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            SodaSectionHeader(title: "Soda 3.0", subtitle: "电台、心情、音乐基因和律动工坊")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: SodaSpacing.md)],
+                      spacing: SodaSpacing.md) {
+                NavigationLink { Soda30HubView() } label: {
+                    SodaQuickAction(title: "发现", detail: "智能发现与电台",
+                                    icon: "sparkles", emphasized: true)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                NavigationLink { SodaRadioView() } label: {
+                    SodaQuickAction(title: "Soda 电台", detail: "一直播下去",
+                                    icon: "dot.radiowaves.left.and.right")
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                NavigationLink { SodaMoodView() } label: {
+                    SodaQuickAction(title: "心情", detail: "按现在的心情选歌",
+                                    icon: "face.smiling")
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                Button { showVisualizer = true } label: {
+                    SodaQuickAction(title: "律动工坊", detail: "跟着真实声音律动",
+                                    icon: "waveform")
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+        .fullScreenCover(isPresented: $showVisualizer) {
+            SodaVisualizerView()
+                .environmentObject(player)
+                .environmentObject(library)
         }
     }
 

@@ -300,6 +300,78 @@ private final class EQTapContext {
     }
 }
 
+
+/// Real PCM tap feed for the visualizer. The EQ tap already runs
+/// on every item; after processing, the mono mix of the actual
+/// output samples is copied into a fixed ring buffer. The render
+/// callback only try-locks and copies, so it never blocks audio.
+/// No samples means no motion: the visualizer decays to rest
+/// instead of drawing a decorative pattern.
+final class SodaVisualizerFeed: @unchecked Sendable {
+    static let shared = SodaVisualizerFeed()
+    private let capacity = 4096
+    private let buffer: UnsafeMutableBufferPointer<Float>
+    private let lock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+    private var writeIndex = 0
+    private var totalWritten: UInt64 = 0
+    private var sampleRate: Double = 44100
+
+    init() {
+        buffer = UnsafeMutableBufferPointer.allocate(capacity: capacity)
+        buffer.initialize(repeating: 0)
+        lock.initialize(to: os_unfair_lock())
+    }
+
+    deinit {
+        buffer.deinitialize()
+        buffer.deallocate()
+        lock.deinitialize(count: 1)
+        lock.deallocate()
+    }
+
+    /// Called on the audio render thread with the processed
+    /// buffers. Copies at most one buffer of mono samples.
+    func ingest(buffers: UnsafeMutableAudioBufferListPointer,
+                frames: Int, rate: Double) {
+        guard frames > 0, os_unfair_lock_trylock(lock) else { return }
+        defer { os_unfair_lock_unlock(lock) }
+        if rate.isFinite, rate > 0 { sampleRate = rate }
+        for frame in 0..<frames {
+            var sum: Float = 0
+            var channels = 0
+            for bufferIndex in buffers.indices {
+                let audioBuffer = buffers[bufferIndex]
+                let perChannel = Int(audioBuffer.mNumberChannels)
+                guard perChannel > 0, let data = audioBuffer.mData else { continue }
+                let samples = data.assumingMemoryBound(to: Float.self)
+                for offset in 0..<perChannel {
+                    let value = samples[frame * perChannel + offset]
+                    if value.isFinite { sum += value }
+                    channels += 1
+                }
+            }
+            buffer[writeIndex] = channels > 0 ? sum / Float(channels) : 0
+            writeIndex = (writeIndex + 1) % capacity
+            totalWritten &+= 1
+        }
+    }
+
+    /// Latest samples in playback order, plus a counter the UI
+    /// uses to tell live audio from a paused deck.
+    func snapshot(count: Int = 2048) -> (samples: [Float], sampleRate: Double, counter: UInt64) {
+        os_unfair_lock_lock(lock)
+        defer { os_unfair_lock_unlock(lock) }
+        let wanted = min(max(count, 0), capacity)
+        var samples: [Float] = []
+        samples.reserveCapacity(wanted)
+        let start = (writeIndex - wanted + capacity) % capacity
+        for offset in 0..<wanted {
+            samples.append(buffer[(start + offset) % capacity])
+        }
+        return (samples, sampleRate, totalWritten)
+    }
+}
+
 enum AudioEQ {
     /// Only plain 32-bit float linear PCM is processed; anything
     /// else (integer PCM, packed formats, a non-PCM stream)
@@ -375,6 +447,8 @@ enum AudioEQ {
                         }
                     }
                 }
+                SodaVisualizerFeed.shared.ingest(
+                    buffers: buffers, frames: frames, rate: ctx.sampleRate)
             })
         var tap: MTAudioProcessingTap?
         let status = MTAudioProcessingTapCreate(

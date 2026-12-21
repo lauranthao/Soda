@@ -112,6 +112,10 @@ final class Player: ObservableObject {
     @Published var eqPreset: EQPreset = EQPreset(rawValue: UserDefaults.standard.string(forKey: "eqPreset") ?? "") ?? .off {
         didSet {
             UserDefaults.standard.set(eqPreset.rawValue, forKey: "eqPreset")
+            if eqCustomName != nil {
+                eqCustomName = nil
+                UserDefaults.standard.removeObject(forKey: "eqCustomName")
+            }
             eqState.set(eqPreset)
             // The tap is attached to every item from the start
             // (unity gains while off), so a preset switch only
@@ -123,6 +127,29 @@ final class Player: ObservableObject {
         }
     }
     private let eqState = EQState()
+    /// Name of the custom EQ curve in use, nil when a built-in
+    /// preset drives the tap. Audio Lab writes through here so
+    /// the running taps glide to the custom gains.
+    @Published var eqCustomName: String? =
+        UserDefaults.standard.string(forKey: "eqCustomName")
+    @Published var eqCustomGains: [Double] =
+        (UserDefaults.standard.array(forKey: "eqCustomGains") as? [Double])
+        ?? [0, 0, 0, 0, 0]
+
+    func applyCustomEQ(gains: [Double], name: String) {
+        let clean = SodaEQPresetFile.sanitized(gains)
+        eqCustomGains = clean
+        eqCustomName = name
+        UserDefaults.standard.set(clean, forKey: "eqCustomGains")
+        UserDefaults.standard.set(name, forKey: "eqCustomName")
+        eqState.set(gains: clean, makeup: 0.9)
+    }
+
+    func clearCustomEQ() {
+        eqCustomName = nil
+        UserDefaults.standard.removeObject(forKey: "eqCustomName")
+        eqState.set(eqPreset)
+    }
     @Published var repeatOne = false {
         didSet { if repeatOne { shuffle = false } }
     }
@@ -636,7 +663,11 @@ final class Player: ObservableObject {
     }
 
     init() {
-        eqState.set(eqPreset)
+        if eqCustomName != nil {
+            eqState.set(gains: SodaEQPresetFile.sanitized(eqCustomGains), makeup: 0.9)
+        } else {
+            eqState.set(eqPreset)
+        }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
         try? AVAudioSession.sharedInstance().setActive(true)
         setupRemote()

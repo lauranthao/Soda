@@ -1204,3 +1204,218 @@ final class CoverFlowMathTests: XCTestCase {
         XCTAssertLessThan(CoverFlowMath.rubberBanded(11, count: 10), 11)
     }
 }
+
+final class Soda30Tests: XCTestCase {
+    private func song(_ name: String, _ artist: String,
+                      platform: Platform = .netease,
+                      handle: String? = nil,
+                      album: String = "",
+                      cover: String? = nil,
+                      localFile: String? = nil) -> Song {
+        return Song(name: name, artist: artist, album: album, cover: cover,
+                    durationMS: 200000, platform: platform,
+                    handle: handle ?? name, localFile: localFile)
+    }
+
+    func testDiscoveryDedupeAcrossLines() {
+        let a = song("晴天", "周杰伦", platform: .netease, handle: "1")
+        let b = song("晴天", "周杰伦", platform: .qq, handle: "2")
+        let c = song("七里香", "周杰伦", handle: "3")
+        XCTAssertEqual(Soda30Logic.deduped([a, b, c]).map(\.id), [a.id, c.id])
+    }
+
+    func testFeedbackFiltersNeverDislikedAndReduced() {
+        let now = Date()
+        var feedback = SodaFeedback()
+        let never = song("甲", "歌手一", handle: "n")
+        let disliked = song("乙", "歌手二", handle: "d")
+        let reduced1 = song("丙", "歌手三", handle: "r1")
+        let reduced2 = song("丁", "歌手三", handle: "r2")
+        let kept = song("戊", "歌手四", handle: "k")
+        feedback.neverIDs = [never.id]
+        feedback.dislikedUntil = [disliked.id: now.addingTimeInterval(3600).timeIntervalSince1970]
+        feedback.reducedArtists = [Soda30Logic.normalize("歌手三")]
+        let filtered = feedback.filterSongs(
+            [never, disliked, reduced1, reduced2, kept], now: now)
+        XCTAssertEqual(filtered.map(\.id), [reduced1.id, kept.id])
+    }
+
+    func testDislikeExpires() {
+        var feedback = SodaFeedback()
+        let item = song("甲", "歌手一", handle: "x")
+        feedback.dislikedUntil = [item.id: Date().addingTimeInterval(-3600).timeIntervalSince1970]
+        XCTAssertFalse(feedback.isBlocked(item, now: Date()))
+    }
+
+    func testDailySeedIsDeterministic() {
+        let pool = (0..<20).map { song("歌\($0)", "歌手", handle: "\($0)") }
+        let seed = Soda30Logic.dateSeed(Date(timeIntervalSince1970: 1767225600))
+        XCTAssertEqual(Soda30Logic.seededShuffle(pool, seed: seed).map(\.id),
+                       Soda30Logic.seededShuffle(pool, seed: seed).map(\.id))
+        XCTAssertEqual(Set(Soda30Logic.seededShuffle(pool, seed: seed).map(\.id)).count, 20)
+    }
+
+    func testSmartPlaylists() {
+        let now = Date()
+        let old = song("旧歌", "歌手一", handle: "old")
+        let fresh = song("新歌", "歌手二", handle: "fresh")
+        let unplayed = song("没播过", "歌手三", handle: "un")
+        let lossless = song("无损", "歌手四", platform: .local, handle: "loss",
+                            localFile: "a.flac")
+        let stats = [
+            PlayStat(song: old, count: 9,
+                     lastMS: Int(now.addingTimeInterval(-90 * 24 * 3600).timeIntervalSince1970 * 1000)),
+            PlayStat(song: fresh, count: 2,
+                     lastMS: Int(now.timeIntervalSince1970 * 1000)),
+        ]
+        let liked = [old, unplayed]
+        let most = SodaSmartPlaylist.mostPlayed.songs(
+            liked: liked, recent: [], downloads: [lossless],
+            playlists: [], stats: stats, now: now)
+        XCTAssertEqual(most.first?.id, old.id)
+        let never = SodaSmartPlaylist.neverPlayed.songs(
+            liked: liked, recent: [], downloads: [lossless],
+            playlists: [], stats: stats, now: now)
+        XCTAssertTrue(never.contains { $0.id == unplayed.id })
+        XCTAssertFalse(never.contains { $0.id == old.id })
+        let stale = SodaSmartPlaylist.stale.songs(
+            liked: liked, recent: [], downloads: [],
+            playlists: [], stats: stats, now: now)
+        XCTAssertTrue(stale.contains { $0.id == old.id })
+        let high = SodaSmartPlaylist.highQuality.songs(
+            liked: liked, recent: [], downloads: [lossless],
+            playlists: [], stats: stats, now: now)
+        XCTAssertEqual(high.map(\.id), [lossless.id])
+    }
+
+    func testDNAStatistics() {
+        let a = song("甲", "歌手一", album: "专辑一", handle: "a")
+        let b = song("乙", "歌手一", album: "专辑一", handle: "b")
+        let c = song("丙", "歌手二", album: "专辑二", handle: "c")
+        let stats = [PlayStat(song: a, count: 5, lastMS: 1),
+                     PlayStat(song: b, count: 1, lastMS: 2),
+                     PlayStat(song: c, count: 1, lastMS: 3)]
+        let dna = SodaStats.dna(stats: stats,
+                                playDays: ["2026-01-01": 4, "2026-01-02": 3],
+                                playHours: ["21": 5, "9": 2])
+        XCTAssertEqual(dna.totalPlays, 7)
+        XCTAssertEqual(dna.distinctSongs, 3)
+        XCTAssertEqual(dna.topArtists.first?.0, "歌手一")
+        XCTAssertEqual(dna.topArtists.first?.1, 6)
+        XCTAssertEqual(dna.activeDays, 2)
+        XCTAssertEqual(dna.explorationRatio, 2.0 / 3.0, accuracy: 0.001)
+        XCTAssertEqual(dna.peakHour, 21)
+    }
+
+    func testMemoriesFilters() {
+        let now = Date(timeIntervalSince1970: 1798761600) // 2027-01-01-ish
+        let lastYearSong = song("去年", "歌手", handle: "ly")
+        guard let lastYear = Calendar.current.date(byAdding: .year, value: -1, to: now) else {
+            return XCTFail("date math")
+        }
+        let history = [PlayHistoryEntry(song: lastYearSong,
+                                        day: Soda30Logic.dayKey(lastYear))]
+        XCTAssertEqual(SodaMemories.lastYearToday(history: history, now: now)
+            .map(\.id), [lastYearSong.id])
+        XCTAssertTrue(SodaMemories.lastYearToday(history: [], now: now).isEmpty)
+        let stale = song("久未听", "歌手", handle: "st")
+        let recentSong = song("最近", "歌手", handle: "rc")
+        let stats = [
+            PlayStat(song: stale, count: 3,
+                     lastMS: Int(now.addingTimeInterval(-100 * 24 * 3600).timeIntervalSince1970 * 1000)),
+            PlayStat(song: recentSong, count: 1,
+                     lastMS: Int(now.timeIntervalSince1970 * 1000)),
+        ]
+        XCTAssertEqual(SodaMemories.staleLiked(liked: [stale, recentSong],
+                                               stats: stats, now: now).map(\.id),
+                       [stale.id])
+        XCTAssertEqual(SodaMemories.lastMonthTop(stats: stats, now: now).map(\.id),
+                       [recentSong.id])
+    }
+
+    func testBackupChecksumAndPreview() throws {
+        let item = song("甲", "歌手", handle: "a")
+        var backup = SodaBackup(exportedAt: "2026-01-01T00:00:00Z",
+                                liked: [item], playlists: [],
+                                recent: [], stats: [])
+        backup.version = 2
+        backup.checksum = backup.computedChecksum()
+        XCTAssertTrue(backup.checksumIsValid)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(backup)
+        let decoded = try JSONDecoder().decode(SodaBackup.self, from: data)
+        XCTAssertTrue(decoded.checksumIsValid)
+        var tampered = decoded
+        tampered.liked = [song("乙", "歌手", handle: "b")]
+        XCTAssertFalse(tampered.checksumIsValid)
+        var legacy = backup
+        legacy.version = 1
+        legacy.checksum = nil
+        XCTAssertTrue(legacy.checksumIsValid)
+    }
+
+    func testVisualizerSilenceAndSine() {
+        let silence = [Float](repeating: 0, count: 2048)
+        let silentBands = SodaVisualizerMath.bands(samples: silence, sampleRate: 44100)
+        XCTAssertEqual(silentBands.count, 28)
+        XCTAssertTrue(silentBands.allSatisfy { $0 < 0.01 })
+        var sine: [Float] = []
+        for index in 0..<2048 {
+            sine.append(Float(sin(2 * Double.pi * 440 * Double(index) / 44100)) * 0.8)
+        }
+        let bands = SodaVisualizerMath.bands(samples: sine, sampleRate: 44100)
+        let peak = bands.enumerated().max { $0.element < $1.element }
+        XCTAssertNotNil(peak)
+        XCTAssertGreaterThan(peak?.element ?? 0, 0.5)
+        // 440 Hz sits in the lower-middle log bands, not the top.
+        XCTAssertLessThan(peak?.offset ?? 99, 20)
+        XCTAssertGreaterThan(SodaVisualizerMath.rms(samples: sine), 0.3)
+        XCTAssertEqual(SodaVisualizerMath.rms(samples: silence), 0)
+    }
+
+    func testVisualizerSmoothingDecaysWhenPaused() {
+        var levels = [Double](repeating: 1, count: 4)
+        let zero = [Double](repeating: 0, count: 4)
+        for _ in 0..<60 {
+            levels = SodaVisualizerMath.smoothed(previous: levels, target: zero)
+        }
+        XCTAssertTrue(levels.allSatisfy { $0 < 0.01 })
+        let attacked = SodaVisualizerMath.smoothed(previous: zero,
+                                                   target: [1, 1, 1, 1])
+        XCTAssertTrue(attacked.allSatisfy { $0 > 0.4 })
+    }
+
+    func testRadioWindowCapAndDedupe() {
+        let queue = (0..<28).map { song("歌\($0)", "歌手", handle: "\($0)") }
+        let candidates = queue + (28..<60).map { song("歌\($0)", "歌手", handle: "\($0)") }
+        let window = SodaRadioLogic.refill(queue: queue, candidates: candidates)
+        XCTAssertEqual(window.count, SodaRadioLogic.windowCap)
+        XCTAssertEqual(Set(window.map(\.id)).count, window.count)
+        XCTAssertTrue(SodaRadioLogic.shouldRefill(currentIndex: 26, queueCount: 30))
+        XCTAssertFalse(SodaRadioLogic.shouldRefill(currentIndex: 0, queueCount: 30))
+    }
+
+    func testDuplicatesAndMissingCover() {
+        let a = song("同名", "歌手", platform: .netease, handle: "1")
+        let b = song("同名", "歌手", platform: .qq, handle: "2", cover: "x.jpg")
+        let c = song("别的", "歌手", handle: "3", cover: "y.jpg")
+        let groups = SodaLibraryLogic.duplicateGroups([a, b, c])
+        XCTAssertEqual(groups.count, 1)
+        XCTAssertEqual(groups.first?.count, 2)
+        XCTAssertEqual(SodaLibraryLogic.missingCover([a, b, c]).map(\.id), [a.id])
+    }
+
+    func testEQPresetSanitizes() {
+        let preset = SodaEQPresetFile(name: "测试", gains: [99, -99, .nan, 3])
+        XCTAssertEqual(preset.gains, [12, -12, 0, 3, 0])
+    }
+
+    func testMoodLocalMatches() {
+        let night = song("夜晚的歌", "歌手", handle: "n")
+        let other = song("白天", "歌手", handle: "d")
+        XCTAssertEqual(SodaMood.night.localMatches(in: [night, other]).map(\.id),
+                       [night.id])
+        XCTAssertEqual(SodaMood.allCases.count, 8)
+    }
+}
