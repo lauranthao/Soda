@@ -296,7 +296,8 @@ struct DiscSpin<Content: View>: View {
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .milliseconds(50)) }
                     catch { return }
-                    angle += 2.25
+                    // Keep the animation phase bounded during long sessions.
+                    angle = (angle + 2.25).truncatingRemainder(dividingBy: 360)
                 }
             }
     }
