@@ -520,6 +520,7 @@ struct LyricsView: View {
     var onControlsVisibility: (Bool) -> Void = { _ in }
 
     @State private var browsing = false
+    @State private var isVisible = false
     @State private var resumeTask: Task<Void, Never>?
     @State private var seekClearTask: Task<Void, Never>?
     @State private var seekTarget: Int?
@@ -583,13 +584,16 @@ struct LyricsView: View {
                 .mask { lyricsViewportMask(height: viewport.size.height) }
                 .simultaneousGesture(browseGesture)
                 .onAppear {
+                    isVisible = true
                     DispatchQueue.main.async {
+                        guard isVisible else { return }
                         follow(activeIndex, proxy: proxy, animated: false)
                     }
                     // Lazy rows estimate heights first; settle once
                     // real heights land so the active line is centred.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        if !browsing { follow(activeIndex, proxy: proxy, animated: false) }
+                        guard isVisible, !browsing else { return }
+                        follow(activeIndex, proxy: proxy, animated: false)
                     }
                 }
                 .onChange(of: activeIndex) { index in
@@ -606,7 +610,8 @@ struct LyricsView: View {
                     // even when the new sheet happens to have the
                     // same line count as the old one.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        if !browsing { follow(activeIndex, proxy: proxy, animated: false) }
+                        guard isVisible, !browsing else { return }
+                        follow(activeIndex, proxy: proxy, animated: false)
                     }
                 }
                 .onChange(of: browsing) { isBrowsing in
@@ -625,10 +630,12 @@ struct LyricsView: View {
                     resumeTask?.cancel()
                     seekClearTask?.cancel()
                     DispatchQueue.main.async {
+                        guard isVisible else { return }
                         follow(activeIndex, proxy: proxy, animated: false)
                     }
                 }
                 .onDisappear {
+                    isVisible = false
                     resumeTask?.cancel()
                     seekClearTask?.cancel()
                     browsing = false
