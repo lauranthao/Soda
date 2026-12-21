@@ -559,7 +559,8 @@ struct LyricsView: View {
                         Color.clear.frame(height: viewport.size.height * anchor.y)
                         ForEach(Array(player.lyrics.lines.enumerated()), id: \.element.id) { index, line in
                             if let interlude = player.lyrics.interludeBefore(lineAt: index) {
-                                LyricInterludeRow(interlude: interlude, tint: tint)
+                                LyricInterludeRow(interlude: interlude, tint: tint,
+                                                   presentation: presentation)
                             }
                             lyricRow(index: index, line: line, fontSize: fontSize)
                                 .id(line.id)
@@ -898,6 +899,13 @@ private struct LyricInterludeRow: View {
     @EnvironmentObject var player: Player
     let interlude: SodaLyricInterlude
     var tint: Color = .white
+    var presentation: LyricsPresentationStyle = .classic
+    private var alignment: HorizontalAlignment {
+        presentation.centered ? .center : .leading
+    }
+    private var rowAlignment: Alignment {
+        presentation.centered ? .center : .leading
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1.0)) { _ in
@@ -921,7 +929,7 @@ private struct LyricInterludeRow: View {
             }
             .font(.caption.weight(.medium))
             .foregroundStyle(tint.opacity(isCurrent ? 0.65 : 0.35))
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: rowAlignment)
         }
     }
 }
