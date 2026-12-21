@@ -19,6 +19,7 @@ struct SodaAudioLabView: View {
     @State private var message: String?
     @State private var shareURL: URL?
     @State private var fileFacts: [String: String] = [:]
+    @State private var fileFactsTask: Task<Void, Never>?
     @State private var showVisualizer = false
 
     private let bandLabels = ["60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz"]
@@ -50,6 +51,10 @@ struct SodaAudioLabView: View {
             loadFileFacts()
         }
         .onChange(of: player.current?.id) { _ in loadFileFacts() }
+        .onDisappear {
+            fileFactsTask?.cancel()
+            fileFactsTask = nil
+        }
         .fullScreenCover(isPresented: $showVisualizer) {
             SodaVisualizerView()
                 .environmentObject(player)
@@ -149,14 +154,16 @@ struct SodaAudioLabView: View {
             facts["bitrate"] = "约 \(Int(kbps.rounded())) kbps（按文件大小估算）"
         }
         fileFacts = facts
-        Task { @MainActor in
+        fileFactsTask?.cancel()
+        fileFactsTask = Task { @MainActor in
             let asset = AVURLAsset(url: url)
             guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
                   let descriptions = try? await track.load(.formatDescriptions),
                   let description = descriptions.first,
                   let basic = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee
             else { return }
-            var updated = fileFacts
+            guard !Task.isCancelled, player.current?.id == song.id else { return }
+            var updated = facts
             if basic.mSampleRate > 0 {
                 updated["sampleRate"] = "\(Int(basic.mSampleRate)) Hz"
             }
@@ -166,7 +173,9 @@ struct SodaAudioLabView: View {
             if basic.mBitsPerChannel > 0 {
                 updated["bits"] = "\(basic.mBitsPerChannel) bit"
             }
+            guard !Task.isCancelled, player.current?.id == song.id else { return }
             fileFacts = updated
+            fileFactsTask = nil
         }
     }
 
