@@ -362,6 +362,11 @@ struct SearchView: View {
         loadMoreTask?.cancel()
         if !searched { tab = 0 }
         loadingMore = false
+        // Invalidate old responses even when the new query is empty.
+        // The partial-results callback can otherwise repopulate a
+        // cleared search field with data from the previous request.
+        generation += 1
+        let gen = generation
         let key = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         searchedKeyword = key
         guard !key.isEmpty else {
@@ -371,8 +376,6 @@ struct SearchView: View {
             hasMore = false; platformPages = [:]
             return
         }
-        generation += 1
-        let gen = generation
         searched = true
         SodaEventStore.shared.record(.searchPerformed, detail: key, source: "search")
         platformPages = [:]; hasMore = false; failedPlatforms = []
