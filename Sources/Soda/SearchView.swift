@@ -137,9 +137,18 @@ struct SearchView: View {
                 }
             }
             .onDisappear {
+                // Invalidate every in-flight response before cancelling.
+                // Some URLSession-backed services may still return after
+                // cancellation; the generation guard prevents a stale
+                // page from writing into state when this view is reopened.
+                generation += 1
                 debounceTask?.cancel()
+                debounceTask = nil
                 searchTasks.forEach { $0.cancel() }
+                searchTasks = []
                 loadMoreTask?.cancel()
+                loadMoreTask = nil
+                loadingMore = false
             }
         }
     }
