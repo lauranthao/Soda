@@ -849,16 +849,27 @@ struct SodaRadioView: View {
             batch += 1
             let fetched = await candidates(for: kind)
             guard !Task.isCancelled, generation == stationGeneration,
-                  stationName != nil, player.current?.id == currentID else { return }
+                  stationName != nil else { return }
+            guard player.current?.id == currentID else {
+                loading = false
+                stationTask = nil
+                refillIfNeeded(force: true)
+                return
+            }
             let songs = SodaRecommender.rankedSongs(
                 feedbackStore.feedback.filterSongs(
                     Soda30Logic.deduped(fetched), now: Date()),
                 library: library,
                 queueIDs: Set(player.queue.map(\.id)),
                 artistCap: kind.artistCap)
-            guard !Task.isCancelled, generation == stationGeneration,
-                  player.current?.id == currentID,
-                  let updatedIndex = player.queue.firstIndex(where: { $0.id == currentID })
+            guard !Task.isCancelled, generation == stationGeneration else { return }
+            guard player.current?.id == currentID else {
+                loading = false
+                stationTask = nil
+                refillIfNeeded(force: true)
+                return
+            }
+            guard let updatedIndex = player.queue.firstIndex(where: { $0.id == currentID })
             else { return }
             // Keep a finite window: drop already-played songs
             // before the current one, then top up.
