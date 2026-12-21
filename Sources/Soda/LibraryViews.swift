@@ -1100,8 +1100,11 @@ struct ImportView: View {
         NavigationStack {
             Form {
                 Section("粘贴歌单链接或歌曲文本") {
-                    TextEditor(text: $text).frame(minHeight: 140)
+                    TextEditor(text: $text)
+                        .frame(minHeight: 140)
                         .scrollContentBackground(.hidden)
+                        .disabled(busy)
+                        .accessibilityLabel("歌单链接或歌曲文本")
                     Text("支持主流音乐服务公开歌单链接；文本每行一首「歌名 - 歌手」。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -1128,7 +1131,13 @@ struct ImportView: View {
             .scrollContentBackground(.hidden)
             .themeBackground()
             .navigationTitle("导入歌单")
-            .toolbar { Button("取消") { dismiss() } }
+            .interactiveDismissDisabled(busy)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(busy ? "导入中…" : "取消") { dismiss() }
+                        .disabled(busy)
+                }
+            }
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好") { message = nil }
             } message: { Text(message ?? "") }
