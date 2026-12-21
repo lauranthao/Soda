@@ -211,6 +211,7 @@ struct CoverFlowView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @ObservedObject private var themeStore = ThemeStore.shared
 
+    @State private var orientationToken = UUID()
     @State private var offset: Double = 0
     @State private var dragStartOffset: Double?
     @State private var dragging = false
@@ -294,11 +295,11 @@ struct CoverFlowView: View {
             onLeft: { step(-1) }, onRight: { step(1) },
             onSpace: { player.toggle() }).frame(width: 0, height: 0))
         .onAppear {
-            SodaOrientationController.enterCoverFlow()
+            SodaOrientationController.enterCoverFlow(token: orientationToken)
             offset = Double(currentIndex)
         }
         .onDisappear {
-            SodaOrientationController.leaveCoverFlow()
+            SodaOrientationController.leaveCoverFlow(token: orientationToken)
         }
         .onChange(of: player.current?.id) { _ in
             // External track changes (next/previous, auto-advance,
@@ -987,6 +988,7 @@ struct LibraryCoverFlowView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @ObservedObject private var themeStore = ThemeStore.shared
 
+    @State private var orientationToken = UUID()
     @State private var category: LibraryCoverFlowCategory =
         LibraryCoverFlowCategory(
             rawValue: UserDefaults.standard
