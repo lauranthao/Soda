@@ -341,32 +341,89 @@ struct SodaQuickAction: View {
     var count: Int? = nil
     var emphasized = false
     @Environment(\.colorScheme) private var scheme
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: SodaSpacing.md) {
-            HStack {
-                Image(systemName: icon).font(.headline.weight(.semibold))
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: icon)
+                    .font(.headline.weight(.semibold))
                     .foregroundStyle(emphasized ? sodaOnAccent : sodaColor)
-                    .frame(width: 38, height: 38)
-                    .background(emphasized ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaThemeTokens.accentSoft.opacity(scheme == .dark ? 0.22 : 0.75)),
-                                in: RoundedRectangle(cornerRadius: SodaRadius.control, style: .continuous))
-                Spacer()
+                    .frame(width: 40, height: 40)
+                    .background(
+                        emphasized
+                            ? AnyShapeStyle(Color.white.opacity(0.16))
+                            : AnyShapeStyle(SodaThemeTokens.accentSoft.opacity(
+                                scheme == .dark ? 0.24 : 0.78)),
+                        in: RoundedRectangle(
+                            cornerRadius: SodaRadius.control, style: .continuous))
+                Spacer(minLength: 4)
                 if let count {
-                    Text("\(count)").font(.caption.weight(.bold)).monospacedDigit()
-                        .foregroundStyle(.secondary)
+                    Text("\(count)")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(emphasized
+                            ? sodaOnAccent.opacity(0.88) : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            emphasized ? Color.white.opacity(0.14)
+                                : Color.primary.opacity(0.045),
+                            in: Capsule())
                 }
+                Image(systemName: "arrow.up.right")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(emphasized
+                        ? sodaOnAccent.opacity(0.72) : .tertiary)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline).foregroundStyle(.primary).lineLimit(1)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.headline.weight(.semibold))
+                    .tracking(-0.2)
+                    .foregroundStyle(emphasized ? sodaOnAccent : .primary)
+                    .lineLimit(1)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(emphasized
+                        ? sodaOnAccent.opacity(0.78) : .secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(SodaSpacing.lg)
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
-        .background(SodaThemeTokens.card(scheme).opacity(0.88),
-                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-            .strokeBorder(SodaThemeTokens.separator(scheme), lineWidth: 0.5))
-        .contentShape(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+        .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+        .background {
+            if emphasized {
+                shape.fill(sodaGradient)
+            } else {
+                shape.fill(SodaThemeTokens.card(scheme).opacity(0.92))
+            }
+        }
+        .overlay {
+            shape.strokeBorder(
+                emphasized ? Color.white.opacity(0.22)
+                    : SodaThemeTokens.separator(scheme),
+                lineWidth: 0.6)
+        }
+        .overlay(alignment: .topTrailing) {
+            if !emphasized {
+                Circle()
+                    .fill(sodaColor.opacity(scheme == .dark ? 0.10 : 0.065))
+                    .frame(width: 84, height: 84)
+                    .blur(radius: 24)
+                    .offset(x: 22, y: -28)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .shadow(
+            color: emphasized ? sodaDeep.opacity(0.20)
+                : Color.black.opacity(scheme == .dark ? 0.12 : 0.035),
+            radius: emphasized ? 16 : 9,
+            x: 0, y: emphasized ? 8 : 4)
+        .contentShape(shape)
     }
 }
 
