@@ -315,17 +315,27 @@ struct SodaPageHeader: View {
     var subtitleInk: Color? = nil
     var eyebrowInk: Color? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: SodaSpacing.xs) {
-            Text(eyebrow).font(.caption.weight(.bold)).tracking(1.6)
+        VStack(alignment: .leading, spacing: SodaSpacing.sm) {
+            Text(eyebrow)
+                .font(.caption.weight(.bold))
+                .tracking(1.7)
                 .foregroundStyle(eyebrowInk ?? sodaAccentText)
                 .textCase(.uppercase)
-            Text(title).font(SodaTypography.pageTitle).tracking(-0.8)
+                .lineLimit(1)
+            Text(title)
+                .font(SodaTypography.pageTitle)
+                .tracking(-0.9)
                 .foregroundStyle(titleInk ?? .primary)
-                .lineLimit(1).minimumScaleFactor(0.72)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .minimumScaleFactor(0.78)
             if let subtitle {
-                Text(subtitle).font(.subheadline)
+                Text(subtitle)
+                    .font(.subheadline)
                     .foregroundStyle(subtitleInk ?? .secondary)
-                    .lineLimit(2)
+                    .lineLimit(3)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
