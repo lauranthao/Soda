@@ -470,12 +470,19 @@ class _CoverFlowPageState extends State<CoverFlowPage>
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
       child: Row(
         children: [
-          IconButton(
-            tooltip: '关闭 Cover Flow',
-            onPressed: () => Navigator.pop(context),
-            icon: const Icon(CupertinoIcons.chevron_down, color: Colors.white),
-            style: IconButton.styleFrom(
-              backgroundColor: Colors.white.withValues(alpha: 0.14),
+          SizedBox(
+            width: 48,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: IconButton(
+                tooltip: '关闭 Cover Flow',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(CupertinoIcons.chevron_down, color: Colors.white),
+                style: IconButton.styleFrom(
+                  backgroundColor: Colors.white.withValues(alpha: 0.14),
+                  minimumSize: const Size(42, 42),
+                ),
+              ),
             ),
           ),
           Expanded(
