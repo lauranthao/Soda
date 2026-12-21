@@ -851,10 +851,19 @@ struct SodaBackupView: View {
                         previewCard(preview)
                         SodaButton(title: "合并恢复（推荐）", icon: "arrow.triangle.merge",
                                    kind: .primary) { apply(strategy: .merge) }
+                            .disabled(preview.checksumPresent && !preview.checksumValid)
                         SodaButton(title: "以备份为准", icon: "exclamationmark.triangle",
                                    kind: .destructive) { confirmReplace = true }
-                        Text("合并：新增和补齐，不覆盖现有收藏。 以备份为准：我喜欢和歌单换成备份里的，听歌记录仍合并保留。")
-                            .font(.caption).foregroundStyle(.tertiary)
+                            .disabled(preview.checksumPresent && !preview.checksumValid)
+                        if preview.checksumPresent && !preview.checksumValid {
+                            Label("校验失败，已禁止恢复。请重新导出或选择其他备份文件。",
+                                  systemImage: "lock.shield")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.red)
+                        } else {
+                            Text("合并：新增和补齐，不覆盖现有收藏。 以备份为准：我喜欢和歌单换成备份里的，听歌记录仍合并保留。")
+                                .font(.caption).foregroundStyle(.tertiary)
+                        }
                     }
                 }
                 if let message {
