@@ -31,6 +31,7 @@ struct SearchView: View {
     @State private var debounceTask: Task<Void, Never>?
     @State private var searchTasks: [Task<Void, Never>] = []
     @State private var loadMoreTask: Task<Void, Never>?
+    @State private var hotWordsTask: Task<Void, Never>?
     @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "soda.searchHistory") ?? []
     @State private var hotWords: [String] = []
     @State private var hotLoaded = false
@@ -155,6 +156,8 @@ struct SearchView: View {
                 searchTasks = []
                 loadMoreTask?.cancel()
                 loadMoreTask = nil
+                hotWordsTask?.cancel()
+                hotWordsTask = nil
                 loadingMore = false
             }
         }
@@ -339,10 +342,15 @@ struct SearchView: View {
     }
     func loadHotWords(force: Bool = false) {
         guard !isFixture, force || !hotLoaded else { return }
-        Task { await refreshHotWords() }
+        hotWordsTask?.cancel()
+        hotWordsTask = Task {
+            await refreshHotWords()
+            if !Task.isCancelled { hotWordsTask = nil }
+        }
     }
     func refreshHotWords() async {
         let words = await SearchService.hotKeywords()
+        guard !Task.isCancelled else { return }
         if !words.isEmpty { hotWords = words }
         hotLoaded = true
     }
