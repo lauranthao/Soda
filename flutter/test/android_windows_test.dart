@@ -50,6 +50,6 @@ void main() {
   });
 
   test('build number is 148', () {
-    expect(sodaBuild, 160);
+    expect(sodaBuild, 161);
   });
 }

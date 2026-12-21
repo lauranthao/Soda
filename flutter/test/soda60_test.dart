@@ -308,22 +308,16 @@ void main() {
       expect(toggleY, greaterThan(lastHotY));
       expect(toggleY, lessThan(shelfY));
       expect(find.text('相关专辑名'), findsOneWidget);
-      // Tapping it unfolds every song inside the hot section;
-      // the shelves stay below the expanded list.
+      // Tapping it opens every song on its own page.
       await tester.tap(toggle);
-      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(find.text('全部歌曲'), findsWidgets);
       expect(find.byType(SongRow), findsNWidgets(12));
       expect(find.text('歌10'), findsOneWidget);
       expect(find.text('歌11'), findsOneWidget);
-      expect(find.text('全部歌曲 · 共 12 首'), findsNothing);
-      expect(find.text('收起，只看热门 10 首'), findsOneWidget);
-      expect(tester.getCenter(toggle).dy,
-          greaterThan(tester.getCenter(find.byType(SongRow).last).dy));
-      expect(tester.getCenter(toggle).dy,
-          lessThan(tester.getCenter(find.text('专辑').first).dy));
-      // And it folds back to the hot ten.
-      await tester.tap(toggle);
-      await tester.pump();
+      // Back on the artist page it is the hot ten again.
+      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await tester.pumpAndSettle();
       expect(find.byType(SongRow), findsNWidgets(10));
       expect(find.text('歌10'), findsNothing);
       expect(find.text('全部歌曲 · 共 12 首'), findsOneWidget);

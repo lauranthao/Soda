@@ -520,8 +520,7 @@ struct SongListView: View {
     @State private var showDeleteConfirm = false
     @State private var introExpanded = false
     @State private var showSearch = false
-    @State private var featuredExpanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showAllSongs = false
     let title: String; let songs: [Song]
     // Library-backed lists must read current library data, not
     // the snapshot captured when the row was tapped: unliking or
@@ -587,10 +586,10 @@ struct SongListView: View {
     /// similar artists). Hidden while searching.
     var trailing: AnyView? = nil
     /// Artist page: the featured section carries a
-    /// "全部歌曲" row that expands the whole catalogue
-    /// inside that section, and the separate remainder list
-    /// under the shelves goes away. Searching / sorting
-    /// still covers every song. Off everywhere else.
+    /// "全部歌曲" entry that opens the whole catalogue on
+    /// its own page, and the separate remainder list under
+    /// the shelves goes away. Searching / sorting still
+    /// covers every song. Off everywhere else.
     var featuredExpandsToAll = false
 
     private var isOwnPlaylist: Bool {
@@ -740,10 +739,7 @@ struct SongListView: View {
                         Section {
                             SodaSectionHeader(
                                 title: featuredTitle,
-                                subtitle: featuredExpandsToAll
-                                    && featuredExpanded
-                                    ? "全部 \(liveSongs.count) 首，点一首直接播放"
-                                    : "点一首直接播放",
+                                subtitle: "点一首直接播放",
                                 // Same entry in the header, so
                                 // opening every song never means
                                 // scrolling past the hot singles
@@ -753,21 +749,18 @@ struct SongListView: View {
                                         .hasSongsBeyondHotSingles(
                                             total: liveSongs.count,
                                             featured: featuredSongs.count)
-                                    ? (featuredExpanded
-                                        ? "收起" : "全部歌曲") : nil,
+                                    ? "全部歌曲" : nil,
                                 action: featuredExpandsToAll
-                                    ? toggleFeatured : nil,
-                                actionIcon: featuredExpanded
-                                    ? "chevron.up" : "chevron.right")
+                                    ? { showAllSongs = true } : nil)
                                 .listRowSeparator(.hidden)
                                 .listRowInsets(EdgeInsets(top: SodaSpacing.lg, leading: SodaLayout.inset,
                                                           bottom: SodaSpacing.sm, trailing: SodaLayout.inset))
                             ForEach(Array(featuredSongs.enumerated()),
                                     id: \.offset) { i, song in
-                                // Expanded (or expandable) rows
-                                // play in the full catalogue, so
-                                // next-track never stops at the
-                                // hot-singles boundary.
+                                // Hot rows play in the full
+                                // catalogue, so next-track never
+                                // stops at the hot-singles
+                                // boundary.
                                 SongRow(song: song,
                                         list: featuredExpandsToAll
                                             ? liveSongs : featuredSongs,
@@ -777,22 +770,7 @@ struct SongListView: View {
                                DetailCatalog.hasSongsBeyondHotSingles(
                                    total: liveSongs.count,
                                    featured: featuredSongs.count) {
-                                if featuredExpanded {
-                                    let rest = DetailCatalog
-                                        .songsAfterHotSingles(
-                                            liveSongs,
-                                            featuredCount: featuredSongs.count)
-                                    ForEach(Array(rest.enumerated()),
-                                            id: \.offset) { i, song in
-                                        SongRow(song: song,
-                                                list: liveSongs,
-                                                index: featuredSongs.count
-                                                    + i + 1)
-                                    }
-                                    featuredToggleRow(expanded: true)
-                                } else {
-                                    featuredToggleRow(expanded: false)
-                                }
+                                featuredToggleRow
                             }
                         }
                         .listRowBackground(Color.clear)
@@ -979,42 +957,38 @@ struct SongListView: View {
         } message: { Text(message ?? "") }
         .onChange(of: query) { _ in if editing { editing = false } }
         .onChange(of: sort) { _ in if editing { editing = false } }
-    }
-
-    /// The "全部歌曲" row closing the hot-singles section:
-    /// tapping it expands the rest of the catalogue right
-    /// there (and, once open, the matching row at the end
-    /// folds it back). Full-width soft capsule so it reads
-    /// as part of the section, not a stray link.
-    private func toggleFeatured() {
-        withAnimation(SodaMotion.animation(
-            reduceMotion: reduceMotion, kind: .standard)) {
-            featuredExpanded.toggle()
+        .navigationDestination(isPresented: $showAllSongs) {
+            SongListView(title: "全部歌曲", songs: liveSongs,
+                         cover: cover ?? liveSongs.first?.cover,
+                         subtitle: displayTitle,
+                         circular: circular)
         }
     }
 
-    private func featuredToggleRow(expanded: Bool) -> some View {
+    /// The "全部歌曲" row closing the hot-singles section:
+    /// tapping it opens the whole catalogue on its own page
+    /// instead of unfolding hundreds of rows inside the
+    /// artist page. Full-width soft capsule so it reads as
+    /// part of the section, not a stray link.
+    private var featuredToggleRow: some View {
         Button {
-            toggleFeatured()
+            showAllSongs = true
         } label: {
             HStack(spacing: SodaSpacing.sm) {
-                Image(systemName: expanded
-                      ? "chevron.up" : "music.note.list")
+                Image(systemName: "music.note.list")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(sodaAccentText)
-                Text(expanded ? "收起" : "全部歌曲")
+                Text("全部歌曲")
                     .font(.body.weight(.semibold))
                     .foregroundStyle(.primary)
                 Spacer(minLength: SodaSpacing.sm)
-                if !expanded {
-                    Text("共 \(liveSongs.count) 首")
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Image(systemName: "chevron.down")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.secondary)
-                }
+                Text("共 \(liveSongs.count) 首")
+                    .font(.footnote.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, SodaSpacing.lg)
             .frame(minHeight: 52)
@@ -1034,9 +1008,7 @@ struct SongListView: View {
                                   leading: SodaLayout.inset,
                                   bottom: SodaSpacing.sm,
                                   trailing: SodaLayout.inset))
-        .accessibilityLabel(expanded
-            ? "收起全部歌曲"
-            : "展开全部歌曲，共 \(liveSongs.count) 首")
+        .accessibilityLabel("全部歌曲，共 \(liveSongs.count) 首")
     }
 
     private var searchSortBar: some View {

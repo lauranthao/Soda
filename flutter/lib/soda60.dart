@@ -582,7 +582,6 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   final _searchFocus = FocusNode();
   String _query = '';
   SodaSongSort _sort = SodaSongSort.original;
-  bool _showAllHot = false;
   String _relatedSubtitle = '';
 
   // Batch download progress (detail hero chip).
@@ -944,18 +943,16 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
         final all = _allSongs;
         final visible = _visibleSongs(all);
         final filtering = _query.trim().isNotEmpty;
-        // Artist pages lead with the hot tracks; the rest unfold
-        // on request instead of burying the shelves below.
-        // The all-songs toggle lives inside the hot-singles
-        // section, right under the list: expanding unfolds the
-        // rest there and pushes the shelves down, instead of
-        // sending the reader past every shelf to find it.
+        // Artist pages lead with the hot tracks. The
+        // all-songs entry lives inside the hot-singles
+        // section, right under the list, and opens the whole
+        // catalogue on its own page instead of unfolding
+        // hundreds of rows over the shelves below.
         final canToggleAllHot = widget.kind == SodaDetailKind.artist &&
             !filtering &&
             _sort == SodaSongSort.original &&
             visible.length > 10;
-        final hotLimit =
-            canToggleAllHot && !_showAllHot ? 10 : visible.length;
+        final hotLimit = canToggleAllHot ? 10 : visible.length;
         final shown = visible.take(hotLimit).toList();
         return CallbackShortcuts(
           bindings: {
@@ -1108,8 +1105,8 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                 )),
                               if (canToggleAllHot)
                                 centred(SliverToBoxAdapter(
-                                  child: _allSongsToggle(
-                                      context, visible.length),
+                                  child: _allSongsEntry(
+                                      context, all),
                                 )),
                             ] else if (_loading)
                               centred(const SliverToBoxAdapter(
@@ -1141,7 +1138,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                 ),
                               )),
                             // Artist order: hot singles (with the
-                            // all-songs toggle inside that section),
+                            // all-songs entry inside that section),
                             // then the album / EP shelves below it.
                             ..._shelves(context, all, sidePad: sidePad),
                             const SliverToBoxAdapter(
@@ -1162,13 +1159,12 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   }
 
   /// All-songs entry inside the hot-singles section: one quiet
-  /// full-width pill under the list. Collapsed it reads as the
-  /// way into every song; expanded the rest unfold above it
-  /// and the same pill folds them back to the hot ten.
-  Widget _allSongsToggle(BuildContext context, int total) {
+  /// full-width pill under the list that opens the whole
+  /// catalogue on its own page.
+  Widget _allSongsEntry(BuildContext context, List<Song> all) {
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final label = _showAllHot ? '收起，只看热门 10 首' : '全部歌曲 · 共 $total 首';
+    final label = '全部歌曲 · 共 ${all.length} 首';
     return Padding(
       padding: const EdgeInsets.fromLTRB(
           SodaLayout.inset, SodaLayout.md, SodaLayout.inset, SodaLayout.xs),
@@ -1176,31 +1172,31 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
         key: const ValueKey('soda-artist-all-songs-toggle'),
         radius: 999,
         semanticLabel: label,
-        selected: _showAllHot,
-        onTap: () => setState(() => _showAllHot = !_showAllHot),
-        child: AnimatedContainer(
-          duration: SodaMotion.of(context, SodaMotion.fast),
-          curve: SodaMotion.enter,
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => SodaDetailPage(
+              store: store,
+              player: player,
+              title: '全部歌曲',
+              subtitle: _title,
+              cover: widget.cover,
+              kind: SodaDetailKind.collection,
+              initialSongs: all,
+            ),
+          ),
+        ),
+        child: Container(
           constraints:
               const BoxConstraints(minHeight: SodaLayout.touchTarget + 4),
           padding: const EdgeInsets.symmetric(
               horizontal: SodaLayout.lg, vertical: SodaLayout.md),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
-            gradient: _showAllHot
-                ? LinearGradient(colors: [
-                    context.sodaAccent.withValues(alpha: dark ? 0.26 : 0.15),
-                    context.sodaAccent.withValues(alpha: dark ? 0.14 : 0.07),
-                  ])
-                : null,
-            color: _showAllHot
-                ? null
-                : (dark ? Colors.white : Colors.black)
-                    .withValues(alpha: 0.055),
+            color: (dark ? Colors.white : Colors.black)
+                .withValues(alpha: 0.055),
             border: Border.all(
-              color: _showAllHot
-                  ? context.sodaAccent.withValues(alpha: 0.28)
-                  : scheme.onSurface.withValues(alpha: 0.08),
+              color: scheme.onSurface.withValues(alpha: 0.08),
               width: 0.5,
             ),
           ),
@@ -1227,15 +1223,10 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                 ),
               ),
               const SizedBox(width: SodaLayout.xs),
-              AnimatedRotation(
-                turns: _showAllHot ? 0.5 : 0,
-                duration: SodaMotion.of(context, SodaMotion.fast),
-                curve: SodaMotion.enter,
-                child: Icon(
-                  CupertinoIcons.chevron_down,
-                  size: 15,
-                  color: scheme.onSurfaceVariant,
-                ),
+              Icon(
+                CupertinoIcons.chevron_right,
+                size: 15,
+                color: scheme.onSurfaceVariant,
               ),
             ],
           ),

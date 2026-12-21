@@ -744,10 +744,6 @@ struct SodaResultCard: View {
         .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
             .strokeBorder(SodaThemeTokens.separator(scheme),
                           lineWidth: SodaElevation.hairline))
-        .shadow(color: .black.opacity(scheme == .dark
-                    ? SodaElevation.cardShadowOpacity : 0.04),
-                radius: SodaElevation.cardShadowRadius,
-                y: SodaElevation.cardShadowY)
         .contentShape(Rectangle())
     }
 }
@@ -819,7 +815,7 @@ extension SodaLayout {
 
 enum SodaElevation {
     static let cardShadowOpacity: Double = 0.08
-    static let cardShadowRadius: CGFloat = 14
+    static let cardShadowRadius: CGFloat = 8
     static let cardShadowY: CGFloat = 6
     static let floatingShadowOpacity: Double = 0.16
     static let floatingShadowRadius: CGFloat = 20
@@ -1014,9 +1010,12 @@ struct SodaArtwork: View {
                         .accessibilityHidden(true)
                 }
             }
-            .shadow(color: .black.opacity(size > 60 ? 0.16 : 0.07),
-                    radius: size > 60 ? 14 : 4,
-                    y: size > 60 ? 8 : 2)
+            // List-row artwork carries no shadow: a blurred
+            // shadow per row is an offscreen pass the scroll
+            // has to composite for every visible cover.
+            .shadow(color: .black.opacity(size > 60 ? 0.16 : 0),
+                    radius: size > 60 ? 14 : 0,
+                    y: size > 60 ? 8 : 0)
             .accessibilityHidden(true)
     }
 }

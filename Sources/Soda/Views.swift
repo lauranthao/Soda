@@ -25,10 +25,9 @@ struct ContentView: View {
     var body: some View {
         tabInterface
         .background { ThemeBackground() }
-        // Translucent theme tint: the bar stays glass over
-        // scrolling content while keeping each theme's hue.
-        .toolbarBackground(themeStore.palette.background.opacity(0.88),
-                           for: .tabBar)
+        // Opaque bar: a translucent tab bar composites the
+        // scrolling list under it every frame.
+        .toolbarBackground(themeStore.palette.background, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .overlay(alignment: .top) {
             if let song = player.downloadSongs.values
@@ -436,8 +435,6 @@ struct SongRow: View {
         }
     }
     @State private var rowSheet: RowSheet?
-    @State private var pressed = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private func playRow() {
         if let recommendationSource {
             SodaEventStore.shared.record(.recommendationAccepted,
@@ -497,10 +494,7 @@ struct SongRow: View {
         .frame(minHeight: SodaLayout.rowHeight)
         .padding(.horizontal, 10)
         .background {
-            if pressed {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.primary.opacity(0.055))
-            } else if player.current?.id == song.id {
+            if player.current?.id == song.id {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(LinearGradient(colors: [sodaColor.opacity(0.11), sodaColor.opacity(0.04)],
                                          startPoint: .leading, endPoint: .trailing))
@@ -509,24 +503,12 @@ struct SongRow: View {
                                       lineWidth: SodaElevation.hairline))
             }
         }
-        .scaleEffect(pressed && !reduceMotion ? 0.992 : 1)
-        .animation(SodaMotion.animation(reduceMotion: reduceMotion,
-                                        kind: .press),
-                   value: pressed)
         .contentShape(Rectangle())
+        // No drag-based press feedback on rows: a zero-distance
+        // DragGesture on every row fights the scroll view for
+        // the touch, so lists stutter and can refuse to move.
+        // The tap alone leaves scrolling to the system.
         .onTapGesture { playRow() }
-        // Press feedback for a tap-gesture row: highlight only
-        // while the touch stays put, so scrolling a long list
-        // never flashes rows and the gesture never blocks the
-        // scroll, swipe or context menu.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    pressed = abs(value.translation.width) < 12
-                        && abs(value.translation.height) < 12
-                }
-                .onEnded { _ in pressed = false })
-        .onDisappear { pressed = false }
         // A tap gesture alone is invisible to VoiceOver: give
         // the row button semantics and an explicit action. The
         // like button inside stays its own element.

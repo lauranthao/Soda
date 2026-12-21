@@ -36,7 +36,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 160;
+const sodaBuild = 161;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -3971,12 +3971,15 @@ class Cover extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         borderRadius: shape,
+        // Row-size artwork has no shadow: a blurred shadow
+        // per row costs the scroll a compositing pass each.
         boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.12),
-            blurRadius: size > 60 ? 8 : 4,
-            offset: Offset(0, size > 60 ? 3 : 1),
-          ),
+          if (size > 60)
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.12),
+              blurRadius: 8,
+              offset: const Offset(0, 3),
+            ),
           if (size > 60)
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.16),
