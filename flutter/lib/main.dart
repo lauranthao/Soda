@@ -7888,14 +7888,6 @@ class _PlayerPageState extends State<PlayerPage> {
   bool showLyrics = false;
   bool scrubHover = false;
   double? scrubValue;
-  final lyricScroll = ScrollController();
-  int lastLyricIndex = -1;
-
-  @override
-  void dispose() {
-    lyricScroll.dispose();
-    super.dispose();
-  }
 
   String _fmt(Duration d) {
     final s = d.inSeconds;
@@ -7926,21 +7918,6 @@ class _PlayerPageState extends State<PlayerPage> {
         final song = player.current;
         if (song == null) {
           return const Scaffold(body: Center(child: Text('还没有播放歌曲')));
-        }
-        if (showLyrics && player.lyricIndex != lastLyricIndex) {
-          lastLyricIndex = player.lyricIndex;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (!lyricScroll.hasClients || lastLyricIndex < 0) return;
-            final target = (lastLyricIndex * 64.0 - 180).clamp(
-              0.0,
-              lyricScroll.position.maxScrollExtent,
-            );
-            lyricScroll.animateTo(
-              target,
-              duration: const Duration(milliseconds: 450),
-              curve: Curves.easeOut,
-            );
-          });
         }
         return CallbackShortcuts(
           // Windows keyboard for the player: space toggles,
