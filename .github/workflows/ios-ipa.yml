@@ -1,7 +1,7 @@
 name: iOS IPA
 on:
   push:
-    branches: [main, soda-0.1.0]
+    branches: [main, soda-0.1.0, gpt/soda-deep-redesign]
   workflow_dispatch:
 jobs:
   ipa:
