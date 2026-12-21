@@ -1270,12 +1270,16 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
           children: [
             Positioned.fill(child: SodaDynamicBackdrop(cover: cover)),
             Padding(
-              padding: const EdgeInsets.all(SodaLayout.xxl),
+              padding: EdgeInsets.all(wide ? SodaLayout.xxxl : SodaLayout.xl),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final wide = constraints.maxWidth >= 640;
-                  final side =
-                      wide ? 208.0 : SodaLayout.heroSide(constraints.maxWidth);
+                  final side = wide
+                      ? 216.0
+                      : min(
+                          SodaLayout.heroSide(constraints.maxWidth),
+                          constraints.maxWidth * 0.62,
+                        );
                   final artwork = Container(
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(
@@ -1320,10 +1324,10 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                         overflow: TextOverflow.ellipsis,
                         textAlign: wide ? TextAlign.start : TextAlign.center,
                         style: const TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.6,
-                          height: 1.15,
+                          fontSize: wide ? 32 : 27,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.8,
+                          height: 1.10,
                         ),
                       ),
                       const SizedBox(height: SodaLayout.md),
