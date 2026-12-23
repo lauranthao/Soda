@@ -2186,7 +2186,7 @@ final class ShareDeepLinkTests: XCTestCase {
                         handle: "186016", numericID: "186016")
         let payload = SodaSharePayload.song(song)
         XCTAssertTrue(payload.webURL.absoluteString
-            .hasPrefix("https://cdn.statically.io/gh/lauranthao/Soda/main/docs/share.html?d="))
+            .hasPrefix("https://raw.githack.com/lauranthao/Soda/main/docs/share.html?d="))
         XCTAssertTrue(payload.text.contains(payload.webURL.absoluteString))
         guard case .song(let parsed)? = SodaDeepLink.parse(payload.appURL)
         else { return XCTFail("song link did not parse") }

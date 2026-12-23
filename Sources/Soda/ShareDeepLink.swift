@@ -16,13 +16,15 @@ struct SodaSharePayload: Identifiable {
     var id: String { kind + ":" + title }
 
     // Not github.io: WeChat blocks that domain outright
-    // ("已停止访问该网页", seen 2026-12-24). The share page
-    // is served from the repo through a static CDN mirror,
-    // with a second mirror in the share text as backup.
+    // ("已停止访问该网页", seen 2026-12-24). Not statically
+    // or jsDelivr either: they serve .html as text/plain, so
+    // the share page opened as raw source (seen 2026-12-24).
+    // githack serves the repo file as text/html; its CDN
+    // host rides along in the share text as backup.
     static let siteBase =
-        "https://cdn.statically.io/gh/lauranthao/Soda/main/docs/share.html"
-    static let backupBase =
         "https://raw.githack.com/lauranthao/Soda/main/docs/share.html"
+    static let backupBase =
+        "https://rawcdn.githack.com/lauranthao/Soda/main/docs/share.html"
 
     var encoded: String {
         var dict: [String: Any] = [
@@ -40,13 +42,13 @@ struct SodaSharePayload: Identifiable {
             .replacingOccurrences(of: "=", with: "")
     }
     var webURL: URL {
-        URL(string: "\(Self.siteBase)?d=\(encoded)&v=167")!
+        URL(string: "\(Self.siteBase)?d=\(encoded)&v=168")!
     }
     var appURL: URL {
         URL(string: "soda://share/d/\(encoded)")!
     }
     var backupURL: URL {
-        URL(string: "\(Self.backupBase)?d=\(encoded)&v=167")!
+        URL(string: "\(Self.backupBase)?d=\(encoded)&v=168")!
     }
     var text: String {
         let head = subtitle.isEmpty ? title : "\(title) · \(subtitle)"

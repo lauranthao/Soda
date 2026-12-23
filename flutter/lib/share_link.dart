@@ -21,12 +21,14 @@ class SodaSharePayload {
   final Map<String, dynamic> fields;
 
   // Not github.io: WeChat blocks that domain outright.
-  // The share page is served from the repo through a
-  // static CDN mirror, with a second mirror as backup.
+  // Not statically or jsDelivr either: they serve .html
+  // as text/plain, so the page opened as raw source.
+  // githack serves it as text/html; its CDN host is the
+  // backup in the share text.
   static const siteBase =
-      'https://cdn.statically.io/gh/lauranthao/Soda/main/docs/share.html';
-  static const backupBase =
       'https://raw.githack.com/lauranthao/Soda/main/docs/share.html';
+  static const backupBase =
+      'https://rawcdn.githack.com/lauranthao/Soda/main/docs/share.html';
 
   String get encoded {
     final dict = <String, dynamic>{
@@ -41,8 +43,8 @@ class SodaSharePayload {
         .replaceAll('=', '');
   }
 
-  String get webUrl => '$siteBase?d=$encoded&v=167';
-  String get backupUrl => '$backupBase?d=$encoded&v=167';
+  String get webUrl => '$siteBase?d=$encoded&v=168';
+  String get backupUrl => '$backupBase?d=$encoded&v=168';
   String get text => '${subtitle.isEmpty ? title : '$title · $subtitle'}\n'
       '在 Soda 打开：$webUrl\n'
       '打不开用备用：$backupUrl';

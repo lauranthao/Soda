@@ -15,7 +15,7 @@ void main() {
       handle: '186016',
     ));
     expect(payload.webUrl,
-        startsWith('https://cdn.statically.io/gh/lauranthao/Soda/main/docs/share.html?d='));
+        startsWith('https://raw.githack.com/lauranthao/Soda/main/docs/share.html?d='));
     expect(payload.text, contains(payload.webUrl));
     var encoded = payload.encoded;
     while (encoded.length % 4 != 0) {
