@@ -280,14 +280,42 @@ void main() {
           relatedLoader: () async => SodaRelated(
             albums: [
               AlbumItem(
-                  id: 'al9', name: '相关专辑名', artist: '歌手一', line: Line.one),
+                  id: 'al8',
+                  name: '旧专辑名',
+                  artist: '歌手一',
+                  line: Line.one,
+                  trackCount: 10,
+                  publishTime: 1000000000000),
+              AlbumItem(
+                  id: 'al9',
+                  name: '最新专辑名',
+                  artist: '歌手一',
+                  line: Line.one,
+                  trackCount: 30,
+                  publishTime: 1800000000000),
             ],
           ),
         ),
       ));
       await tester.pump();
       await tester.pump();
-      expect(find.text('热门单曲'), findsOneWidget);
+      expect(find.text('歌曲排行'), findsOneWidget);
+      expect(find.text('热门单曲'), findsNothing);
+      // Latest-album card sits between hero and ranking.
+      expect(
+          find.byKey(const ValueKey('soda-artist-latest-album')),
+          findsOneWidget);
+      expect(find.text('最新专辑名'), findsWidgets);
+      expect(find.text('30 首歌曲'), findsOneWidget);
+      expect(
+          tester
+              .getCenter(
+                  find.byKey(const ValueKey('soda-artist-latest-album')))
+              .dy,
+          lessThan(tester
+              .getCenter(
+                  find.byKey(const ValueKey('soda-artist-ranking-header')))
+              .dy));
       // Collapsed: only the hot ten, the eleventh song is not
       // in the list yet, and there is no bottom expand button.
       expect(find.byType(SongRow), findsNWidgets(10));
@@ -304,7 +332,7 @@ void main() {
       final shelfY = tester.getCenter(find.text('专辑').first).dy;
       expect(toggleY, greaterThan(lastHotY));
       expect(toggleY, lessThan(shelfY));
-      expect(find.text('相关专辑名'), findsOneWidget);
+      expect(find.text('旧专辑名'), findsOneWidget);
       // Tapping it opens every song on its own page.
       await tester.tap(toggle);
       await tester.pumpAndSettle();

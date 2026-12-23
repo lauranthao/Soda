@@ -1255,7 +1255,7 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
               ImageFiltered(
                 imageFilter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
                 child: Image.network(
-                  cover,
+                  sodaCoverUrl(cover)!,
                   fit: BoxFit.cover,
                   cacheWidth: 1080,
                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
@@ -1633,7 +1633,7 @@ class _CommentsPageState extends State<CommentsPage> {
           CircleAvatar(
             radius: 18,
             backgroundColor: context.sodaAccent.withValues(alpha: 0.15),
-            backgroundImage: avatar.isEmpty ? null : NetworkImage(avatar),
+            backgroundImage: avatar.isEmpty ? null : NetworkImage(sodaCoverUrl(avatar)!),
             onBackgroundImageError: avatar.isEmpty ? null : (_, __) {},
             child: avatar.isEmpty
                 ? Text(

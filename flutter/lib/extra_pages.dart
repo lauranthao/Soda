@@ -721,7 +721,7 @@ class _ReportPageState extends State<ReportPage> {
               ImageFiltered(
                 imageFilter: ImageFilter.blur(sigmaX: 36, sigmaY: 36),
                 child: Image.network(
-                  topCover,
+                  sodaCoverUrl(topCover)!,
                   fit: BoxFit.cover,
                   cacheWidth: 1080,
                   errorBuilder: (_, __, ___) => const SizedBox.shrink(),
@@ -2366,7 +2366,7 @@ class _CarPageState extends State<CarPage> {
                   child: ImageFiltered(
                     imageFilter: ImageFilter.blur(sigmaX: 60, sigmaY: 60),
                     child: Image.network(
-                      song.cover!,
+                      sodaCoverUrl(song.cover)!,
                       fit: BoxFit.cover,
                       cacheWidth: 1080,
                       errorBuilder: (_, __, ___) => const SizedBox.shrink(),

@@ -98,6 +98,25 @@ enum DetailCatalog {
         }
     }
 
+    /// Newest release by publish time; albums without a
+    /// date never win over dated ones, and with no dates
+    /// at all there is no honest "latest" to feature.
+    static func latestAlbum(_ albums: [AlbumHit]) -> AlbumHit? {
+        albums.filter { ($0.publishTime ?? 0) > 0 }
+            .max { ($0.publishTime ?? 0) < ($1.publishTime ?? 0) }
+    }
+
+    /// "2026年7月3日" for the latest-album card.
+    static func releaseDateText(_ album: AlbumHit) -> String? {
+        guard let publishTime = album.publishTime, publishTime > 0
+        else { return nil }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy年M月d日"
+        return f.string(from: Date(
+            timeIntervalSince1970: Double(publishTime) / 1000))
+    }
+
     static func isLocalAlbum(_ album: AlbumHit) -> Bool {
         album.id.hasPrefix("local:")
     }
@@ -198,6 +217,7 @@ struct ArtistView: View {
     @State private var loading = true
     @State private var albums: [AlbumHit] = []
     @State private var albumsLoading = true
+    @State private var heroArtwork: ArtistHeroArtwork?
     init(artist: ArtistHit, fixtureSongs: [Song]? = nil) {
         self.artist = artist
         self.fixtureSongs = fixtureSongs
@@ -222,12 +242,14 @@ struct ArtistView: View {
                 // Header paints immediately; songs stream in behind it.
                 ScrollView {
                     VStack(spacing: 16) {
-                        DetailHero(cover: artist.cover, title: artist.name,
-                                   subtitle: artist.detail, circular: true) {
+                        DetailHero(cover: heroArtwork?.imageURL ?? artist.cover,
+                                   title: artist.name,
+                                   artistStyle: true,
+                                   motionURL: heroArtwork?.videoURL) {
                             // Reserve the actions row height so
                             // songs arriving do not shove the
                             // page down.
-                            Color.clear.frame(height: 56)
+                            Color.clear.frame(height: 80)
                         }
                         SodaLoadingState(text: "加载歌曲")
                     }
@@ -239,10 +261,13 @@ struct ArtistView: View {
                 // show them instead of a dead-end empty page.
                 ScrollView {
                     VStack(spacing: SodaSpacing.xxl) {
-                        DetailHero(cover: artist.cover, title: artist.name,
-                                   subtitle: artist.detail, circular: true) {
+                        DetailHero(cover: heroArtwork?.imageURL ?? artist.cover,
+                                   title: artist.name,
+                                   artistStyle: true,
+                                   motionURL: heroArtwork?.videoURL) {
                             EmptyView()
                         }
+                        if let latestAlbumCard { latestAlbumCard }
                         trailingSections
                     }
                     .padding(.bottom, 110)
@@ -250,7 +275,8 @@ struct ArtistView: View {
             }
             else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "person", message: "这位歌手暂时没有可播放歌曲。").frame(maxHeight: .infinity) }
             else {
-                SongListView(title: artist.name, songs: songs, cover: artist.cover,
+                SongListView(title: artist.name, songs: songs,
+                             cover: heroArtwork?.imageURL ?? artist.cover,
                              subtitle: artist.detail, circular: true,
                              loadingMore: loading,
                              favourite: .init(
@@ -258,17 +284,20 @@ struct ArtistView: View {
                                 label: library.isFavouriteArtist(artist.id)
                                     ? "已收藏歌手" : "收藏歌手",
                                 toggle: { library.toggleFavouriteArtist(artist) }),
-                             // Artist page order: hot singles
+                             // Artist page order: portrait hero,
+                             // latest-album card, song ranking
                              // (the full catalogue opens from
-                             // inside that section), albums,
-                             // EP & singles.
-                             // No remainder list at the bottom.
-                             featuredTitle: "热门单曲",
+                             // its header / closing row), then
+                             // albums and EP & singles.
+                             featuredTitle: "歌曲排行",
                              featuredSongs: DetailCatalog.hotSingles(songs),
                              intro: introText,
                              shareText: artist.name,
-                             leading: albumSections,
-                             featuredExpandsToAll: true)
+                             trailing: albumSections,
+                             featuredExpandsToAll: true,
+                             artistStyle: true,
+                             preFeatured: latestAlbumCard,
+                             heroMotionURL: heroArtwork?.videoURL)
             }
         }
         .themeBackground()
@@ -284,6 +313,11 @@ struct ArtistView: View {
             }
             loading = false
         }
+        .task(id: "hero-art-\(artist.id)") {
+            guard fixtureSongs == nil else { return }
+            heroArtwork = await AppleArtistArtwork
+                .fetch(artistName: artist.name)
+        }
         .task(id: "albums-\(artist.id)") {
             guard fixtureSongs == nil else { return }
             albumsLoading = true
@@ -297,7 +331,82 @@ struct ArtistView: View {
         }
     }
 
-    /// Albums + EP & singles, shown right under the hot
+    /// Latest release as one wide glass card under the
+    /// hero: cover, date, title, track count, and a plus
+    /// that favourites the album. Only from real album
+    /// search results with a publish date — grouped
+    /// fallbacks have neither a date nor a full count.
+    private var latestAlbumCard: AnyView? {
+        guard let album = DetailCatalog.latestAlbum(albums)
+        else { return nil }
+        let isFavourite = library.isFavouriteAlbum(album.id)
+        return AnyView(
+            HStack(spacing: 16) {
+                NavigationLink {
+                    AlbumView(album: album)
+                } label: {
+                    HStack(spacing: 16) {
+                        CoverImage(cover: album.cover)
+                            .frame(width: 92, height: 92)
+                            .clipped()
+                            .clipShape(RoundedRectangle(
+                                cornerRadius: 12, style: .continuous))
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let date = DetailCatalog
+                                .releaseDateText(album) {
+                                Text(date)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(album.name)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            if let count = DetailCatalog
+                                .trackCount(detail: album.detail),
+                               count > 0 {
+                                Text("\(count) 首歌曲")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SodaPressButtonStyle())
+                Button {
+                    library.toggleFavouriteAlbum(album)
+                } label: {
+                    Image(systemName: isFavourite
+                          ? "checkmark" : "plus")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .background(Color.primary.opacity(0.08),
+                                    in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SodaPressButtonStyle())
+                .accessibilityLabel(isFavourite
+                    ? "取消收藏专辑 \(album.name)"
+                    : "收藏专辑 \(album.name)")
+            }
+            .padding(14)
+            .background(.ultraThinMaterial,
+                        in: RoundedRectangle(cornerRadius: 26,
+                                             style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 26,
+                                      style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08),
+                              lineWidth: SodaElevation.hairline))
+            .padding(.horizontal, SodaLayout.inset)
+            .accessibilityElement(children: .contain)
+        )
+    }
+
+    /// Albums + EP & singles, shown under the ranking
     /// singles. Album search settled empty means the shelves
     /// group out of the loaded songs instead; while the
     /// search is still running nothing shows, so a grouped

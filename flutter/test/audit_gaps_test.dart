@@ -92,11 +92,11 @@ void main() {
       ),
     ));
     await tester.pump();
-    expect(find.text('关注'), findsOneWidget);
-    expect(find.text('分享'), findsOneWidget);
-    await tester.tap(find.text('关注'));
+    expect(find.byTooltip('关注歌手'), findsOneWidget);
+    expect(find.byTooltip('分享'), findsOneWidget);
+    await tester.tap(find.byTooltip('关注歌手'));
     await tester.pump();
-    expect(find.text('已关注'), findsOneWidget);
+    expect(find.byTooltip('取消关注'), findsOneWidget);
     expect(store.isFavoriteArtist(artist), isTrue);
     await finish(tester);
   });

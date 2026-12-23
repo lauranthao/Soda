@@ -591,6 +591,16 @@ struct SongListView: View {
     /// the shelves goes away. Searching / sorting still
     /// covers every song. Off everywhere else.
     var featuredExpandsToAll = false
+    /// Artist page layout: portrait hero with the name and
+    /// info / play / favourite circles, the latest-album
+    /// card under it, then the song ranking, then the
+    /// album / EP shelves in `trailing`.
+    var artistStyle = false
+    /// Card between the hero and the featured section
+    /// (artist page latest album). Hidden while searching.
+    var preFeatured: AnyView? = nil
+    /// Motion-art loop for the hero (artist pages).
+    var heroMotionURL: String? = nil
 
     private var isOwnPlaylist: Bool {
         if case .playlist = live { return true }
@@ -636,11 +646,17 @@ struct SongListView: View {
                 List {
                     Section {
                         DetailHero(cover: cover ?? liveSongs.first?.cover, title: displayTitle,
-                                   subtitle: subtitle,
-                                   metadata: metadataLine
+                                   subtitle: artistStyle ? nil : subtitle,
+                                   metadata: artistStyle ? nil
+                                       : metadataLine
                                        ?? "\(liveSongs.count) 首歌曲\(totalDurationText)",
                                    circular: circular,
+                                   artistStyle: artistStyle,
+                                   motionURL: heroMotionURL,
                                    onSubtitleTap: onSubtitleTap) {
+                            if artistStyle {
+                                artistHeroActions
+                            } else {
                             // Play / shuffle / favourite share one
                             // row: a third stacked capsule pushed
                             // the first song below the fold.
@@ -668,12 +684,14 @@ struct SongListView: View {
                                     .accessibilityAddTraits(favourite.isOn ? [.isSelected] : [])
                                 }
                             }
+                            }
                         }
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets())
                     }
                     .listRowBackground(Color.clear)
-                    if let intro, !intro.isEmpty, !isFiltering {
+                    if let intro, !intro.isEmpty, !isFiltering,
+                        !artistStyle || introExpanded {
                         Section {
                             VStack(alignment: .leading, spacing: SodaSpacing.sm) {
                                 SodaSectionHeader(title: "简介")
@@ -705,8 +723,8 @@ struct SongListView: View {
                     // Search/sort earns its row only on long
                     // lists; on an album tracklist it is clutter
                     // between the hero and the first track.
-                    if liveSongs.count >= 12 || showSearch
-                        || !query.isEmpty {
+                    if (liveSongs.count >= 12 && !artistStyle)
+                        || showSearch || !query.isEmpty {
                         Section {
                             searchSortBar
                                 .listRowSeparator(.hidden)
@@ -735,8 +753,20 @@ struct SongListView: View {
                         }
                         .listRowBackground(Color.clear)
                     }
+                    if !isFiltering, let preFeatured {
+                        Section {
+                            preFeatured
+                                .listRowSeparator(.hidden)
+                                .listRowInsets(EdgeInsets(top: SodaSpacing.lg, leading: 0,
+                                                          bottom: 0, trailing: 0))
+                        }
+                        .listRowBackground(Color.clear)
+                    }
                     if !isFiltering, let featuredTitle, !featuredSongs.isEmpty {
                         Section {
+                            if artistStyle {
+                                rankingHeader
+                            } else {
                             SodaSectionHeader(
                                 title: featuredTitle,
                                 subtitle: "点一首直接播放",
@@ -752,6 +782,7 @@ struct SongListView: View {
                                     ? "全部歌曲" : nil,
                                 action: featuredExpandsToAll
                                     ? { showAllSongs = true } : nil)
+                            }
                                 .listRowSeparator(.hidden)
                                 .listRowInsets(EdgeInsets(top: SodaSpacing.lg, leading: SodaLayout.inset,
                                                           bottom: SodaSpacing.sm, trailing: SodaLayout.inset))
@@ -764,7 +795,12 @@ struct SongListView: View {
                                 SongRow(song: song,
                                         list: featuredExpandsToAll
                                             ? liveSongs : featuredSongs,
-                                        index: i + 1)
+                                        index: artistStyle ? nil : i + 1,
+                                        subtitleOverride: artistStyle
+                                            ? (song.album.isEmpty
+                                               ? song.artist : song.album)
+                                            : nil,
+                                        ellipsisMenu: artistStyle)
                             }
                             if featuredExpandsToAll,
                                DetailCatalog.hasSongsBeyondHotSingles(
@@ -871,7 +907,7 @@ struct SongListView: View {
         .navigationTitle(displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if liveSongs.count < 12 {
+            if liveSongs.count < 12 || artistStyle {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -916,6 +952,16 @@ struct SongListView: View {
                             library.addPlaylist(name: displayTitle, songs: liveSongs)
                             message = "整张专辑已收藏到我的歌单"
                         } label: { Label("收藏整张专辑到歌单", systemImage: "heart") }
+                    }
+                    if artistStyle {
+                        Button {
+                            player.shuffle = true
+                            if let song = liveSongs.randomElement() {
+                                player.play(song, in: liveSongs)
+                            }
+                        } label: {
+                            Label("随机播放", systemImage: "shuffle")
+                        }
                     }
                     Button { batchDownload() } label: {
                         Label(downloading ? "下载中 \(downloadDone)/\(downloadTotal) · \(downloadTotal > 0 ? Int(Double(downloadDone) / Double(downloadTotal) * 100) : 0)%" : "批量下载全部",
@@ -963,6 +1009,99 @@ struct SongListView: View {
                          subtitle: displayTitle,
                          circular: circular)
         }
+    }
+
+    /// Artist hero actions: info, the big white play
+    /// circle, favourite — centred under the name.
+    private var artistHeroActions: some View {
+        let playingHere = player.isPlaying
+            && player.current != nil
+            && liveSongs.contains { $0.id == player.current?.id }
+        return HStack(spacing: 26) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    introExpanded.toggle()
+                }
+            } label: {
+                Image(systemName: "info")
+                    .font(.title3.weight(.medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(
+                        .white.opacity(0.35),
+                        lineWidth: SodaElevation.hairline))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(SodaPressButtonStyle())
+            .accessibilityLabel(introExpanded ? "收起简介" : "歌手简介")
+            Button {
+                if playingHere {
+                    player.toggle()
+                } else if let first = liveSongs.first {
+                    player.shuffle = false
+                    player.play(first, in: liveSongs)
+                }
+            } label: {
+                Image(systemName: playingHere ? "pause.fill" : "play.fill")
+                    .font(.system(size: 32, weight: .semibold))
+                    .foregroundStyle(.black.opacity(0.82))
+                    .offset(x: playingHere ? 0 : 3)
+                    .frame(width: 80, height: 80)
+                    .background(Color.white, in: Circle())
+                    .shadow(color: .black.opacity(0.25),
+                            radius: 16, y: 6)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(SodaPressButtonStyle())
+            .accessibilityLabel(playingHere ? "暂停" : "播放全部")
+            if let favourite {
+                Button(action: favourite.toggle) {
+                    Image(systemName: favourite.isOn
+                          ? "star.fill" : "star")
+                        .font(.title3.weight(.medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 56, height: 56)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(
+                            .white.opacity(0.35),
+                            lineWidth: SodaElevation.hairline))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SodaPressButtonStyle())
+                .accessibilityLabel(favourite.label)
+                .accessibilityAddTraits(favourite.isOn ? [.isSelected] : [])
+            } else {
+                Color.clear.frame(width: 56, height: 56)
+            }
+        }
+    }
+
+    /// "歌曲排行 >" header: tapping it opens every song on
+    /// its own page, same as the row closing the section.
+    private var rankingHeader: some View {
+        Button {
+            if DetailCatalog.hasSongsBeyondHotSingles(
+                total: liveSongs.count,
+                featured: featuredSongs.count) {
+                showAllSongs = true
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(featuredTitle ?? "歌曲排行")
+                    .font(.title2.weight(.bold))
+                    .tracking(-0.5)
+                    .foregroundStyle(.primary)
+                Image(systemName: "chevron.right")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .frame(minHeight: SodaLayout.touchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("歌曲排行，打开全部歌曲")
     }
 
     /// The "全部歌曲" row closing the hot-singles section:

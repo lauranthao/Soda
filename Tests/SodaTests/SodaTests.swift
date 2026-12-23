@@ -1789,6 +1789,51 @@ final class Soda60DetailTests: XCTestCase {
             [], featuredCount: 0).isEmpty)
     }
 
+    func testDetailCatalogLatestAlbumByPublishTime() {
+        let old = AlbumHit(id: "1", name: "旧专辑", artist: "歌手",
+                           cover: nil, detail: "10 首",
+                           publishTime: 1_000_000_000_000)
+        let new = AlbumHit(id: "2", name: "新专辑", artist: "歌手",
+                           cover: nil, detail: "30 首",
+                           publishTime: 1_800_000_000_000)
+        let undated = AlbumHit(id: "3", name: "无日期", artist: "歌手",
+                               cover: nil, detail: "5 首")
+        XCTAssertEqual(
+            DetailCatalog.latestAlbum([old, undated, new])?.id, "2")
+        // No dates at all: no honest latest to feature.
+        XCTAssertNil(DetailCatalog.latestAlbum([undated]))
+        XCTAssertNil(DetailCatalog.latestAlbum([]))
+        XCTAssertNotNil(DetailCatalog.releaseDateText(new))
+        XCTAssertNil(DetailCatalog.releaseDateText(undated))
+    }
+
+    func testAppleArtistArtworkParse() {
+        let parsed = AppleArtistArtwork.parse(attributes: [
+            "name": "歌手",
+            "artwork": ["url": "https://img.example/a/{w}x{h}bb.jpg"],
+            "editorialArtwork": [
+                "centeredFullscreenBackground": [
+                    "url": "https://img.example/tall/{w}x{h}sr.jpg"],
+            ],
+            "editorialVideo": [
+                "motionArtistSquare1x1": [
+                    "video": "https://video.example/square.m3u8"],
+                "motionArtistFullscreen16x9": [
+                    "video": "https://video.example/wide.m3u8"],
+            ],
+        ])
+        XCTAssertEqual(parsed?.videoURL,
+                       "https://video.example/square.m3u8")
+        XCTAssertEqual(parsed?.imageURL,
+                       "https://img.example/tall/1200x1200sr.jpg")
+        // Still only, and nothing at all.
+        XCTAssertEqual(
+            AppleArtistArtwork.parse(attributes: [
+                "artwork": ["url": "https://img.example/a/{w}x{h}bb.jpg"],
+            ])?.imageURL, "https://img.example/a/1200x1200bb.jpg")
+        XCTAssertNil(AppleArtistArtwork.parse(attributes: [:]))
+    }
+
     func testDetailCatalogGroupedAlbumsMarkedLocal() {
         let songs = [
             song("甲", "歌手", album: "专辑", handle: "1"),

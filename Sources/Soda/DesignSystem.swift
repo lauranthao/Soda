@@ -164,6 +164,14 @@ struct DetailHero<Actions: View>: View {
     var subtitle: String? = nil
     var metadata: String? = nil
     var circular = false
+    /// Artist page: portrait fills the hero, the name sits
+    /// large and centred over its lower fade, and the
+    /// actions are the info / play / favourite circles.
+    /// No round avatar, no subtitle or count line.
+    var artistStyle = false
+    /// Motion-art HLS loop over the still artwork (artist
+    /// pages with dynamic artwork). Nil keeps the still.
+    var motionURL: String? = nil
     /// When set, the subtitle is a button (album page: tap the
     /// artist name to open the artist page).
     var onSubtitleTap: (() -> Void)? = nil
@@ -172,7 +180,9 @@ struct DetailHero<Actions: View>: View {
         min(UIScreen.main.bounds.width, 520)
 
     private var heroHeight: CGFloat {
-        min(max(availableWidth * 1.26, 480), 560)
+        artistStyle
+            ? min(max(availableWidth * 1.42, 540), 640)
+            : min(max(availableWidth * 1.26, 480), 560)
     }
     private var titleShadow: Color {
         sodaPalette.isDark ? .black.opacity(0.65) : .white.opacity(0.8)
@@ -186,8 +196,26 @@ struct DetailHero<Actions: View>: View {
                 .equatable()
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
+            if let motionURL {
+                ArtistMotionView(urlString: motionURL)
+                    .frame(width: availableWidth, height: heroHeight)
+                    .clipped()
+                    .mask {
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black, location: 0.68),
+                                .init(color: .black.opacity(0.62),
+                                      location: 0.85),
+                                .init(color: .clear, location: 1),
+                            ],
+                            startPoint: .top, endPoint: .bottom)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
             VStack(spacing: 0) {
-                if circular {
+                if circular && !artistStyle {
                     // Artist pages keep a real round portrait
                     // over the full-bleed backdrop.
                     CoverImage(cover: cover, large: true)
@@ -201,13 +229,18 @@ struct DetailHero<Actions: View>: View {
                         .accessibilityHidden(true)
                 }
                 Text(title)
-                    .font(.system(size: 28, weight: .bold))
+                    .font(.system(size: artistStyle ? 40 : 28,
+                                  weight: .bold))
                     .tracking(-0.6)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .minimumScaleFactor(0.8)
-                    .shadow(color: titleShadow, radius: 8, y: 2)
+                    .foregroundStyle(artistStyle ? Color.white
+                                     : Color.primary)
+                    .shadow(color: artistStyle
+                            ? .black.opacity(0.45) : titleShadow,
+                            radius: 8, y: 2)
                     .accessibilityAddTraits(.isHeader)
                     .padding(.top, circular ? 16 : 24)
                     .padding(.horizontal, SodaLayout.inset)
@@ -275,6 +308,81 @@ struct DetailHero<Actions: View>: View {
                     }
             }
         }
+    }
+}
+
+/// Silent looping motion artwork. Pauses off-screen and
+/// under Reduce Motion; the still artwork underneath
+/// shows until the first frame lands and whenever the
+/// stream fails.
+struct ArtistMotionView: View {
+    let urlString: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var player: AVPlayer?
+    @State private var endObserver: NSObjectProtocol?
+    var body: some View {
+        Group {
+            if let player {
+                ArtistMotionPlayerLayer(player: player)
+            } else {
+                Color.clear
+            }
+        }
+        .onAppear { start() }
+        .onDisappear { stop() }
+        .onChange(of: reduceMotion) { _ in
+            if reduceMotion { player?.pause() } else { player?.play() }
+        }
+    }
+    private func start() {
+        guard player == nil, let url = URL(string: urlString)
+        else { return }
+        let item = AVPlayerItem(url: url)
+        let av = AVPlayer(playerItem: item)
+        av.isMuted = true
+        av.actionAtItemEnd = .none
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item, queue: .main) { _ in
+            av.seek(to: .zero)
+            av.play()
+        }
+        player = av
+        if !reduceMotion { av.play() }
+    }
+    private func stop() {
+        player?.pause()
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        player = nil
+    }
+}
+
+private struct ArtistMotionPlayerLayer: UIViewRepresentable {
+    let player: AVPlayer
+    final class LayerView: UIView {
+        let playerLayer = AVPlayerLayer()
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .clear
+            playerLayer.videoGravity = .resizeAspectFill
+            layer.addSublayer(playerLayer)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            playerLayer.frame = bounds
+        }
+    }
+    func makeUIView(context: Context) -> LayerView {
+        let view = LayerView()
+        view.playerLayer.player = player
+        return view
+    }
+    func updateUIView(_ view: LayerView, context: Context) {
+        view.playerLayer.player = player
     }
 }
 
@@ -985,7 +1093,7 @@ struct SodaArtwork: View {
                     cornerRadius: SodaLayout.artworkRadius(forSize: size),
                     style: .continuous)))
             .overlay {
-                if circular {
+                if circular && !artistStyle {
                     Circle().strokeBorder(Color.primary.opacity(0.08),
                                           lineWidth: SodaElevation.hairline)
                 } else {

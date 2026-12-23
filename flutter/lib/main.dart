@@ -16,6 +16,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player/video_player.dart';
 
 // ---------------------------------------------------------------------------
 // Soda for Android + Windows. Interface follows the iOS build: 12 themes
@@ -36,7 +37,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 162;
+const sodaBuild = 163;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -3193,7 +3194,7 @@ class PlayerCtl extends ChangeNotifier {
             : null,
         artUri: (song.cover == null || song.cover!.isEmpty)
             ? null
-            : Uri.tryParse(song.cover!),
+            : Uri.tryParse(sodaCoverUrl(song.cover)!),
       );
       if (crossfade) {
         await _rampVolume(_effectiveVolume, 0, ticket, song);
@@ -3937,6 +3938,18 @@ class Glass extends StatelessWidget {
   }
 }
 
+/// Cover CDNs still hand out plain-http artwork URLs.
+/// Android blocks cleartext by default, so those covers
+/// silently never loaded there while https ones did.
+/// Upgrade at display time so stored songs heal too.
+String? sodaCoverUrl(String? url) {
+  if (url == null || url.isEmpty) return url;
+  if (url.startsWith('http://')) {
+    return 'https://${url.substring('http://'.length)}';
+  }
+  return url;
+}
+
 class Cover extends StatelessWidget {
   const Cover({super.key, this.url, this.size = 52, this.radius});
   final String? url;
@@ -3998,8 +4011,8 @@ class Cover extends StatelessWidget {
               AnimatedSwitcher(
                 duration: SodaMotion.of(context, SodaMotion.standard),
                 child: Image.network(
-                  url!,
-                  key: ValueKey(url),
+                  sodaCoverUrl(url)!,
+                  key: ValueKey(sodaCoverUrl(url)),
                   fit: BoxFit.cover,
                   cacheWidth: (size * MediaQuery.devicePixelRatioOf(context))
                       .round()
@@ -4048,6 +4061,7 @@ class SongRow extends StatelessWidget {
     this.outerInset = 10,
     this.index,
     this.equalizerPlaying = true,
+    this.subtitleOverride,
   });
   final Song song;
   final VoidCallback onTap;
@@ -4070,6 +4084,10 @@ class SongRow extends StatelessWidget {
   /// Whether the playing row's equalizer actually animates;
   /// a paused current song keeps its highlight, bars at rest.
   final bool equalizerPlaying;
+
+  /// Artist ranking rows name the album under the title
+  /// instead of repeating the artist.
+  final String? subtitleOverride;
 
   @override
   Widget build(BuildContext context) {
@@ -4143,7 +4161,7 @@ class SongRow extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      song.artist,
+                      subtitleOverride ?? song.artist,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -5147,7 +5165,7 @@ class _ShellState extends State<Shell> {
   bool _backupCheckDone = false;
 
   /// Monthly backup reminder: the export entry lives on the
-  /// 我的 tab (index 4 in the Soda 5.0 order), so that is
+  /// 设置 tab (index 4 in the Soda 5.0 order), so that is
   /// where the reminder sends the user.
   Future<void> _remindBackup() async {
     if (_backupCheckDone || !mounted) return;
@@ -5158,7 +5176,7 @@ class _ShellState extends State<Shell> {
       builder: (context) => AlertDialog(
         title: const Text('该备份歌单了'),
         content: const Text(
-            '已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在我的 → 通用里导出。'),
+            '已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在设置 → 通用里导出。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -5166,7 +5184,7 @@ class _ShellState extends State<Shell> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('去我的导出'),
+            child: const Text('去设置导出'),
           ),
         ],
       ),
@@ -7380,8 +7398,8 @@ class _SettingsPageState extends State<SettingsPage> {
           padding: const EdgeInsets.only(top: SodaLayout.sm),
           children: [
             const PageHeader(
-              eyebrow: 'Soda · Mine',
-              title: '我的',
+              eyebrow: 'Soda · Settings',
+              title: '设置',
               subtitle: '设置、音质、播放、外观和数据都在这里。',
             ),
             const SizedBox(height: SodaLayout.lg),

@@ -782,13 +782,13 @@ class SodaNavDestination {
 }
 
 /// Soda 5.0 tab order, shared by the bottom capsule and the side
-/// nav: search, roam, Soda home, library, mine.
+/// nav: search, roam, Soda home, library, settings.
 const sodaNavDestinations = <SodaNavDestination>[
   SodaNavDestination(CupertinoIcons.search, '搜索'),
   SodaNavDestination(CupertinoIcons.dot_radiowaves_left_right, '漫游'),
-  SodaNavDestination(CupertinoIcons.music_note, 'Soda'),
-  SodaNavDestination(CupertinoIcons.music_note_list, '资料库'),
-  SodaNavDestination(CupertinoIcons.person_crop_circle, '我的'),
+  SodaNavDestination(CupertinoIcons.square_grid_2x2, 'Soda'),
+  SodaNavDestination(CupertinoIcons.rectangle_stack, '资料库'),
+  SodaNavDestination(CupertinoIcons.gear, '设置'),
 ];
 
 /// Wide-window side navigation: brand mark, destinations with a sliding
