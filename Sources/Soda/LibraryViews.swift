@@ -762,27 +762,9 @@ struct SongListView: View {
                         }
                         .listRowBackground(Color.clear)
                     }
-                    if !isFiltering, let featuredTitle, !featuredSongs.isEmpty {
+                    if !isFiltering, featuredTitle != nil, !featuredSongs.isEmpty {
                         Section {
-                            if artistStyle {
-                                rankingHeader
-                            } else {
-                            SodaSectionHeader(
-                                title: featuredTitle,
-                                subtitle: "点一首直接播放",
-                                // Same entry in the header, so
-                                // opening every song never means
-                                // scrolling past the hot singles
-                                // first.
-                                actionTitle: featuredExpandsToAll
-                                    && DetailCatalog
-                                        .hasSongsBeyondHotSingles(
-                                            total: liveSongs.count,
-                                            featured: featuredSongs.count)
-                                    ? "全部歌曲" : nil,
-                                action: featuredExpandsToAll
-                                    ? { showAllSongs = true } : nil)
-                            }
+                            featuredHeader
                                 .listRowSeparator(.hidden)
                                 .listRowInsets(EdgeInsets(top: SodaSpacing.lg, leading: SodaLayout.inset,
                                                           bottom: SodaSpacing.sm, trailing: SodaLayout.inset))
@@ -1074,6 +1056,30 @@ struct SongListView: View {
             } else {
                 Color.clear.frame(width: 56, height: 56)
             }
+        }
+    }
+
+    /// Featured section header. Kept as its own builder
+    /// property: a modifier chained after an if/else inside
+    /// the list builder does not type-check.
+    @ViewBuilder
+    private var featuredHeader: some View {
+        if artistStyle {
+            rankingHeader
+        } else {
+            SodaSectionHeader(
+                title: featuredTitle ?? "歌曲排行",
+                subtitle: "点一首直接播放",
+                // Same entry in the header, so opening every
+                // song never means scrolling past the hot
+                // singles first.
+                actionTitle: featuredExpandsToAll
+                    && DetailCatalog.hasSongsBeyondHotSingles(
+                        total: liveSongs.count,
+                        featured: featuredSongs.count)
+                    ? "全部歌曲" : nil,
+                action: featuredExpandsToAll
+                    ? { showAllSongs = true } : nil)
         }
     }
 
@@ -1369,7 +1375,7 @@ struct FavouriteAlbumsView: View {
                         .listRowBackground(Color.clear)
                     }
                     .onDelete { offsets in
-                        let albums = offsets.map { library.favouriteAlbums[$0] }
+                        let albums: [AlbumHit] = offsets.map { library.favouriteAlbums[$0] }
                         albums.forEach { library.toggleFavouriteAlbum($0) }
                     }
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)

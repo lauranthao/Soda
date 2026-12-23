@@ -412,10 +412,10 @@ struct ArtistView: View {
     /// search is still running nothing shows, so a grouped
     /// guess never swaps out under the reader.
     private var albumSections: AnyView? {
-        let shelfAlbums = albums.isEmpty && !albumsLoading
+        let shelfAlbums: [AlbumHit] = albums.isEmpty && !albumsLoading
             ? DetailCatalog.groupedAlbums(songs: songs) : albums
-        let full = shelfAlbums.filter { !DetailCatalog.isEPOrSingle($0) }
-        let ep = shelfAlbums.filter { DetailCatalog.isEPOrSingle($0) }
+        let full: [AlbumHit] = shelfAlbums.filter { !DetailCatalog.isEPOrSingle($0) }
+        let ep: [AlbumHit] = shelfAlbums.filter { DetailCatalog.isEPOrSingle($0) }
         guard !full.isEmpty || !ep.isEmpty else { return nil }
         return AnyView(
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
