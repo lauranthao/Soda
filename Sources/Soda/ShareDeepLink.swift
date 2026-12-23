@@ -15,7 +15,14 @@ struct SodaSharePayload: Identifiable {
     var fields: [String: Any] = [:]
     var id: String { kind + ":" + title }
 
-    static let siteBase = "https://lauranthao.github.io/Soda/share.html"
+    // Not github.io: WeChat blocks that domain outright
+    // ("已停止访问该网页", seen 2026-12-24). The share page
+    // is served from the repo through a static CDN mirror,
+    // with a second mirror in the share text as backup.
+    static let siteBase =
+        "https://cdn.statically.io/gh/lauranthao/Soda/main/docs/share.html"
+    static let backupBase =
+        "https://raw.githack.com/lauranthao/Soda/main/docs/share.html"
 
     var encoded: String {
         var dict: [String: Any] = [
@@ -33,14 +40,18 @@ struct SodaSharePayload: Identifiable {
             .replacingOccurrences(of: "=", with: "")
     }
     var webURL: URL {
-        URL(string: "\(Self.siteBase)?d=\(encoded)")!
+        URL(string: "\(Self.siteBase)?d=\(encoded)&v=167")!
     }
     var appURL: URL {
         URL(string: "soda://share/d/\(encoded)")!
     }
+    var backupURL: URL {
+        URL(string: "\(Self.backupBase)?d=\(encoded)&v=167")!
+    }
     var text: String {
         let head = subtitle.isEmpty ? title : "\(title) · \(subtitle)"
         return "\(head)\n在 Soda 打开：\(webURL.absoluteString)"
+            + "\n打不开用备用：\(backupURL.absoluteString)"
     }
 
     static func lineCode(_ platform: Platform) -> Int {

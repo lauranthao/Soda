@@ -38,7 +38,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 166;
+const sodaBuild = 167;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -4206,6 +4206,23 @@ class SongRow extends StatelessWidget {
                     ),
                   ),
                 ),
+              // Visible share entry on every song row, like
+              // the iOS ellipsis menu.
+              SizedBox(
+                width: 36,
+                height: SodaLayout.touchTarget,
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  tooltip: '分享歌曲',
+                  onPressed: () =>
+                      shareSodaPayload(SodaSharePayload.song(song)),
+                  icon: Icon(
+                    CupertinoIcons.share,
+                    size: 19,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
             ],
           ),
         ),

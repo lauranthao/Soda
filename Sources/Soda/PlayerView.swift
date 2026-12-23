@@ -3113,6 +3113,9 @@ struct PlayerView: View {
             Button { library.toggleLike(song) } label: {
                 Label(library.isLiked(song) ? "取消喜欢" : "我喜欢", systemImage: "heart")
             }
+            Button { SodaShare.present(.song(song)) } label: {
+                Label("分享歌曲", systemImage: "square.and.arrow.up")
+            }
             Menu {
                 ForEach(Quality.allCases) { q in
                     Button { player.setQuality(q) } label: {

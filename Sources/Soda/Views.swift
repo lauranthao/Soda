@@ -619,6 +619,19 @@ struct SongRow: View {
                                isActive: library.isLiked(song)) {
                     library.toggleLike(song)
                 }
+                // Visible entry to the same actions as the
+                // long-press menu (share song included):
+                // long press alone is undiscoverable.
+                Menu {
+                    rowMenuItems
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("\(song.name) 的更多操作")
             }
         }
         .frame(minHeight: SodaLayout.rowHeight)
