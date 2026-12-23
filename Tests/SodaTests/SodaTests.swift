@@ -2176,6 +2176,23 @@ final class SodaGapFillTests: XCTestCase {
         XCTAssertTrue(SodaDragMetrics.shouldExpand(
             translation: -10, predicted: -73))
     }
+
+    func testDragProgressScaleAndRubberBand() {
+        XCTAssertEqual(SodaMotion.dragProgress(offset: 0,
+                                               pageLength: 800), 0)
+        XCTAssertEqual(SodaMotion.dragProgress(offset: 400,
+                                               pageLength: 800), 0.5)
+        XCTAssertEqual(SodaMotion.dragProgress(offset: 1600,
+                                               pageLength: 800), 1)
+        XCTAssertEqual(SodaMotion.dragScale(progress: 0), 1)
+        XCTAssertEqual(SodaMotion.dragScale(progress: 1), 0.94,
+                       accuracy: 0.001)
+        XCTAssertEqual(SodaMotion.dragCornerRadius(progress: 1), 28)
+        // Rubber band resists and keeps the sign.
+        XCTAssertLessThan(SodaMotion.rubberBand(56, limit: 56), 56)
+        XCTAssertGreaterThan(SodaMotion.rubberBand(-56, limit: 56), -56)
+        XCTAssertEqual(SodaMotion.rubberBand(0, limit: 56), 0)
+    }
 }
 
 final class ShareDeepLinkTests: XCTestCase {

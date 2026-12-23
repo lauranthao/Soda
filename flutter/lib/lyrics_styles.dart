@@ -1009,7 +1009,9 @@ class _LyricsViewState extends State<LyricsView> {
             final fontSize = _fontSize(constraints.maxWidth, style);
             final gap = style.rowSpacing * fontSize / 36;
             // Top/bottom fade mask, like the iOS viewport mask.
-            return ShaderMask(
+            return Stack(
+              children: [
+                ShaderMask(
               shaderCallback: (rect) => const LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
@@ -1035,6 +1037,23 @@ class _LyricsViewState extends State<LyricsView> {
                       _line(context, i, current, fontSize, gap),
                 ),
               ),
+                ),
+                if (_browsing)
+                  Positioned(
+                    right: 16,
+                    bottom: 16,
+                    child: FilledButton.tonalIcon(
+                      onPressed: () {
+                        _resumeTimer?.cancel();
+                        setState(() => _follow = true);
+                        _scrollTo(widget.player.lyricIndex);
+                      },
+                      icon: const Icon(CupertinoIcons.location_fill,
+                          size: 14),
+                      label: const Text('回到当前歌词'),
+                    ),
+                  ),
+              ],
             );
           },
         );

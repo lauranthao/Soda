@@ -411,6 +411,7 @@ struct PlayerView: View {
     /// Downward drag offset while closing, following the
     /// finger like HAoMusic; springs back under threshold.
     @State private var dismissOffset: CGFloat = 0
+    @State private var dismissOffsetX: CGFloat = 0
     @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
     @State private var showPoster = false
@@ -476,7 +477,15 @@ struct PlayerView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .offset(y: dismissOffset)
+            .scaleEffect(SodaMotion.dragScale(progress: dismissProgress(
+                width: geo.size.width, height: geo.size.height)))
+            .clipShape(RoundedRectangle(
+                cornerRadius: SodaMotion.dragCornerRadius(
+                    progress: dismissProgress(
+                        width: geo.size.width,
+                        height: geo.size.height)),
+                style: .continuous))
+            .offset(x: dismissOffsetX, y: dismissOffset)
             .overlay(alignment: .top) {
                 Capsule()
                     .fill(.white.opacity(0.45))
@@ -913,6 +922,14 @@ struct PlayerView: View {
         .foregroundStyle(.white)
     }
 
+    private func dismissProgress(width: CGFloat,
+                                 height: CGFloat) -> CGFloat {
+        max(SodaMotion.dragProgress(offset: dismissOffset,
+                                    pageLength: height),
+            SodaMotion.dragProgress(offset: dismissOffsetX,
+                                    pageLength: width))
+    }
+
     private func dismissDrag(pageHeight: CGFloat = 0,
                              excludedBottomHeight: CGFloat = 0,
                              allowDown: Bool = true) -> some Gesture {
@@ -928,24 +945,35 @@ struct PlayerView: View {
                 }
                 let w = value.translation.width
                 let h = value.translation.height
-                // Follow the finger only on a downward drag;
-                // sideways and upward drags keep their own
-                // meaning (panels, lyrics).
-                dismissOffset = h > 0 && h > abs(w) ? h : 0
+                // Follow the finger on the dominant axis:
+                // down closes, right closes, and reversing
+                // mid-drag walks the page back with the
+                // finger instead of snapping on release.
+                if h > 0 && h > abs(w) {
+                    dismissOffset = h
+                    dismissOffsetX = 0
+                } else if w > 0 && w > abs(h) * 1.5 {
+                    dismissOffsetX = w
+                    dismissOffset = 0
+                    dismissOffsetX = 0
+                } else {
+                    dismissOffset = 0
+                    dismissOffsetX = 0
+                }
             }
             .onEnded { value in
             // A drag that started on the progress bar is a scrub,
             // however far right it travelled. The end timestamp
             // covers the case where the scrubber reports its end
             // before this gesture does.
-            if scrubGestureActive { dismissOffset = 0; return }
+            if scrubGestureActive { dismissOffset = 0; dismissOffsetX = 0; return }
             if let endedAt = scrubGestureEndedAt,
                Date().timeIntervalSince(endedAt) < 0.6 {
-                dismissOffset = 0; return
+                dismissOffset = 0; dismissOffsetX = 0; return
             }
             if excludedBottomHeight > 0, pageHeight > 0,
                value.startLocation.y >= pageHeight - excludedBottomHeight {
-                dismissOffset = 0; return
+                dismissOffset = 0; dismissOffsetX = 0; return
             }
             let w = value.translation.width, h = value.translation.height
             // Swipe down or swipe right (rightward-dominant) closes
@@ -963,6 +991,7 @@ struct PlayerView: View {
                 withAnimation(.spring(response: 0.38,
                                       dampingFraction: 0.86)) {
                     dismissOffset = 0
+                    dismissOffsetX = 0
                 }
             }
             }
@@ -1110,15 +1139,43 @@ struct PlayerView: View {
                 .environment(\.editMode, .constant(.active))
                 .frame(maxHeight: .infinity)
             } else {
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(player.queue.enumerated()),
-                                id: \.offset) { _, song in
-                            queueRow(song, accent: accent)
-                        }
+                // Long-press drag reorders without entering
+                // edit mode, and rows swipe for next/delete,
+                // like the system queue. The move writes the
+                // real queue, never a display copy.
+                List {
+                    ForEach(Array(player.queue.enumerated()),
+                            id: \.offset) { index, song in
+                        queueRow(song, accent: accent)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .swipeActions(edge: .trailing,
+                                          allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    if song.id == player.current?.id {
+                                        queueMessage = "正在播放的歌曲不能从队列删除，先切到下一首再删。"
+                                    }
+                                    player.removeFromQueue(
+                                        at: IndexSet([index]))
+                                } label: {
+                                    Label("移出队列",
+                                          systemImage: "trash")
+                                }
+                                Button {
+                                    player.playNext(song)
+                                } label: {
+                                    Label("下一首播放",
+                                          systemImage: "text.line.first.and.arrowtriangle.forward")
+                                }
+                                .tint(accent)
+                            }
                     }
-                    .padding(.bottom, 16)
+                    .onMove { player.moveQueue(from: $0, to: $1) }
                 }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .frame(maxHeight: .infinity)
             }
         }
     }

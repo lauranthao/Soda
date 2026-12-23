@@ -654,6 +654,37 @@ struct LyricsView: View {
                     seekClearTask?.cancel()
                     browsing = false
                 }
+                .overlay(alignment: .bottomTrailing) {
+                    if browsing {
+                        Button {
+                            resumeTask?.cancel()
+                            browsing = false
+                            follow(activeIndex, proxy: proxy,
+                                   animated: true)
+                        } label: {
+                            Label("回到当前歌词",
+                                  systemImage: "location.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(.ultraThinMaterial,
+                                            in: Capsule())
+                                .overlay(Capsule().strokeBorder(
+                                    .white.opacity(0.25),
+                                    lineWidth: 0.5))
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.trailing, 16)
+                        .padding(.bottom, bottomOverlayHeight + 16)
+                        .transition(.move(edge: .bottom)
+                            .combined(with: .opacity))
+                        .accessibilityLabel("回到当前播放歌词")
+                    }
+                }
+                .animation(reduceMotion ? nil
+                           : .spring(response: 0.38,
+                                     dampingFraction: 0.86),
+                           value: browsing)
             }
         }
         .sheet(item: Binding(

@@ -908,6 +908,34 @@ enum SodaMotion {
     static func pressedScale(reduceMotion: Bool, isPressed: Bool) -> CGFloat {
         isPressed && !reduceMotion ? 0.97 : 1
     }
+    /// Interactive spring for finger-driven surfaces: follows
+    /// the release velocity instead of a fixed ease, and
+    /// settles without a hard stop.
+    static func interactiveSpring(reduceMotion: Bool) -> Animation? {
+        guard !reduceMotion else { return nil }
+        return .spring(response: 0.38, dampingFraction: 0.86)
+    }
+    /// Resistance past a limit, so a drag that cannot go
+    /// further still moves a little and springs back.
+    static func rubberBand(_ value: CGFloat, limit: CGFloat) -> CGFloat {
+        guard limit > 0 else { return value }
+        let sign: CGFloat = value < 0 ? -1 : 1
+        let x = abs(value)
+        return sign * limit * x / (x + limit)
+    }
+    /// 0 at rest, 1 at a full-page drag: drives the scale,
+    /// corner radius and dimming that move with the finger.
+    static func dragProgress(offset: CGFloat,
+                             pageLength: CGFloat) -> CGFloat {
+        guard pageLength > 0 else { return 0 }
+        return min(max(offset / pageLength, 0), 1)
+    }
+    static func dragScale(progress: CGFloat) -> CGFloat {
+        1 - 0.06 * min(max(progress, 0), 1)
+    }
+    static func dragCornerRadius(progress: CGFloat) -> CGFloat {
+        28 * min(max(progress, 0), 1)
+    }
 }
 
 extension SodaLayout {
@@ -1427,6 +1455,14 @@ private struct SodaDragDismissModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .scaleEffect(SodaMotion.dragScale(
+                progress: SodaMotion.dragProgress(
+                    offset: offset, pageLength: 700)))
+            .clipShape(RoundedRectangle(
+                cornerRadius: SodaMotion.dragCornerRadius(
+                    progress: SodaMotion.dragProgress(
+                        offset: offset, pageLength: 700)),
+                style: .continuous))
             .offset(y: offset)
             .overlay(alignment: .top) {
                 Capsule()

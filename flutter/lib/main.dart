@@ -38,7 +38,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 168;
+const sodaBuild = 169;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -5578,6 +5578,9 @@ class MiniPlayer extends StatefulWidget {
 class _MiniPlayerState extends State<MiniPlayer> {
   double _dragDx = 0;
   double _dragDy = 0;
+  double _miniDx = 0;
+  double _miniDy = 0;
+  bool _miniDragging = false;
 
   Store get store => widget.store;
   PlayerCtl get player => widget.player;
@@ -5604,7 +5607,13 @@ class _MiniPlayerState extends State<MiniPlayer> {
       );
     }
 
-    return Container(
+    return AnimatedContainer(
+      duration: _miniDragging
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      transform: Matrix4.translationValues(
+          _miniDx * 0.35, _miniDy.clamp(-48.0, 8.0).toDouble(), 0),
       decoration: BoxDecoration(
         color: context.sodaPalette.mini.withValues(alpha: 0.88),
         borderRadius: BorderRadius.circular(999),
@@ -5623,27 +5632,55 @@ class _MiniPlayerState extends State<MiniPlayer> {
                       // Swipe the mini player: up opens the
                       // player page, left for next, right for
                       // previous; a plain tap still opens it.
-                      onVerticalDragStart: (_) => _dragDy = 0,
-                      onVerticalDragUpdate: (details) =>
-                          _dragDy += details.delta.dy,
+                      onVerticalDragStart: (_) => setState(() {
+                        _dragDy = 0;
+                        _miniDragging = true;
+                      }),
+                      onVerticalDragUpdate: (details) => setState(() {
+                        _dragDy += details.delta.dy;
+                        _miniDy = _dragDy;
+                      }),
                       onVerticalDragEnd: (details) {
                         if (_dragDy < -28 ||
                             (details.primaryVelocity ?? 0) < -320) {
                           open();
                         }
-                        _dragDy = 0;
+                        setState(() {
+                          _dragDy = 0;
+                          _miniDy = 0;
+                          _miniDragging = false;
+                        });
                       },
-                      onHorizontalDragStart: (_) => _dragDx = 0,
-                      onHorizontalDragUpdate: (details) =>
-                          _dragDx += details.delta.dx,
+                      onVerticalDragCancel: () => setState(() {
+                        _dragDy = 0;
+                        _miniDy = 0;
+                        _miniDragging = false;
+                      }),
+                      onHorizontalDragStart: (_) => setState(() {
+                        _dragDx = 0;
+                        _miniDragging = true;
+                      }),
+                      onHorizontalDragUpdate: (details) => setState(() {
+                        _dragDx += details.delta.dx;
+                        _miniDx = _dragDx;
+                      }),
                       onHorizontalDragEnd: (_) {
                         if (_dragDx < -48) {
                           player.next();
                         } else if (_dragDx > 48) {
                           player.previous();
                         }
-                        _dragDx = 0;
+                        setState(() {
+                          _dragDx = 0;
+                          _miniDx = 0;
+                          _miniDragging = false;
+                        });
                       },
+                      onHorizontalDragCancel: () => setState(() {
+                        _dragDx = 0;
+                        _miniDx = 0;
+                        _miniDragging = false;
+                      }),
                       child: SodaPressable(
                         radius: 999,
                         onTap: open,
@@ -8109,6 +8146,7 @@ class PlayerPage extends StatefulWidget {
 class _PlayerPageState extends State<PlayerPage> {
   bool showLyrics = false;
   double _playerDragDy = 0;
+  bool _playerDragging = false;
   bool scrubHover = false;
   double? scrubValue;
 
@@ -8291,9 +8329,23 @@ class _PlayerPageState extends State<PlayerPage> {
         (constraints.maxHeight * 0.038).clamp(10.0, 34.0).toDouble();
     final bottomPadding =
         (constraints.maxHeight * 0.02).clamp(8.0, 20.0).toDouble();
-    return Transform.translate(
-      offset: Offset(0, showLyrics ? 0 : _playerDragDy),
-      child: Center(
+    final dragProgress = showLyrics
+        ? 0.0
+        : (_playerDragDy / constraints.maxHeight)
+            .clamp(0.0, 1.0)
+            .toDouble();
+    return AnimatedContainer(
+      duration: _playerDragging
+          ? Duration.zero
+          : const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      transform: Matrix4.translationValues(
+          0, showLyrics ? 0 : _playerDragDy, 0)
+        ..scaleByDouble(1 - 0.06 * dragProgress,
+            1 - 0.06 * dragProgress, 1, 1),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(28 * dragProgress),
+        child: Center(
       child: SizedBox(
         width: width,
         child: Padding(
@@ -8304,8 +8356,12 @@ class _PlayerPageState extends State<PlayerPage> {
           // and the top bar flick still closes.
           child: GestureDetector(
             behavior: HitTestBehavior.translucent,
-            onVerticalDragStart:
-                showLyrics ? null : (_) => _playerDragDy = 0,
+            onVerticalDragStart: showLyrics
+                ? null
+                : (_) => setState(() {
+                      _playerDragDy = 0;
+                      _playerDragging = true;
+                    }),
             onVerticalDragUpdate: showLyrics
                 ? null
                 : (details) => setState(() {
@@ -8321,8 +8377,17 @@ class _PlayerPageState extends State<PlayerPage> {
                         (details.primaryVelocity ?? 0) > 700) {
                       Navigator.pop(context);
                     }
-                    setState(() => _playerDragDy = 0);
+                    setState(() {
+                      _playerDragDy = 0;
+                      _playerDragging = false;
+                    });
                   },
+            onVerticalDragCancel: showLyrics
+                ? null
+                : () => setState(() {
+                      _playerDragDy = 0;
+                      _playerDragging = false;
+                    }),
             child: Column(
             children: [
               GestureDetector(
@@ -8430,6 +8495,7 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ),
         ),
+      ),
       ),
       ),
     );
