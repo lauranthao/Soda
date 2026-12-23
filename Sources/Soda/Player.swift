@@ -6,7 +6,7 @@ import UIKit
 /// Playback clock, split out of Player: position/duration/lyric
 /// index change several times a second, and every view observing
 /// Player used to re-render on each tick (the whole TabView and
-/// every song row). Only the mini progress, scrubber and lyrics
+/// every song row). Only the scrubber and lyrics
 /// observe the clock now.
 @MainActor
 final class PlaybackClock: ObservableObject {

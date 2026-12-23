@@ -644,38 +644,6 @@ class _SodaEqualizerState extends State<SodaEqualizer>
   }
 }
 
-/// Thin animated progress line (mini player, karaoke cue).
-class SodaProgressLine extends StatelessWidget {
-  const SodaProgressLine({super.key, required this.progress, this.height = 3});
-  final double progress;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(999),
-      child: SizedBox(
-        height: height,
-        child: Stack(
-          children: [
-            Container(color: scheme.onSurface.withValues(alpha: 0.16)),
-            AnimatedFractionallySizedBox(
-              duration:
-                  SodaMotion.of(context, const Duration(milliseconds: 240)),
-              curve: Curves.linear,
-              widthFactor: progress.clamp(0.0, 1.0).toDouble(),
-              child: Container(
-                decoration: BoxDecoration(gradient: context.sodaAccentGradient),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// One loading state for every page: accent spinner over a
 /// quiet label, same size and spacing wherever a list is
 /// still arriving, instead of each page rolling its own.

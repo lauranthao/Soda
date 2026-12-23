@@ -5529,7 +5529,7 @@ class _ShellState extends State<Shell> {
 
 /// iOS MiniPlayer bar: 30 artwork radius 9, title 12 semibold,
 /// artist caption2, 44pt controls (prev/next 15 secondary, play
-/// 16 on a pale circle), progress line inset along the bottom.
+/// 16 on a pale circle).
 class MiniPlayer extends StatefulWidget {
   const MiniPlayer({super.key, required this.store, required this.player});
   final Store store;
@@ -5549,10 +5549,6 @@ class _MiniPlayerState extends State<MiniPlayer> {
   Widget build(BuildContext context) {
     final song = player.current!;
     final scheme = Theme.of(context).colorScheme;
-    final total = player.duration.inMilliseconds;
-    final progress = (total <= 0
-        ? 0.0
-        : (player.position.inMilliseconds / total).clamp(0.0, 1.0));
     void open() => Navigator.of(context).push(
           MaterialPageRoute(
             fullscreenDialog: true,
@@ -5581,7 +5577,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
         child: Stack(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 4, 6, 9),
+              padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
               child: Row(
                 children: [
                   Expanded(
@@ -5667,12 +5663,6 @@ class _MiniPlayerState extends State<MiniPlayer> {
                       color: scheme.onSurfaceVariant, label: '下一首'),
                 ],
               ),
-            ),
-            Positioned(
-              left: 14,
-              right: 14,
-              bottom: 3,
-              child: SodaProgressLine(progress: progress),
             ),
           ],
         ),

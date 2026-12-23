@@ -1475,7 +1475,7 @@ struct ImportView: View {
 }
 
 // Mini player and player page follow Apple-mode layout values:
-// mini 30pt cover / 12pt title / 44pt controls / 2pt progress line;
+// mini 30pt cover / 12pt title / 44pt controls;
 // player inset 24, controls width min(available-16, 420), metric scale
 // clamped 0.95...1.15, scrubber 52, transport 82, volume 32, utility 50,
 // gaps 24 / 36 / 4 (all scaled).
@@ -1489,18 +1489,6 @@ private struct MiniControlButtonStyle: ButtonStyle {
             .animation(SodaMotion.animation(reduceMotion: reduceMotion,
                                             kind: .press),
                        value: configuration.isPressed)
-    }
-}
-
-private struct MiniProgress: View {
-    @ObservedObject var clock: PlaybackClock
-    var body: some View {
-        // Visible track + fill, inset from the capsule edges: a bare
-        // 2pt line flush with the bottom edge was clipped by the
-        // rounded accessory surface and read as no progress bar.
-        SodaProgressBar(fraction: clock.duration > 0
-                            ? clock.position / clock.duration : 0,
-                        height: 3, trackOpacity: 0.16)
     }
 }
 
@@ -1607,13 +1595,8 @@ struct MiniPlayer: View {
             }
         }
         .padding(.leading, 12).padding(.trailing, 6)
-        .padding(.top, 4).padding(.bottom, 9)
+        .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
-        .overlay(alignment: .bottom) {
-            MiniProgress(clock: player.clock)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 3)
-        }
         .simultaneousGesture(DragGesture(minimumDistance: 8).onEnded { value in
             // Up opens the player; a clear sideways swipe steps
             // the queue without opening anything.

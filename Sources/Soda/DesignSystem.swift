@@ -1093,7 +1093,7 @@ struct SodaArtwork: View {
                     cornerRadius: SodaLayout.artworkRadius(forSize: size),
                     style: .continuous)))
             .overlay {
-                if circular && !artistStyle {
+                if circular {
                     Circle().strokeBorder(Color.primary.opacity(0.08),
                                           lineWidth: SodaElevation.hairline)
                 } else {
