@@ -704,6 +704,7 @@ struct SongListView: View {
                                     .foregroundStyle(.secondary)
                                     .lineLimit(4)
                                     .fixedSize(horizontal: false, vertical: true)
+                            }
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: SodaSpacing.sm,
                                                       leading: SodaLayout.inset,
