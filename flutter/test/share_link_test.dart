@@ -17,6 +17,8 @@ void main() {
     expect(payload.webUrl,
         startsWith('https://hao-music-source.hao030610.workers.dev/share?d='));
     expect(payload.text, contains(payload.webUrl));
+    expect(payload.text, contains('SODA口令：'));
+    expect(sodaShareCodeFromText(payload.text), payload.encoded);
     var encoded = payload.encoded;
     while (encoded.length % 4 != 0) {
       encoded += '=';

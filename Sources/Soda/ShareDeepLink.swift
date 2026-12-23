@@ -20,9 +20,15 @@ struct SodaSharePayload: Identifiable {
     // or jsDelivr either: they serve .html as text/plain, so
     // the share page opened as raw source (seen 2026-12-24).
     // githack served text/html but would not open from the
-    // mainland (seen 2026-12-24), so the share page now
-    // rides the line-check Worker, which re-serves
-    // docs/share.html as text/html; githack stays backup.
+    // mainland (seen 2026-12-24). The Worker page serves
+    // text/html, but WeChat blocks workers.dev outright
+    // too (seen 2026-12-24): every free shared domain
+    // tried is either blocked by WeChat, unreachable
+    // from the mainland, or served as raw source. So
+    // WeChat sharing rides a copy code instead: the
+    // recipient copies the whole share text, opens
+    // Soda, and the app reads the code off the
+    // clipboard. The link stays for outside WeChat.
     static let siteBase =
         "https://hao-music-source.hao030610.workers.dev/share"
     static let backupBase =
@@ -44,18 +50,20 @@ struct SodaSharePayload: Identifiable {
             .replacingOccurrences(of: "=", with: "")
     }
     var webURL: URL {
-        URL(string: "\(Self.siteBase)?d=\(encoded)&v=169")!
+        URL(string: "\(Self.siteBase)?d=\(encoded)&v=170")!
     }
     var appURL: URL {
         URL(string: "soda://share/d/\(encoded)")!
     }
     var backupURL: URL {
-        URL(string: "\(Self.backupBase)?d=\(encoded)&v=169")!
+        URL(string: "\(Self.backupBase)?d=\(encoded)&v=170")!
     }
     var text: String {
         let head = subtitle.isEmpty ? title : "\(title) · \(subtitle)"
-        return "\(head)\n在 Soda 打开：\(webURL.absoluteString)"
-            + "\n打不开用备用：\(backupURL.absoluteString)"
+        return "\(head)"
+            + "\n复制整段文字，打开 Soda 就能听"
+            + "\nSODA口令：\(encoded)"
+            + "\n在 Soda 打开：\(webURL.absoluteString)"
     }
 
     static func lineCode(_ platform: Platform) -> Int {
@@ -161,6 +169,33 @@ enum SodaDeepLink: Identifiable {
         }
     }
 
+    /// Extracts the copy code from shared text pasted or
+    /// copied out of WeChat, where the link itself is
+    /// blocked. Also accepts a bare soda:// link or a
+    /// share-page URL inside the text.
+    static func parse(text: String) -> SodaDeepLink? {
+        let pattern = "SODA口令[:：]\\s*([A-Za-z0-9\\-_]+)"
+        if let regex = try? NSRegularExpression(pattern: pattern),
+           let match = regex.firstMatch(
+               in: text,
+               range: NSRange(text.startIndex..., in: text)),
+           let range = Range(match.range(at: 1), in: text) {
+            return parse(URL(string:
+                "soda://share/d/\(text[range])")!)
+        }
+        for token in text.split(whereSeparator: {
+            $0.isWhitespace || $0 == "\n"
+        }) {
+            if let url = URL(string: String(token)),
+               url.scheme == "soda"
+                || url.absoluteString.contains("?d="),
+               let link = parse(url) {
+                return link
+            }
+        }
+        return nil
+    }
+
     /// Accepts soda://share/d/<data> and the site share page
     /// URL with ?d=<data>.
     static func parse(_ url: URL) -> SodaDeepLink? {
@@ -238,6 +273,10 @@ enum SodaShare {
     /// with a picture instead of bare words.
     @MainActor
     static func present(_ payload: SodaSharePayload) {
+        // Remember our own code so returning to Soda after
+        // sharing does not open our own share back at us.
+        UserDefaults.standard.set(
+            payload.encoded, forKey: "soda.shareLastShared")
         Task { @MainActor in
             let image = await CoverCache.shared.image(
                 for: payload.cover, large: true)

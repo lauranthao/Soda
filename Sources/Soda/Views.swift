@@ -24,6 +24,7 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showOnboarding = false
     @State private var deepLink: SodaDeepLink?
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         tabInterface
         .background { ThemeBackground() }
@@ -87,12 +88,10 @@ struct ContentView: View {
         }
         .onOpenURL { url in
             guard let link = SodaDeepLink.parse(url) else { return }
-            if case .song(let song) = link {
-                player.play(song, in: [song], source: "share")
-                showPlayer = true
-            } else {
-                deepLink = link
-            }
+            openShared(link)
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { checkClipboardShare() }
         }
         .alert("播放失败", isPresented: Binding(get: { player.error != nil && !showPlayer }, set: { if !$0 { player.error = nil } })) {
             Button("一键换线") { player.switchSource() }
@@ -113,6 +112,7 @@ struct ContentView: View {
                     onboardingDone = true
                 }
             }
+            checkClipboardShare()
             if library.backupDue { showBackupReminder = true }
             if UserDefaults.standard.bool(forKey: "soda.weeklyReport") {
                 library.scheduleWeeklyReport()
@@ -120,20 +120,51 @@ struct ContentView: View {
         }
     }
 
-    /// Player opens with the zoom morph from the mini
-    /// player on iOS 18+, plain cover before that, like
-    /// HAoMusic.
-    @ViewBuilder
+    /// The player is a true full-screen cover, edge to
+    /// edge. The iOS 18 zoom morph turned it into a
+    /// floating card with the page peeking out top and
+    /// bottom (seen 2026-12-24), so it is gone; the
+    /// drag-to-close still follows the finger inside.
     private var playerCover: some View {
-        if #available(iOS 18.0, *) {
-            PlayerView()
-                .navigationTransition(
-                    .zoom(sourceID: "sodaPlayerSurface",
-                          in: playerTransition))
-                .presentationBackground(.clear)
+        PlayerView()
+    }
+
+    private func openShared(_ link: SodaDeepLink) {
+        if case .song(let song) = link {
+            player.play(song, in: [song], source: "share")
+            showPlayer = true
         } else {
-            PlayerView()
+            deepLink = link
         }
+    }
+
+    /// WeChat blocks every share-page domain tried, so
+    /// sharing there rides a copy code: the recipient
+    /// copies the share text, opens Soda, and the code
+    /// is read off the clipboard here. The pasteboard
+    /// change count gates the read so it happens once
+    /// per copy, never on every foreground, and our
+    /// own just-shared code is skipped.
+    private func checkClipboardShare() {
+        let defaults = UserDefaults.standard
+        let count = UIPasteboard.general.changeCount
+        guard count != defaults.integer(
+            forKey: "soda.shareClipboardChange") else { return }
+        defaults.set(count, forKey: "soda.shareClipboardChange")
+        guard let text = UIPasteboard.general.string,
+              text.contains("SODA口令"),
+              let link = SodaDeepLink.parse(text: text)
+        else { return }
+        let code = text.components(separatedBy: "SODA口令")
+            .last ?? ""
+        guard !code.contains(
+                defaults.string(forKey: "soda.shareLastShared")
+                    ?? "\u{1}"),
+              defaults.string(
+                forKey: "soda.shareClipboardHandled") != code
+        else { return }
+        defaults.set(code, forKey: "soda.shareClipboardHandled")
+        openShared(link)
     }
 
     // Offline covers the page instead of replacing it, so search

@@ -2213,6 +2213,13 @@ final class ShareDeepLinkTests: XCTestCase {
         XCTAssertEqual(parsed.platform, .netease)
         guard case .song? = SodaDeepLink.parse(payload.webURL)
         else { return XCTFail("web link did not parse") }
+        // WeChat copy code: the whole share text copied
+        // out of WeChat must parse back to the song.
+        XCTAssertTrue(payload.text.contains("SODA口令："))
+        guard case .song(let copied)? =
+                SodaDeepLink.parse(text: payload.text)
+        else { return XCTFail("copy code did not parse") }
+        XCTAssertEqual(copied.handle, "186016")
     }
     func testArtistAndOwnPlaylistRoundTrip() {
         let artist = SodaSharePayload.artist(

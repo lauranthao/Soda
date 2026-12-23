@@ -23,9 +23,10 @@ class SodaSharePayload {
   // Not github.io: WeChat blocks that domain outright.
   // Not statically or jsDelivr either: they serve .html
   // as text/plain, so the page opened as raw source.
-  // githack would not open from the mainland, so the
-  // page rides the line-check Worker (text/html);
-  // githack stays the backup in the share text.
+  // githack would not open from the mainland and
+  // WeChat blocks workers.dev too, so WeChat sharing
+  // rides a copy code the app reads off the clipboard;
+  // the link stays for outside WeChat.
   static const siteBase =
       'https://hao-music-source.hao030610.workers.dev/share';
   static const backupBase =
@@ -44,11 +45,12 @@ class SodaSharePayload {
         .replaceAll('=', '');
   }
 
-  String get webUrl => '$siteBase?d=$encoded&v=169';
-  String get backupUrl => '$backupBase?d=$encoded&v=169';
+  String get webUrl => '$siteBase?d=$encoded&v=170';
+  String get backupUrl => '$backupBase?d=$encoded&v=170';
   String get text => '${subtitle.isEmpty ? title : '$title · $subtitle'}\n'
-      '在 Soda 打开：$webUrl\n'
-      '打不开用备用：$backupUrl';
+      '复制整段文字，打开 Soda 就能听\n'
+      'SODA口令：$encoded\n'
+      '在 Soda 打开：$webUrl';
 
   static int lineCode(Line line) => switch (line) {
         Line.one => 1,
@@ -130,6 +132,10 @@ class SodaSharePayload {
 /// friends get an image plus the link, never bare words.
 /// Falls back to text-only when the cover cannot load.
 Future<void> shareSodaPayload(SodaSharePayload payload) async {
+  // Remember our own code so returning to Soda after
+  // sharing does not open our own share back at us.
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setString('soda.shareLastShared', payload.encoded);
   final cover = payload.cover;
   if (cover != null && cover.startsWith('http')) {
     try {
@@ -152,6 +158,14 @@ Future<void> shareSodaPayload(SodaSharePayload payload) async {
     }
   }
   await Share.share(payload.text, subject: payload.title);
+}
+
+/// Extracts the copy code from shared text copied out
+/// of WeChat, where the link itself is blocked.
+String? sodaShareCodeFromText(String text) {
+  final match =
+      RegExp(r'SODA口令[:：]\s*([A-Za-z0-9\-_]+)').firstMatch(text);
+  return match?.group(1);
 }
 
 /// Parse an incoming deep link route (/share/d/<data>) into

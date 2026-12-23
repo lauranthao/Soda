@@ -936,7 +936,7 @@ struct PlayerView: View {
         DragGesture(minimumDistance: 8,
                     coordinateSpace: .global)
             .onChanged { value in
-                guard allowDown, !reduceMotion,
+                guard !reduceMotion,
                       !scrubGestureActive else { return }
                 if excludedBottomHeight > 0, pageHeight > 0,
                    value.startLocation.y
@@ -949,13 +949,16 @@ struct PlayerView: View {
                 // down closes, right closes, and reversing
                 // mid-drag walks the page back with the
                 // finger instead of snapping on release.
-                if h > 0 && h > abs(w) {
+                // Down closes only from the artwork state
+                // (allowDown); right closes from every
+                // style and every panel, lyrics included,
+                // and follows the finger the whole way.
+                if allowDown, h > 0, h > abs(w) {
                     dismissOffset = h
                     dismissOffsetX = 0
                 } else if w > 0 && w > abs(h) * 1.5 {
                     dismissOffsetX = w
                     dismissOffset = 0
-                    dismissOffsetX = 0
                 } else {
                     dismissOffset = 0
                     dismissOffsetX = 0

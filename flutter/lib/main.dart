@@ -38,7 +38,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 169;
+const sodaBuild = 170;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -4801,6 +4801,8 @@ class SodaApp extends StatefulWidget {
 class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
   final store = Store();
   late final player = PlayerCtl(store);
+  final _navigatorKey = GlobalKey<NavigatorState>();
+  String? _clipboardChecked;
 
   @override
   void initState() {
@@ -4813,6 +4815,7 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
     store.load().then((_) async {
       await player.restoreState();
       player.applyEq();
+      _checkClipboardShare();
     });
   }
 
@@ -4821,6 +4824,38 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     player.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _checkClipboardShare();
+    }
+  }
+
+  /// WeChat blocks every share-page domain tried, so
+  /// sharing there rides a copy code: the recipient
+  /// copies the share text, opens Soda, and the code
+  /// is read off the clipboard here, once per code,
+  /// never our own just-shared one.
+  Future<void> _checkClipboardShare() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text ?? '';
+    final code = sodaShareCodeFromText(text);
+    if (code == null || code == _clipboardChecked) return;
+    _clipboardChecked = code;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString('soda.shareLastShared') == code) return;
+    if (prefs.getString('soda.shareClipboardHandled') == code) {
+      return;
+    }
+    await prefs.setString('soda.shareClipboardHandled', code);
+    final page = sodaDeepLinkPage('/share/d/$code',
+        store: store, player: player);
+    if (page == null) return;
+    _navigatorKey.currentState?.push(
+      MaterialPageRoute(builder: (_) => page),
+    );
   }
 
   @override
@@ -4845,6 +4880,7 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
               dark ? Brightness.light : Brightness.dark,
         ));
         return MaterialApp(
+          navigatorKey: _navigatorKey,
           title: 'Soda',
           debugShowCheckedModeBanner: false,
           locale: const Locale('zh', 'CN'),
@@ -8146,6 +8182,7 @@ class PlayerPage extends StatefulWidget {
 class _PlayerPageState extends State<PlayerPage> {
   bool showLyrics = false;
   double _playerDragDy = 0;
+  double _playerDragDx = 0;
   bool _playerDragging = false;
   bool scrubHover = false;
   double? scrubValue;
@@ -8329,18 +8366,23 @@ class _PlayerPageState extends State<PlayerPage> {
         (constraints.maxHeight * 0.038).clamp(10.0, 34.0).toDouble();
     final bottomPadding =
         (constraints.maxHeight * 0.02).clamp(8.0, 20.0).toDouble();
-    final dragProgress = showLyrics
-        ? 0.0
-        : (_playerDragDy / constraints.maxHeight)
-            .clamp(0.0, 1.0)
-            .toDouble();
+    final dragProgress = max(
+      showLyrics
+          ? 0.0
+          : (_playerDragDy / constraints.maxHeight)
+              .clamp(0.0, 1.0)
+              .toDouble(),
+      (_playerDragDx / constraints.maxWidth)
+          .clamp(0.0, 1.0)
+          .toDouble(),
+    );
     return AnimatedContainer(
       duration: _playerDragging
           ? Duration.zero
           : const Duration(milliseconds: 260),
       curve: Curves.easeOutCubic,
       transform: Matrix4.translationValues(
-          0, showLyrics ? 0 : _playerDragDy, 0)
+          _playerDragDx, showLyrics ? 0 : _playerDragDy, 0)
         ..scaleByDouble(1 - 0.06 * dragProgress,
             1 - 0.06 * dragProgress, 1, 1),
       child: ClipRRect(
@@ -8388,6 +8430,34 @@ class _PlayerPageState extends State<PlayerPage> {
                       _playerDragDy = 0;
                       _playerDragging = false;
                     }),
+            // Right swipe closes from every style and
+            // with lyrics open too, following the finger
+            // like the downward drag; the lyric list
+            // keeps vertical scrolling for itself.
+            onHorizontalDragStart: (_) => setState(() {
+              _playerDragDx = 0;
+              _playerDragging = true;
+            }),
+            onHorizontalDragUpdate: (details) => setState(() {
+              _playerDragDx =
+                  (_playerDragDx + details.delta.dx)
+                      .clamp(0.0, double.infinity)
+                      .toDouble();
+            }),
+            onHorizontalDragEnd: (details) {
+              if (_playerDragDx > 80 ||
+                  (details.primaryVelocity ?? 0) > 700) {
+                Navigator.pop(context);
+              }
+              setState(() {
+                _playerDragDx = 0;
+                _playerDragging = false;
+              });
+            },
+            onHorizontalDragCancel: () => setState(() {
+              _playerDragDx = 0;
+              _playerDragging = false;
+            }),
             child: Column(
             children: [
               GestureDetector(
