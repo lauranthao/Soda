@@ -983,7 +983,8 @@ struct SongListView: View {
                 name: displayTitle,
                 cover: cover ?? liveSongs.first?.cover,
                 genre: infoGenre,
-                bio: infoBio ?? intro)
+                bio: infoBio ?? intro,
+                songCount: liveSongs.count)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.hidden)
         }
@@ -1502,6 +1503,7 @@ private struct MiniControlButtonStyle: ButtonStyle {
 
 struct MiniPlayer: View {
     @EnvironmentObject var player: Player
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var themeStore = ThemeStore.shared
     let open: () -> Void
     var inline = false
@@ -1606,9 +1608,14 @@ struct MiniPlayer: View {
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
         .simultaneousGesture(DragGesture(minimumDistance: 8).onEnded { value in
-            // Up opens the player; a clear sideways swipe steps
-            // the queue without opening anything.
-            if value.translation.height < -24,
+            // Up opens the player (28pt, or 72pt predicted,
+            // like HAoMusic; not under Reduce Motion); a
+            // clear sideways swipe steps the queue without
+            // opening anything.
+            if !reduceMotion,
+               SodaDragMetrics.shouldExpand(
+                   translation: value.translation.height,
+                   predicted: value.predictedEndTranslation.height),
                abs(value.translation.height) > abs(value.translation.width) {
                 open()
             } else if value.translation.width < -56,
@@ -1636,88 +1643,100 @@ struct ArtistInfoSheet: View {
     let cover: String?
     var genre: String? = nil
     var bio: String? = nil
+    var songCount: Int = 0
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            // Blurred portrait backdrop under everything, so
-            // the sheet keeps the photo's colours all the
-            // way down like the reference.
-            CoverImage(cover: cover, large: true)
-                .ignoresSafeArea()
-                .blur(radius: 60)
-                .overlay(Color.black.opacity(0.45))
-                .accessibilityHidden(true)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Color.clear
-                        .aspectRatio(0.92, contentMode: .fit)
-                        .overlay {
-                            CoverImage(cover: cover, large: true)
-                        }
-                        .clipped()
-                        .mask {
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .black, location: 0),
-                                    .init(color: .black, location: 0.72),
-                                    .init(color: .clear, location: 1),
-                                ],
-                                startPoint: .top, endPoint: .bottom)
-                        }
-                        .accessibilityHidden(true)
+        GeometryReader { geo in
+            // The portrait gets a fixed height. An
+            // unconstrained fill image here stretched to
+            // the full sheet, pushing the name, biography
+            // and close button off screen.
+            let photoHeight = min(440, geo.size.width * 1.12)
+            ZStack(alignment: .topLeading) {
+                CoverImage(cover: cover, large: true)
+                    .frame(width: geo.size.width,
+                           height: geo.size.height)
+                    .clipped()
+                    .blur(radius: 60)
+                    .overlay(Color.black.opacity(0.45))
+                    .accessibilityHidden(true)
+                ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(name)
-                            .font(.system(size: 34, weight: .bold))
-                            .foregroundStyle(.white)
-                            .accessibilityAddTraits(.isHeader)
-                        if let genre, !genre.isEmpty {
-                            Text("类型")
-                                .font(.subheadline)
-                                .foregroundStyle(.white.opacity(0.65))
-                                .padding(.top, 22)
-                            Text(genre)
-                                .font(.body)
+                        CoverImage(cover: cover, large: true)
+                            .frame(width: geo.size.width,
+                                   height: photoHeight)
+                            .clipped()
+                            .mask {
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .black, location: 0),
+                                        .init(color: .black, location: 0.72),
+                                        .init(color: .clear, location: 1),
+                                    ],
+                                    startPoint: .top, endPoint: .bottom)
+                            }
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(name)
+                                .font(.system(size: 34, weight: .bold))
                                 .foregroundStyle(.white)
-                                .padding(.top, 4)
+                                .accessibilityAddTraits(.isHeader)
+                            if let genre, !genre.isEmpty {
+                                Text("类型")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white.opacity(0.65))
+                                    .padding(.top, 22)
+                                Text(genre)
+                                    .font(.body)
+                                    .foregroundStyle(.white)
+                                    .padding(.top, 4)
+                            }
+                            if let bio, !bio.isEmpty {
+                                Text("简介")
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.top, 30)
+                                Text(bio)
+                                    .font(.body)
+                                    .lineSpacing(6)
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .fixedSize(horizontal: false,
+                                               vertical: true)
+                                    .padding(.top, 12)
+                            } else if songCount > 0 {
+                                Text("歌曲 \(songCount) 首")
+                                    .font(.body)
+                                    .foregroundStyle(.white.opacity(0.92))
+                                    .padding(.top, 22)
+                            }
                         }
-                        if let bio, !bio.isEmpty {
-                            Text("简介")
-                                .font(.title3.weight(.bold))
-                                .foregroundStyle(.white)
-                                .padding(.top, 30)
-                            Text(bio)
-                                .font(.body)
-                                .lineSpacing(6)
-                                .foregroundStyle(.white.opacity(0.92))
-                                .fixedSize(horizontal: false,
-                                           vertical: true)
-                                .padding(.top, 12)
-                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, -64)
+                        .padding(.bottom, 48)
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.top, -70)
-                    .padding(.bottom, 48)
                 }
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(
+                            .white.opacity(0.35),
+                            lineWidth: SodaElevation.hairline))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SodaPressButtonStyle())
+                .accessibilityLabel("关闭")
+                .padding(.leading, 16)
+                .padding(.top, 16)
+                .zIndex(2)
             }
-            .ignoresSafeArea(edges: .top)
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(
-                        .white.opacity(0.35),
-                        lineWidth: SodaElevation.hairline))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(SodaPressButtonStyle())
-            .accessibilityLabel("关闭")
-            .padding(.leading, 16)
-            .padding(.top, 16)
+            .frame(width: geo.size.width, height: geo.size.height)
         }
+        .ignoresSafeArea(edges: .top)
         .background(Color.black)
     }
 }

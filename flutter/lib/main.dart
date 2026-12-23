@@ -37,7 +37,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 164;
+const sodaBuild = 165;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -5592,7 +5592,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                       onVerticalDragUpdate: (details) =>
                           _dragDy += details.delta.dy,
                       onVerticalDragEnd: (details) {
-                        if (_dragDy < -24 ||
+                        if (_dragDy < -28 ||
                             (details.primaryVelocity ?? 0) < -320) {
                           open();
                         }
@@ -8256,7 +8256,9 @@ class _PlayerPageState extends State<PlayerPage> {
         (constraints.maxHeight * 0.038).clamp(10.0, 34.0).toDouble();
     final bottomPadding =
         (constraints.maxHeight * 0.02).clamp(8.0, 20.0).toDouble();
-    return Center(
+    return Transform.translate(
+      offset: Offset(0, showLyrics ? 0 : _playerDragDy),
+      child: Center(
       child: SizedBox(
         width: width,
         child: Padding(
@@ -8271,15 +8273,20 @@ class _PlayerPageState extends State<PlayerPage> {
                 showLyrics ? null : (_) => _playerDragDy = 0,
             onVerticalDragUpdate: showLyrics
                 ? null
-                : (details) => _playerDragDy += details.delta.dy,
+                : (details) => setState(() {
+                      _playerDragDy =
+                          (_playerDragDy + details.delta.dy)
+                              .clamp(0.0, double.infinity)
+                              .toDouble();
+                    }),
             onVerticalDragEnd: showLyrics
                 ? null
                 : (details) {
-                    if (_playerDragDy > 90 ||
+                    if (_playerDragDy > 110 ||
                         (details.primaryVelocity ?? 0) > 700) {
                       Navigator.pop(context);
                     }
-                    _playerDragDy = 0;
+                    setState(() => _playerDragDy = 0);
                   },
             child: Column(
             children: [
@@ -8301,7 +8308,7 @@ class _PlayerPageState extends State<PlayerPage> {
                     ),
                     const Spacer(),
                     Container(
-                      width: 40,
+                      width: 36,
                       height: 5,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(999),
@@ -8388,6 +8395,7 @@ class _PlayerPageState extends State<PlayerPage> {
             ),
           ),
         ),
+      ),
       ),
     );
   }

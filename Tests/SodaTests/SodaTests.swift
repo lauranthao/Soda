@@ -2160,4 +2160,20 @@ final class SodaGapFillTests: XCTestCase {
         XCTAssertEqual(roundTrip.events?.count, 1)
         XCTAssertEqual(roundTrip.smartRules?.count, 1)
     }
+
+    // Drag open / close thresholds match HAoMusic.
+    func testDragMetricsThresholds() {
+        XCTAssertFalse(SodaDragMetrics.shouldDismiss(
+            translation: 110, predicted: 190))
+        XCTAssertTrue(SodaDragMetrics.shouldDismiss(
+            translation: 111, predicted: 0))
+        XCTAssertTrue(SodaDragMetrics.shouldDismiss(
+            translation: 40, predicted: 191))
+        XCTAssertFalse(SodaDragMetrics.shouldExpand(
+            translation: -28, predicted: -72))
+        XCTAssertTrue(SodaDragMetrics.shouldExpand(
+            translation: -29, predicted: 0))
+        XCTAssertTrue(SodaDragMetrics.shouldExpand(
+            translation: -10, predicted: -73))
+    }
 }

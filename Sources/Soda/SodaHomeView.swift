@@ -52,6 +52,7 @@ struct SodaHomeView: View {
                 SodaVisualizerView()
                     .environmentObject(player)
                     .environmentObject(library)
+                    .sodaDragDismiss()
             }
         }
     }

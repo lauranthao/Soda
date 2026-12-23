@@ -59,6 +59,7 @@ struct SodaAudioLabView: View {
             SodaVisualizerView()
                 .environmentObject(player)
                 .environmentObject(library)
+                .sodaDragDismiss()
         }
         .sheet(isPresented: Binding(get: { shareURL != nil },
                                      set: { if !$0 { shareURL = nil } })) {
@@ -454,6 +455,7 @@ struct SodaSmartLibraryView: View {
         .sheet(item: $correcting) { song in
             SodaCorrectionEditor(song: song)
                 .environmentObject(library)
+                .sodaBottomSheet(.medium)
         }
         .sheet(isPresented: $showPlaylistPicker) {
             NavigationStack {

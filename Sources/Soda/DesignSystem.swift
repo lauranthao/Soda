@@ -1389,3 +1389,77 @@ extension View {
         modifier(SodaBottomSheetModifier(size: size))
     }
 }
+
+/// Drag open / close values shared by every presented
+/// surface, matching HAoMusic: the mini player expands on
+/// a 28pt upward drag (72pt predicted), presented pages
+/// follow the finger down and dismiss past 110pt (190pt
+/// predicted), springing back otherwise.
+enum SodaDragMetrics {
+    static let dismissDistance: CGFloat = 110
+    static let dismissPrediction: CGFloat = 190
+    static let expandDistance: CGFloat = 28
+    static let expandPrediction: CGFloat = 72
+    static let indicatorWidth: CGFloat = 36
+    static let indicatorHeight: CGFloat = 5
+
+    static func shouldDismiss(translation: CGFloat,
+                              predicted: CGFloat) -> Bool {
+        translation > dismissDistance
+            || predicted > dismissPrediction
+    }
+
+    static func shouldExpand(translation: CGFloat,
+                             predicted: CGFloat) -> Bool {
+        translation < -expandDistance
+            || predicted < -expandPrediction
+    }
+}
+
+/// Drag-down-to-close for full-screen covers: the page
+/// follows the finger, a grabber sits at the top, and
+/// releasing past the threshold dismisses while a short
+/// drag springs back.
+private struct SodaDragDismissModifier: ViewModifier {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var offset: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: offset)
+            .overlay(alignment: .top) {
+                Capsule()
+                    .fill(.primary.opacity(0.45))
+                    .frame(width: SodaDragMetrics.indicatorWidth,
+                           height: SodaDragMetrics.indicatorHeight)
+                    .padding(.top, 8)
+                    .accessibilityHidden(true)
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 3,
+                            coordinateSpace: .global)
+                    .onChanged { value in
+                        guard !reduceMotion else { return }
+                        offset = max(value.translation.height, 0)
+                    }
+                    .onEnded { value in
+                        if SodaDragMetrics.shouldDismiss(
+                            translation: value.translation.height,
+                            predicted: value.predictedEndTranslation.height) {
+                            dismiss()
+                        } else {
+                            withAnimation(.spring(response: 0.38,
+                                                  dampingFraction: 0.86)) {
+                                offset = 0
+                            }
+                        }
+                    })
+    }
+}
+
+extension View {
+    func sodaDragDismiss() -> some View {
+        modifier(SodaDragDismissModifier())
+    }
+}

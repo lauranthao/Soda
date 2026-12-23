@@ -749,12 +749,14 @@ struct SodaRulePlaylistsSection: View {
                 store.save(saved)
                 creating = false
             }
+            .sodaBottomSheet(.large)
         }
         .sheet(item: $editing) { rule in
             SodaSmartRuleEditor(rule: rule) { saved in
                 store.save(saved)
                 editing = nil
             }
+            .sodaBottomSheet(.large)
         }
     }
 }

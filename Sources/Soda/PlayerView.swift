@@ -408,6 +408,9 @@ struct PlayerView: View {
     @State private var scrubGestureActive = false
     @State private var scrubGestureEndedAt: Date?
     @State private var bounceScale: CGFloat = 1
+    /// Downward drag offset while closing, following the
+    /// finger like HAoMusic; springs back under threshold.
+    @State private var dismissOffset: CGFloat = 0
     @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
     @State private var showPoster = false
@@ -473,6 +476,15 @@ struct PlayerView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .offset(y: dismissOffset)
+            .overlay(alignment: .top) {
+                Capsule()
+                    .fill(.white.opacity(0.45))
+                    .frame(width: SodaDragMetrics.indicatorWidth,
+                           height: SodaDragMetrics.indicatorHeight)
+                    .padding(.top, 8)
+                    .accessibilityHidden(true)
+            }
             .animation(reduceMotion ? nil
                        : .easeInOut(duration: 0.38), value: playerStyle)
             // The close swipe covers the page but never starts in
@@ -498,6 +510,7 @@ struct PlayerView: View {
                 CarModeView()
                     .environmentObject(player)
                     .environmentObject(library)
+                    .sodaDragDismiss()
             }
         }
         .sheet(isPresented: $showPoster) {
@@ -903,25 +916,56 @@ struct PlayerView: View {
     private func dismissDrag(pageHeight: CGFloat = 0,
                              excludedBottomHeight: CGFloat = 0,
                              allowDown: Bool = true) -> some Gesture {
-        DragGesture(minimumDistance: 24).onEnded { value in
+        DragGesture(minimumDistance: 8,
+                    coordinateSpace: .global)
+            .onChanged { value in
+                guard allowDown, !reduceMotion,
+                      !scrubGestureActive else { return }
+                if excludedBottomHeight > 0, pageHeight > 0,
+                   value.startLocation.y
+                    >= pageHeight - excludedBottomHeight {
+                    return
+                }
+                let w = value.translation.width
+                let h = value.translation.height
+                // Follow the finger only on a downward drag;
+                // sideways and upward drags keep their own
+                // meaning (panels, lyrics).
+                dismissOffset = h > 0 && h > abs(w) ? h : 0
+            }
+            .onEnded { value in
             // A drag that started on the progress bar is a scrub,
             // however far right it travelled. The end timestamp
             // covers the case where the scrubber reports its end
             // before this gesture does.
-            if scrubGestureActive { return }
+            if scrubGestureActive { dismissOffset = 0; return }
             if let endedAt = scrubGestureEndedAt,
-               Date().timeIntervalSince(endedAt) < 0.6 { return }
+               Date().timeIntervalSince(endedAt) < 0.6 {
+                dismissOffset = 0; return
+            }
             if excludedBottomHeight > 0, pageHeight > 0,
                value.startLocation.y >= pageHeight - excludedBottomHeight {
-                return
+                dismissOffset = 0; return
             }
             let w = value.translation.width, h = value.translation.height
             // Swipe down or swipe right (rightward-dominant) closes
             // the player page; vertical lyric scrolling keeps its
             // own gesture via simultaneous use, and the scrubber is
-            // excluded above.
-            if (allowDown && h > 90 && h > abs(w)) || (w > 80 && w > abs(h) * 1.5) { dismiss() }
-        }
+            // excluded above. Downward uses the shared HAoMusic
+            // threshold: 110pt, or 190pt predicted.
+            let predicted = value.predictedEndTranslation.height
+            if (allowDown && h > abs(w)
+                && SodaDragMetrics.shouldDismiss(
+                    translation: h, predicted: predicted))
+                || (w > 80 && w > abs(h) * 1.5) {
+                dismiss()
+            } else {
+                withAnimation(.spring(response: 0.38,
+                                      dampingFraction: 0.86)) {
+                    dismissOffset = 0
+                }
+            }
+            }
     }
 
     private func noteScrubGesture(active: Bool) {

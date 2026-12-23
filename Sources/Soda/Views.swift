@@ -17,6 +17,7 @@ struct ContentView: View {
     @AppStorage("offlineMode") private var offlineMode = false
     private var offline: Bool { offlineMode || network.isOffline }
     @State private var showPlayer = false
+    @Namespace private var playerTransition
     @State private var selectedTab = 0
     @State private var showBackupReminder = false
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
@@ -62,9 +63,12 @@ struct ContentView: View {
                     : "正在获取下载进度")
             }
         }
-        .modifier(MiniPlayerAccessory(showPlayer: $showPlayer))
+        .modifier(MiniPlayerAccessory(showPlayer: $showPlayer,
+                                      transition: playerTransition))
         .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .emphasis), value: player.current != nil)
-        .fullScreenCover(isPresented: $showPlayer) { PlayerView() }
+        .fullScreenCover(isPresented: $showPlayer) {
+            playerCover
+        }
         .sheet(isPresented: $showOnboarding) { OnboardingView().sodaBottomSheet(.large) }
         .alert("播放失败", isPresented: Binding(get: { player.error != nil && !showPlayer }, set: { if !$0 { player.error = nil } })) {
             Button("一键换线") { player.switchSource() }
@@ -89,6 +93,22 @@ struct ContentView: View {
             if UserDefaults.standard.bool(forKey: "soda.weeklyReport") {
                 library.scheduleWeeklyReport()
             }
+        }
+    }
+
+    /// Player opens with the zoom morph from the mini
+    /// player on iOS 18+, plain cover before that, like
+    /// HAoMusic.
+    @ViewBuilder
+    private var playerCover: some View {
+        if #available(iOS 18.0, *) {
+            PlayerView()
+                .navigationTransition(
+                    .zoom(sourceID: "sodaPlayerSurface",
+                          in: playerTransition))
+                .presentationBackground(.clear)
+        } else {
+            PlayerView()
         }
     }
 
@@ -359,9 +379,23 @@ struct CoverImage: View {
     }
 }
 
+private struct PlayerTransitionSource: ViewModifier {
+    var transition: Namespace.ID?
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), let transition {
+            content.matchedTransitionSource(
+                id: "sodaPlayerSurface", in: transition)
+        } else {
+            content
+        }
+    }
+}
+
 struct MiniPlayerAccessory: ViewModifier {
     @EnvironmentObject var player: Player
     @Binding var showPlayer: Bool
+    var transition: Namespace.ID? = nil
     // Reference behaviour: attach the accessory only while a track is
     // loaded. Leaving tabViewBottomAccessory on with empty content still
     // renders an empty translucent platter above the tab bar when idle,
@@ -373,10 +407,14 @@ struct MiniPlayerAccessory: ViewModifier {
             if #available(iOS 26.0, *) {
                 content.tabViewBottomAccessory {
                     InlineAwareMiniPlayer { showPlayer = true }
+                        .modifier(PlayerTransitionSource(
+                            transition: transition))
                 }
             } else {
                 content.safeAreaInset(edge: .bottom) {
                     MiniPlayer { showPlayer = true }
+                        .modifier(PlayerTransitionSource(
+                            transition: transition))
                         .padding(.bottom, 52)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
