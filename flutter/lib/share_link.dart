@@ -45,12 +45,17 @@ class SodaSharePayload {
         .replaceAll('=', '');
   }
 
-  String get webUrl => '$siteBase?d=$encoded&v=170';
-  String get backupUrl => '$backupBase?d=$encoded&v=170';
+  String get webUrl => '$siteBase?d=$encoded&v=171';
+  String get backupUrl => '$backupBase?d=$encoded&v=171';
+  // No web link in the shared text: every free shared
+  // domain tried is blocked by WeChat, unreachable from
+  // the mainland, or served as raw source, and the link
+  // is what the recipient taps into the blocked page.
+  // The copy code is the share; a tappable app link
+  // needs an owned domain with a Universal Link.
   String get text => '${subtitle.isEmpty ? title : '$title · $subtitle'}\n'
       '复制整段文字，打开 Soda 就能听\n'
-      'SODA口令：$encoded\n'
-      '在 Soda 打开：$webUrl';
+      'SODA口令：$encoded';
 
   static int lineCode(Line line) => switch (line) {
         Line.one => 1,

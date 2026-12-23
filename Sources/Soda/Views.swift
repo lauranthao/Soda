@@ -127,6 +127,7 @@ struct ContentView: View {
     /// drag-to-close still follows the finger inside.
     private var playerCover: some View {
         PlayerView()
+            .sodaClearPresentationBackground()
     }
 
     private func openShared(_ link: SodaDeepLink) {

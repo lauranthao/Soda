@@ -456,12 +456,17 @@ struct PlayerView: View {
                 width: max(0, min(max(0, min(geo.size.width - 48, 960)) - 16, 420)),
                 height: geo.size.height)
             ZStack {
+                // Backdrop fills the whole screen edge to
+                // edge, status bar and home indicator
+                // included, like Apple Music: no black
+                // band top or bottom. It is centred on
+                // the page and only grows past the safe
+                // area; shifting it by the insets (the
+                // old code) pushed it off one edge.
                 backdrop(size: CGSize(
                     width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
                     height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom),
                     styled: playerStyle != .classic)
-                    .offset(x: (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2,
-                            y: (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
                 if let song = player.current {
                     page(song, size: geo.size, metrics: metrics)
                         // Style switches cross-fade the whole

@@ -49,8 +49,8 @@ void main() {
     restored.dispose();
   });
 
-  test('build number is 170', () {
-    expect(sodaBuild, 170);
+  test('build number is 171', () {
+    expect(sodaBuild, 171);
   });
 
   test('http cover urls upgrade to https for Android', () {

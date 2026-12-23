@@ -616,6 +616,7 @@ struct SodaNowView: View {
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $showPlayer) {
             PlayerView()
+                .sodaClearPresentationBackground()
                 .environmentObject(player)
                 .environmentObject(library)
         }

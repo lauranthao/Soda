@@ -2204,7 +2204,8 @@ final class ShareDeepLinkTests: XCTestCase {
         let payload = SodaSharePayload.song(song)
         XCTAssertTrue(payload.webURL.absoluteString
             .hasPrefix("https://hao-music-source.hao030610.workers.dev/share?d="))
-        XCTAssertTrue(payload.text.contains(payload.webURL.absoluteString))
+        // No blocked web link in the text WeChat receives.
+        XCTAssertFalse(payload.text.contains("http"))
         guard case .song(let parsed)? = SodaDeepLink.parse(payload.appURL)
         else { return XCTFail("song link did not parse") }
         XCTAssertEqual(parsed.name, "晴天")

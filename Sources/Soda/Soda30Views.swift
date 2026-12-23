@@ -546,6 +546,7 @@ struct SodaRadioView: View {
         }
         .fullScreenCover(isPresented: $showPlayer) {
             PlayerView()
+                .sodaClearPresentationBackground()
                 .environmentObject(player)
                 .environmentObject(library)
         }

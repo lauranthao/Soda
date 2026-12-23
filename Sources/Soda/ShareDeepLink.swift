@@ -50,20 +50,30 @@ struct SodaSharePayload: Identifiable {
             .replacingOccurrences(of: "=", with: "")
     }
     var webURL: URL {
-        URL(string: "\(Self.siteBase)?d=\(encoded)&v=170")!
+        URL(string: "\(Self.siteBase)?d=\(encoded)&v=171")!
     }
     var appURL: URL {
         URL(string: "soda://share/d/\(encoded)")!
     }
     var backupURL: URL {
-        URL(string: "\(Self.backupBase)?d=\(encoded)&v=170")!
+        URL(string: "\(Self.backupBase)?d=\(encoded)&v=171")!
     }
+    /// No web link in the shared text: every free shared
+    /// domain tried (github.io, workers.dev, githack,
+    /// statically, jsDelivr) is blocked by WeChat,
+    /// unreachable from the mainland, or served as raw
+    /// source, and the link in the text is exactly what
+    /// the recipient taps into the blocked page. The
+    /// copy code is the share; a tappable link that
+    /// opens the app needs an owned domain with a
+    /// Universal Link (or the WeChat Open Platform SDK
+    /// with its own AppID and Universal Link), neither
+    /// of which a free shared domain can provide.
     var text: String {
         let head = subtitle.isEmpty ? title : "\(title) · \(subtitle)"
         return "\(head)"
             + "\n复制整段文字，打开 Soda 就能听"
             + "\nSODA口令：\(encoded)"
-            + "\n在 Soda 打开：\(webURL.absoluteString)"
     }
 
     static func lineCode(_ platform: Platform) -> Int {
@@ -281,7 +291,7 @@ enum SodaShare {
             let image = await CoverCache.shared.image(
                 for: payload.cover, large: true)
                 ?? cardImage(payload)
-            let items: [Any] = [payload.text, payload.webURL, image]
+            let items: [Any] = [payload.text, image]
             let controller = UIActivityViewController(
                 activityItems: items, applicationActivities: nil)
             guard let presenter = topViewController() else { return }

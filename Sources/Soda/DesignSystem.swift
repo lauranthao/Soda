@@ -1498,4 +1498,17 @@ extension View {
     func sodaDragDismiss() -> some View {
         modifier(SodaDragDismissModifier())
     }
+    /// Full-screen covers sit on a black presentation
+    /// layer by default: dragging the player down showed
+    /// that black layer instead of the page underneath,
+    /// unlike Apple Music where the page itself shows.
+    /// Clear it so the drag reveals the app.
+    @ViewBuilder
+    func sodaClearPresentationBackground() -> some View {
+        if #available(iOS 16.4, *) {
+            self.presentationBackground(.clear)
+        } else {
+            self
+        }
+    }
 }

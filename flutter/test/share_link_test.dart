@@ -16,7 +16,8 @@ void main() {
     ));
     expect(payload.webUrl,
         startsWith('https://hao-music-source.hao030610.workers.dev/share?d='));
-    expect(payload.text, contains(payload.webUrl));
+    // No blocked web link in the text WeChat receives.
+    expect(payload.text, isNot(contains('http')));
     expect(payload.text, contains('SODA口令：'));
     expect(sodaShareCodeFromText(payload.text), payload.encoded);
     var encoded = payload.encoded;
