@@ -518,7 +518,7 @@ struct SongListView: View {
     @State private var showRename = false
     @State private var renameText = ""
     @State private var showDeleteConfirm = false
-    @State private var introExpanded = false
+    @State private var showArtistInfo = false
     @State private var showSearch = false
     @State private var showAllSongs = false
     let title: String; let songs: [Song]
@@ -601,6 +601,10 @@ struct SongListView: View {
     var preFeatured: AnyView? = nil
     /// Motion-art loop for the hero (artist pages).
     var heroMotionURL: String? = nil
+    /// Genre / biography for the artist info sheet the
+    /// hero i button opens. Nil hides that row.
+    var infoGenre: String? = nil
+    var infoBio: String? = nil
 
     private var isOwnPlaylist: Bool {
         if case .playlist = live { return true }
@@ -691,27 +695,15 @@ struct SongListView: View {
                     }
                     .listRowBackground(Color.clear)
                     if let intro, !intro.isEmpty, !isFiltering,
-                        !artistStyle || introExpanded {
+                        !artistStyle {
                         Section {
                             VStack(alignment: .leading, spacing: SodaSpacing.sm) {
                                 SodaSectionHeader(title: "简介")
                                 Text(intro)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(introExpanded ? nil : 4)
+                                    .lineLimit(4)
                                     .fixedSize(horizontal: false, vertical: true)
-                                if intro.count > 140 {
-                                    Button(introExpanded ? "收起" : "展开全部") {
-                                        withAnimation(.easeInOut(duration: 0.2)) {
-                                            introExpanded.toggle()
-                                        }
-                                    }
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(minHeight: SodaLayout.touchTarget)
-                                    .accessibilityLabel(introExpanded
-                                        ? "收起简介" : "展开全部简介")
-                                }
-                            }
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: SodaSpacing.sm,
                                                       leading: SodaLayout.inset,
@@ -880,14 +872,16 @@ struct SongListView: View {
                     Color.clear.frame(height: 90).listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }.listStyle(.plain)
+                // Hero artwork to the very top edge, under
+                // the status bar and the floating buttons.
+                .ignoresSafeArea(edges: .top)
                 .scrollContentBackground(.hidden)
                 .listRowSeparatorTint(Color.primary.opacity(0.07))
                 .environment(\.editMode, .constant(editing ? .active : .inactive))
             }
         }
         .themeBackground()
-        .navigationTitle(displayTitle)
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .toolbar {
             if liveSongs.count < 12 || artistStyle {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -983,6 +977,15 @@ struct SongListView: View {
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
         } message: { Text(message ?? "") }
+        .sheet(isPresented: $showArtistInfo) {
+            ArtistInfoSheet(
+                name: displayTitle,
+                cover: cover ?? liveSongs.first?.cover,
+                genre: infoGenre,
+                bio: infoBio ?? intro)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.hidden)
+        }
         .onChange(of: query) { _ in if editing { editing = false } }
         .onChange(of: sort) { _ in if editing { editing = false } }
         .navigationDestination(isPresented: $showAllSongs) {
@@ -1001,9 +1004,7 @@ struct SongListView: View {
             && liveSongs.contains { $0.id == player.current?.id }
         return HStack(spacing: 26) {
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    introExpanded.toggle()
-                }
+                showArtistInfo = true
             } label: {
                 Image(systemName: "info")
                     .font(.title3.weight(.medium))
@@ -1016,7 +1017,7 @@ struct SongListView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(SodaPressButtonStyle())
-            .accessibilityLabel(introExpanded ? "收起简介" : "歌手简介")
+            .accessibilityLabel("歌手简介")
             Button {
                 if playingHere {
                     player.toggle()
@@ -1622,3 +1623,100 @@ struct MiniPlayer: View {
     }
 }
 
+
+/// Artist info sheet, opened by the hero i button and
+/// closed by the glass X or a swipe down: portrait at the
+/// top melting into a blurred backdrop, then the name,
+/// genre and biography in white, left aligned. Rows with
+/// no real data are omitted, never invented.
+struct ArtistInfoSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let name: String
+    let cover: String?
+    var genre: String? = nil
+    var bio: String? = nil
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            // Blurred portrait backdrop under everything, so
+            // the sheet keeps the photo's colours all the
+            // way down like the reference.
+            CoverImage(cover: cover, large: true)
+                .ignoresSafeArea()
+                .blur(radius: 60)
+                .overlay(Color.black.opacity(0.45))
+                .accessibilityHidden(true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Color.clear
+                        .aspectRatio(0.92, contentMode: .fit)
+                        .overlay {
+                            CoverImage(cover: cover, large: true)
+                        }
+                        .clipped()
+                        .mask {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black, location: 0.72),
+                                    .init(color: .clear, location: 1),
+                                ],
+                                startPoint: .top, endPoint: .bottom)
+                        }
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(name)
+                            .font(.system(size: 34, weight: .bold))
+                            .foregroundStyle(.white)
+                            .accessibilityAddTraits(.isHeader)
+                        if let genre, !genre.isEmpty {
+                            Text("类型")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.65))
+                                .padding(.top, 22)
+                            Text(genre)
+                                .font(.body)
+                                .foregroundStyle(.white)
+                                .padding(.top, 4)
+                        }
+                        if let bio, !bio.isEmpty {
+                            Text("简介")
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.top, 30)
+                            Text(bio)
+                                .font(.body)
+                                .lineSpacing(6)
+                                .foregroundStyle(.white.opacity(0.92))
+                                .fixedSize(horizontal: false,
+                                           vertical: true)
+                                .padding(.top, 12)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, -70)
+                    .padding(.bottom, 48)
+                }
+            }
+            .ignoresSafeArea(edges: .top)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(
+                        .white.opacity(0.35),
+                        lineWidth: SodaElevation.hairline))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(SodaPressButtonStyle())
+            .accessibilityLabel("关闭")
+            .padding(.leading, 16)
+            .padding(.top, 16)
+        }
+        .background(Color.black)
+    }
+}

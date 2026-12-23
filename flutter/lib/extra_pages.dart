@@ -34,10 +34,10 @@ Widget _extraScaffold(
             )
           : null,
       leadingWidth: showBack ? 68 : null,
-      title: Text(
-        title,
-        style: SodaType.headline(Theme.of(context).colorScheme.onSurface),
-      ),
+      // No top bar title anywhere: only the floating
+      // icons. The page name lives in its content header;
+      // `title` stays as the page's semantic label.
+      title: Semantics(label: title, child: const SizedBox.shrink()),
       actions: actions,
     ),
     body: SodaBackground(

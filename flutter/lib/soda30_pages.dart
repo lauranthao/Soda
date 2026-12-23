@@ -1267,6 +1267,7 @@ class _SmartLibraryPageState extends State<SmartLibraryPage> {
     }
     final target = await showModalBottomSheet<Playlist>(
       context: context,
+      showDragHandle: true,
       builder: (context) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,

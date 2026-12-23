@@ -80,6 +80,21 @@ extension View {
     func adaptiveContent() -> some View {
         modifier(AdaptiveContentModifier())
     }
+
+    /// No top bar anywhere: only the navigation icons
+    /// float over the page, no bar material and no centre
+    /// title, at any scroll position. Page identity lives
+    /// in the in-content header / hero name.
+    func floatingDetailBar(isDark: Bool) -> some View {
+        self
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Visibility.hidden,
+                               for: .navigationBar)
+            .toolbarColorScheme(isDark ? ColorScheme.dark
+                                       : ColorScheme.light,
+                                for: .navigationBar)
+    }
 }
 
 struct PageTitleHeader: View {

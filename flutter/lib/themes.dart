@@ -897,10 +897,11 @@ class _CustomThemePageState extends State<CustomThemePage> {
     }
 
     return Scaffold(
+      // No top bar title: only the back icon floats.
       appBar: AppBar(
-        title: const Text('自定义主题'),
         backgroundColor: Colors.transparent,
         elevation: 0,
+        scrolledUnderElevation: 0,
       ),
       body: SodaBackground(
         child: SafeArea(

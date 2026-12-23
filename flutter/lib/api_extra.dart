@@ -1241,9 +1241,15 @@ class ApiExtra {
 /// returns null and the page keeps its existing cover.
 /// Only an exact name match counts.
 class ArtistHeroArtwork {
-  const ArtistHeroArtwork({this.imageUrl, this.videoUrl});
+  const ArtistHeroArtwork(
+      {this.imageUrl, this.videoUrl, this.genre, this.bio});
   final String? imageUrl;
   final String? videoUrl;
+
+  /// Genre line and editorial biography for the artist
+  /// info sheet, when the catalog carries them.
+  final String? genre;
+  final String? bio;
 }
 
 abstract final class AppleArtistArtwork {
@@ -1329,8 +1335,40 @@ abstract final class AppleArtistArtwork {
         if (imageUrl != null) break;
       }
     }
-    if (imageUrl == null && videoUrl == null) return null;
-    return ArtistHeroArtwork(imageUrl: imageUrl, videoUrl: videoUrl);
+    final genres = (attributes['genreNames'] as List? ?? const [])
+        .map((g) => '$g'.trim())
+        .where((g) => g.isNotEmpty)
+        .toList();
+    final notes = attributes['editorialNotes'] as Map?;
+    var bio = cleanBio('${notes?['standard'] ?? ''}');
+    if (bio.isEmpty) bio = cleanBio('${notes?['short'] ?? ''}');
+    if (imageUrl == null &&
+        videoUrl == null &&
+        genres.isEmpty &&
+        bio.isEmpty) {
+      return null;
+    }
+    return ArtistHeroArtwork(
+      imageUrl: imageUrl,
+      videoUrl: videoUrl,
+      genre: genres.isEmpty ? null : genres.join(' / '),
+      bio: bio.isEmpty ? null : bio,
+    );
+  }
+
+  /// Editorial notes arrive with light HTML; the info
+  /// sheet shows plain paragraphs.
+  static String cleanBio(String text) {
+    var out = text;
+    for (final tag in ['<br />', '<br/>', '<br>', '</p>']) {
+      out = out.replaceAll(tag, '\n\n');
+    }
+    out = out.replaceAll(RegExp(r'<[^>]+>'), '');
+    return out
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty)
+        .join('\n\n');
   }
 
   static String? _artworkUrl(Map? artwork) {

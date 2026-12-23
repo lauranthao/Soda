@@ -580,7 +580,6 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   ArtistHeroArtwork? _heroArtwork;
   bool _relatedLoading = false;
   final _scrollController = ScrollController();
-  bool _showBarTitle = false;
 
   /// Scroll offset for the hero parallax, kept out of setState
   /// so scrolling rebuilds only the hero artwork layer.
@@ -626,17 +625,11 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
         }
       });
     }
-    // The bar title stays out of the way while the hero
-    // title is on screen, then takes over (with a surface
-    // behind it, so rows never scroll unreadably under it).
+    // No top bar, only the floating icons: the scroll
+    // offset feeds the hero parallax and nothing else.
     _scrollController.addListener(() {
       if (_scrollController.hasClients) {
         _scrollOffset.value = _scrollController.offset;
-      }
-      final show =
-          _scrollController.hasClients && _scrollController.offset > 380;
-      if (show != _showBarTitle && mounted) {
-        setState(() => _showBarTitle = show);
       }
     });
   }
@@ -1208,6 +1201,195 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     );
   }
 
+  /// Artist info sheet, opened by the hero i button and
+  /// closed by the glass X or a swipe down: portrait at
+  /// the top melting into a blurred backdrop, then the
+  /// name, genre and biography in white, left aligned.
+  /// Rows with no real data are omitted.
+  void _showArtistInfo(BuildContext context, List<Song> all) {
+    final cover = _heroArtwork?.imageUrl ?? widget.cover;
+    final genre = _heroArtwork?.genre;
+    final bio = _heroArtwork?.bio;
+    final albums = _related.albums.length;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) {
+        Widget photo({required double height, bool blurred = false}) {
+          final Widget image;
+          if (cover == null || cover.isEmpty) {
+            image = DecoratedBox(
+              decoration:
+                  BoxDecoration(gradient: context.sodaAccentGradient),
+            );
+          } else if (cover.startsWith('http')) {
+            image = Image.network(
+              sodaCoverUrl(cover)!,
+              fit: BoxFit.cover,
+              alignment: Alignment.topCenter,
+              cacheWidth: 1200,
+              errorBuilder: (_, __, ___) => DecoratedBox(
+                decoration:
+                    BoxDecoration(gradient: context.sodaAccentGradient),
+              ),
+            );
+          } else {
+            image = Image.file(
+              File(cover),
+              fit: BoxFit.cover,
+              alignment: Alignment.topCenter,
+              cacheWidth: 1200,
+              errorBuilder: (_, __, ___) => DecoratedBox(
+                decoration:
+                    BoxDecoration(gradient: context.sodaAccentGradient),
+              ),
+            );
+          }
+          return SizedBox(
+            height: height,
+            width: double.infinity,
+            child: blurred
+                ? ImageFiltered(
+                    imageFilter:
+                        ImageFilter.blur(sigmaX: 60, sigmaY: 60),
+                    child: image,
+                  )
+                : image,
+          );
+        }
+
+        return FractionallySizedBox(
+          heightFactor: 0.94,
+          child: ClipRRect(
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(28)),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      photo(height: double.infinity, blurred: true),
+                      const ColoredBox(color: Color(0x73000000)),
+                    ],
+                  ),
+                ),
+                ListView(
+                  padding: EdgeInsets.zero,
+                  children: [
+                    ShaderMask(
+                      shaderCallback: (rect) => const LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: [0, 0.72, 1],
+                        colors: [
+                          Colors.black,
+                          Colors.black,
+                          Colors.transparent
+                        ],
+                      ).createShader(rect),
+                      blendMode: BlendMode.dstIn,
+                      child: photo(height: 430),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 20, 48),
+                      child: Transform.translate(
+                        offset: const Offset(0, -70),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _title,
+                              style: const TextStyle(
+                                fontSize: 34,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
+                            if (genre != null && genre.isNotEmpty) ...[
+                              const SizedBox(height: 22),
+                              const Text(
+                                '类型',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: Color(0xA6FFFFFF),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                genre,
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                            if (bio != null && bio.isNotEmpty) ...[
+                              const SizedBox(height: 30),
+                              const Text(
+                                '简介',
+                                style: TextStyle(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                bio,
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  height: 1.55,
+                                  color: Color(0xEBFFFFFF),
+                                ),
+                              ),
+                            ] else ...[
+                              const SizedBox(height: 22),
+                              Text(
+                                [
+                                  '歌曲 ${all.length} 首',
+                                  if (albums > 0) '专辑 $albums 张',
+                                ].join(' · '),
+                                style: const TextStyle(
+                                  fontSize: 17,
+                                  color: Color(0xEBFFFFFF),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 70),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Positioned(
+                  top: 16,
+                  left: 16,
+                  child: IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.pop(sheetContext),
+                    icon: const Icon(CupertinoIcons.xmark,
+                        size: 20, color: Colors.white),
+                    style: IconButton.styleFrom(
+                      backgroundColor:
+                          Colors.black.withValues(alpha: 0.32),
+                      minimumSize: const Size(44, 44),
+                      side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.35),
+                          width: 0.5),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   /// Artist hero actions: info, the big white play
   /// circle, favourite star — centred under the name.
   Widget _artistHeroActions(
@@ -1228,26 +1410,8 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        glassCircle(CupertinoIcons.info, '歌手简介', () {
-          final albums = _related.albums.length;
-          showDialog<void>(
-            context: context,
-            builder: (context) => AlertDialog(
-              title: Text(_title),
-              content: Text([
-                if (widget.subtitle.isNotEmpty) widget.subtitle,
-                '歌曲 ${all.length} 首',
-                if (albums > 0) '专辑 $albums 张',
-              ].join('\n')),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('好'),
-                ),
-              ],
-            ),
-          );
-        }),
+        glassCircle(CupertinoIcons.info, '歌手简介',
+            () => _showArtistInfo(context, all)),
         const SizedBox(width: 26),
         IconButton(
           key: const ValueKey('soda-artist-hero-play'),
@@ -1523,8 +1687,9 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   /// Floating chrome over the full-bleed hero: a glass back
   /// button always, the title pill once the hero title has
   /// scrolled away, and playlist deletion for local playlists.
+  // No top bar: only the floating glass icons over the
+  // artwork, at any scroll position.
   Widget _floatingBar(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     Widget glassCircle({
       required IconData icon,
       required String tooltip,
@@ -1561,40 +1726,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                       width: 0.5),
                 ),
               ),
-              Expanded(
-                child: Center(
-                  child: AnimatedOpacity(
-                    opacity: _showBarTitle ? 1 : 0,
-                    duration: SodaMotion.of(context, SodaMotion.standard),
-                    child: Container(
-                      constraints: const BoxConstraints(maxWidth: 420),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 9),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(999),
-                        color: scheme.surface.withValues(alpha: 0.92),
-                        border: Border.all(
-                            color: scheme.onSurface.withValues(alpha: 0.08),
-                            width: 0.5),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.16),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: Text(
-                        _title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 16, fontWeight: FontWeight.w600),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+              const Spacer(),
               if (widget.localPlaylist != null)
                 glassCircle(
                   icon: CupertinoIcons.trash,

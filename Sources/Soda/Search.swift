@@ -1405,6 +1405,11 @@ extension SearchService {
 struct ArtistHeroArtwork: Equatable {
     var imageURL: String?
     var videoURL: String?
+    /// Genre line for the artist info sheet, when the
+    /// catalog carries one.
+    var genre: String? = nil
+    /// Editorial biography for the info sheet, plain text.
+    var bio: String? = nil
 }
 
 enum AppleArtistArtwork {
@@ -1487,8 +1492,38 @@ enum AppleArtistArtwork {
                 }
             }
         }
-        guard imageURL != nil || videoURL != nil else { return nil }
-        return ArtistHeroArtwork(imageURL: imageURL, videoURL: videoURL)
+        let genres = (attributes["genreNames"] as? [Any] ?? [])
+            .map { Net.str($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let notes = Net.dict(attributes["editorialNotes"])
+        var bio = Net.str(notes["standard"])
+        if bio.isEmpty { bio = Net.str(notes["short"]) }
+        bio = cleanBio(bio)
+        guard imageURL != nil || videoURL != nil
+                || !genres.isEmpty || !bio.isEmpty else { return nil }
+        return ArtistHeroArtwork(
+            imageURL: imageURL, videoURL: videoURL,
+            genre: genres.isEmpty ? nil
+                : genres.joined(separator: " / "),
+            bio: bio.isEmpty ? nil : bio)
+    }
+
+    /// Editorial notes arrive with light HTML; the info
+    /// sheet shows plain paragraphs.
+    static func cleanBio(_ text: String) -> String {
+        var out = text
+        for tag in ["<br />", "<br/>", "<br>", "</p>"] {
+            out = out.replacingOccurrences(of: tag, with: "\n\n")
+        }
+        out = out.replacingOccurrences(
+            of: "<[^>]+>", with: "", options: .regularExpression)
+        let lines = out.components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        var paragraphs: [String] = []
+        for line in lines where !line.isEmpty {
+            paragraphs.append(line)
+        }
+        return paragraphs.joined(separator: "\n\n")
     }
 
     private static func artworkURL(_ artwork: [String: Any]) -> String? {

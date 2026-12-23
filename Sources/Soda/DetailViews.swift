@@ -255,6 +255,8 @@ struct ArtistView: View {
                     }
                     .padding(.bottom, 110)
                 }
+                .ignoresSafeArea(edges: .top)
+                .floatingDetailBar(isDark: sodaPalette.isDark)
             }
             else if songs.isEmpty, let trailingSections {
                 // No playable songs loaded, but albums exist:
@@ -272,8 +274,10 @@ struct ArtistView: View {
                     }
                     .padding(.bottom, 110)
                 }
+                .ignoresSafeArea(edges: .top)
+                .floatingDetailBar(isDark: sodaPalette.isDark)
             }
-            else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "person", message: "这位歌手暂时没有可播放歌曲。").frame(maxHeight: .infinity) }
+            else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "person", message: "这位歌手暂时没有可播放歌曲。").frame(maxHeight: .infinity).floatingDetailBar(isDark: sodaPalette.isDark) }
             else {
                 SongListView(title: artist.name, songs: songs,
                              cover: heroArtwork?.imageURL ?? artist.cover,
@@ -297,12 +301,12 @@ struct ArtistView: View {
                              featuredExpandsToAll: true,
                              artistStyle: true,
                              preFeatured: latestAlbumCard,
-                             heroMotionURL: heroArtwork?.videoURL)
+                             heroMotionURL: heroArtwork?.videoURL,
+                             infoGenre: heroArtwork?.genre,
+                             infoBio: heroArtwork?.bio)
             }
         }
         .themeBackground()
-        .ignoresSafeArea(edges: .top)
-        .navigationTitle(artist.name)
         .task(id: artist.id) {
             guard fixtureSongs == nil else { return }
             loading = true
@@ -500,8 +504,10 @@ struct AlbumView: View {
                     }
                     SodaLoadingState(text: "加载专辑歌曲")
                 }.padding(.bottom, 110) }
+                .ignoresSafeArea(edges: .top)
+                .floatingDetailBar(isDark: sodaPalette.isDark)
             }
-            else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "square.stack", message: "这张专辑暂时没有可播放歌曲。").frame(maxHeight: .infinity) }
+            else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "square.stack", message: "这张专辑暂时没有可播放歌曲。").frame(maxHeight: .infinity).floatingDetailBar(isDark: sodaPalette.isDark) }
             else {
                 SongListView(title: album.name, songs: songs, cover: album.cover,
                              subtitle: album.artist, albumStyle: true,
@@ -520,8 +526,6 @@ struct AlbumView: View {
             }
         }
         .themeBackground()
-        .ignoresSafeArea(edges: .top)
-        .navigationTitle(album.name)
         .navigationDestination(isPresented: Binding(
             get: { artistTarget != nil },
             set: { if !$0 { artistTarget = nil } }
@@ -678,8 +682,10 @@ struct PlaylistHitView: View {
                     }
                     SodaLoadingState(text: "加载歌单歌曲")
                 }.padding(.bottom, 110) }
+                .ignoresSafeArea(edges: .top)
+                .floatingDetailBar(isDark: sodaPalette.isDark)
             }
-            else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "music.note.list", message: "这个歌单暂时没有可播放歌曲。").frame(maxHeight: .infinity) }
+            else if songs.isEmpty { SodaEmptyState(title: "暂无歌曲", icon: "music.note.list", message: "这个歌单暂时没有可播放歌曲。").frame(maxHeight: .infinity).floatingDetailBar(isDark: sodaPalette.isDark) }
             else {
                 SongListView(title: hit.name, songs: songs, cover: hit.cover,
                              subtitle: subtitleText,
@@ -699,8 +705,6 @@ struct PlaylistHitView: View {
             }
         }
         .themeBackground()
-        .ignoresSafeArea(edges: .top)
-        .navigationTitle(hit.name)
         .task {
             guard fixtureSongs == nil else { return }
             loaded = try? await SearchService.neteasePlaylist(hit.id)

@@ -37,7 +37,7 @@ part 'soda60.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 163;
+const sodaBuild = 164;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -4924,6 +4924,7 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
         surfaceTintColor: Colors.transparent,
       ),
       bottomSheetTheme: BottomSheetThemeData(
+        showDragHandle: true,
         backgroundColor: spec.card,
         surfaceTintColor: Colors.transparent,
         shape: const RoundedRectangleBorder(
@@ -5541,6 +5542,7 @@ class MiniPlayer extends StatefulWidget {
 
 class _MiniPlayerState extends State<MiniPlayer> {
   double _dragDx = 0;
+  double _dragDy = 0;
 
   Store get store => widget.store;
   PlayerCtl get player => widget.player;
@@ -5583,9 +5585,19 @@ class _MiniPlayerState extends State<MiniPlayer> {
                   Expanded(
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      // Swipe the mini player: left for next,
-                      // right for previous; a plain tap still
-                      // opens the player page.
+                      // Swipe the mini player: up opens the
+                      // player page, left for next, right for
+                      // previous; a plain tap still opens it.
+                      onVerticalDragStart: (_) => _dragDy = 0,
+                      onVerticalDragUpdate: (details) =>
+                          _dragDy += details.delta.dy,
+                      onVerticalDragEnd: (details) {
+                        if (_dragDy < -24 ||
+                            (details.primaryVelocity ?? 0) < -320) {
+                          open();
+                        }
+                        _dragDy = 0;
+                      },
                       onHorizontalDragStart: (_) => _dragDx = 0,
                       onHorizontalDragUpdate: (details) =>
                           _dragDx += details.delta.dx,
@@ -8061,6 +8073,7 @@ class PlayerPage extends StatefulWidget {
 
 class _PlayerPageState extends State<PlayerPage> {
   bool showLyrics = false;
+  double _playerDragDy = 0;
   bool scrubHover = false;
   double? scrubValue;
 
@@ -8248,7 +8261,27 @@ class _PlayerPageState extends State<PlayerPage> {
         width: width,
         child: Padding(
           padding: EdgeInsets.only(top: topPadding, bottom: bottomPadding),
-          child: Column(
+          // Swipe down anywhere on the artwork page closes
+          // the player, like Apple Music. With lyrics open
+          // the list keeps the vertical drag for scrolling,
+          // and the top bar flick still closes.
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onVerticalDragStart:
+                showLyrics ? null : (_) => _playerDragDy = 0,
+            onVerticalDragUpdate: showLyrics
+                ? null
+                : (details) => _playerDragDy += details.delta.dy,
+            onVerticalDragEnd: showLyrics
+                ? null
+                : (details) {
+                    if (_playerDragDy > 90 ||
+                        (details.primaryVelocity ?? 0) > 700) {
+                      Navigator.pop(context);
+                    }
+                    _playerDragDy = 0;
+                  },
+            child: Column(
             children: [
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
@@ -8352,6 +8385,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 ),
               ),
             ],
+            ),
           ),
         ),
       ),

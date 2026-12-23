@@ -1832,6 +1832,14 @@ final class Soda60DetailTests: XCTestCase {
                 "artwork": ["url": "https://img.example/a/{w}x{h}bb.jpg"],
             ])?.imageURL, "https://img.example/a/1200x1200bb.jpg")
         XCTAssertNil(AppleArtistArtwork.parse(attributes: [:]))
+        // Genre + biography for the info sheet, HTML cleaned.
+        let info = AppleArtistArtwork.parse(attributes: [
+            "genreNames": ["粤语流行"],
+            "editorialNotes": [
+                "standard": "第一段。\n<br />\n第二段<b>加粗</b>。"],
+        ])
+        XCTAssertEqual(info?.genre, "粤语流行")
+        XCTAssertEqual(info?.bio, "第一段。\n\n第二段加粗。")
     }
 
     func testDetailCatalogGroupedAlbumsMarkedLocal() {

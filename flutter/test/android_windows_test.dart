@@ -49,8 +49,8 @@ void main() {
     restored.dispose();
   });
 
-  test('build number is 163', () {
-    expect(sodaBuild, 163);
+  test('build number is 164', () {
+    expect(sodaBuild, 164);
   });
 
   test('http cover urls upgrade to https for Android', () {
@@ -84,5 +84,11 @@ void main() {
     expect(parsed?.videoUrl, 'https://video.example/square.m3u8');
     expect(parsed?.imageUrl, 'https://img.example/tall/1200x1200sr.jpg');
     expect(AppleArtistArtwork.parse({}), isNull);
+    final info = AppleArtistArtwork.parse({
+      'genreNames': ['粤语流行'],
+      'editorialNotes': {'standard': '第一段。\n<br />\n第二段<b>加粗</b>。'},
+    });
+    expect(info?.genre, '粤语流行');
+    expect(info?.bio, '第一段。\n\n第二段加粗。');
   });
 }
