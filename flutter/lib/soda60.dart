@@ -775,17 +775,19 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
   /// share sheet, falling back to the clipboard where sharing
   /// is unavailable.
   Future<void> _share(List<Song> songs) async {
-    final albumArtist = widget.album?.artist ?? '';
-    final text = switch (widget.kind) {
-      SodaDetailKind.artist => '歌手「$_title」· Soda',
-      SodaDetailKind.album =>
-        '专辑「$_title」${albumArtist.isEmpty ? '' : ' - $albumArtist'} · Soda',
-      _ => '歌单「$_title」· ${songs.length} 首 · Soda',
+    final payload = switch (widget.kind) {
+      SodaDetailKind.artist when widget.artist != null =>
+        SodaSharePayload.artist(widget.artist!),
+      SodaDetailKind.album when widget.album != null =>
+        SodaSharePayload.album(widget.album!),
+      SodaDetailKind.playlist when widget.playlistItem != null =>
+        SodaSharePayload.playlist(widget.playlistItem!),
+      _ => SodaSharePayload.ownPlaylist(_title, songs),
     };
     try {
-      await Share.share(text);
+      await shareSodaPayload(payload);
     } catch (_) {
-      await Clipboard.setData(ClipboardData(text: text));
+      await Clipboard.setData(ClipboardData(text: payload.text));
       if (mounted) toast(context, '已复制到剪贴板');
     }
   }

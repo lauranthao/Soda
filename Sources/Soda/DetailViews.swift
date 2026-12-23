@@ -296,7 +296,7 @@ struct ArtistView: View {
                              featuredTitle: "歌曲排行",
                              featuredSongs: DetailCatalog.hotSingles(songs),
                              intro: introText,
-                             shareText: artist.name,
+                             sharePayload: .artist(artist, cover: heroArtwork?.imageURL ?? artist.cover),
                              trailing: albumSections,
                              featuredExpandsToAll: true,
                              artistStyle: true,
@@ -516,9 +516,7 @@ struct AlbumView: View {
                                 label: library.isFavouriteAlbum(album.id)
                                     ? "已收藏专辑" : "收藏专辑",
                                 toggle: { library.toggleFavouriteAlbum(album) }),
-                             shareText: album.artist.isEmpty
-                                ? album.name
-                                : "\(album.name) · \(album.artist)",
+                             sharePayload: .album(album),
                              metadataLine: metadataLine,
                              onSubtitleTap: album.artist.isEmpty
                                 ? nil : { openArtist() },
@@ -694,9 +692,7 @@ struct PlaylistHitView: View {
                                 label: saved ? "已收藏到我的歌单" : "收藏到我的歌单",
                                 toggle: { collect() }),
                              intro: descriptionText,
-                             shareText: creatorText.map {
-                                "\(hit.name) · \($0)"
-                             } ?? hit.name,
+                             sharePayload: .playlist(hit),
                              trailing: relatedSection)
                     // Collect lives in the hero actions (and
                     // the toolbar menu); a second full-width

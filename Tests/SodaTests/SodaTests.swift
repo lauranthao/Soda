@@ -2177,3 +2177,48 @@ final class SodaGapFillTests: XCTestCase {
             translation: -10, predicted: -73))
     }
 }
+
+final class ShareDeepLinkTests: XCTestCase {
+    func testSongShareRoundTrip() {
+        let song = Song(name: "晴天", artist: "周杰伦", album: "叶惠美",
+                        cover: "https://example.com/c.jpg",
+                        durationMS: 269000, platform: .netease,
+                        handle: "186016", numericID: "186016")
+        let payload = SodaSharePayload.song(song)
+        XCTAssertTrue(payload.webURL.absoluteString
+            .hasPrefix("https://lauranthao.github.io/Soda/share.html?d="))
+        XCTAssertTrue(payload.text.contains(payload.webURL.absoluteString))
+        guard case .song(let parsed)? = SodaDeepLink.parse(payload.appURL)
+        else { return XCTFail("song link did not parse") }
+        XCTAssertEqual(parsed.name, "晴天")
+        XCTAssertEqual(parsed.artist, "周杰伦")
+        XCTAssertEqual(parsed.handle, "186016")
+        XCTAssertEqual(parsed.platform, .netease)
+        guard case .song? = SodaDeepLink.parse(payload.webURL)
+        else { return XCTFail("web link did not parse") }
+    }
+    func testArtistAndOwnPlaylistRoundTrip() {
+        let artist = SodaSharePayload.artist(
+            ArtistHit(id: "6452", name: "周杰伦", cover: nil, detail: ""))
+        guard case .artist(let hit)? = SodaDeepLink.parse(artist.appURL)
+        else { return XCTFail("artist link did not parse") }
+        XCTAssertEqual(hit.id, "6452")
+        let list = Playlist(name: "我的歌单", songs: [
+            Song(name: "a", artist: "b", platform: .qq, handle: "m1"),
+            Song(name: "local", artist: "b", platform: .local, handle: ""),
+        ])
+        let payload = SodaSharePayload.ownPlaylist(list)
+        guard case .ownPlaylist(let parsed)? =
+            SodaDeepLink.parse(payload.appURL)
+        else { return XCTFail("playlist link did not parse") }
+        XCTAssertEqual(parsed.name, "我的歌单")
+        XCTAssertEqual(parsed.songs.count, 1)
+        XCTAssertEqual(parsed.songs.first?.platform, .qq)
+    }
+    func testGarbageLinkRejected() {
+        XCTAssertNil(SodaDeepLink.parse(
+            URL(string: "soda://share/d/not-base64!!")!))
+        XCTAssertNil(SodaDeepLink.parse(
+            URL(string: "https://example.com/")!))
+    }
+}

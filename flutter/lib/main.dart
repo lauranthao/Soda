@@ -32,12 +32,13 @@ part 'themes.dart';
 part 'soda30.dart';
 part 'soda30_pages.dart';
 part 'soda60.dart';
+part 'share_link.dart';
 
 /// Default accent (奶油汽水); the active theme's accent is read through
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 165;
+const sodaBuild = 166;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -4835,6 +4836,23 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
           scrollBehavior: const SodaScrollBehavior(),
           theme: _theme(store.themeSpec),
           home: Shell(store: store, player: player),
+          onGenerateInitialRoutes: (initialRoute) {
+            final page = sodaDeepLinkPage(initialRoute,
+                store: store, player: player);
+            return [
+              MaterialPageRoute(
+                builder: (_) =>
+                    page ?? Shell(store: store, player: player),
+              ),
+            ];
+          },
+          onGenerateRoute: (settings) {
+            final page = sodaDeepLinkPage(settings.name ?? '',
+                store: store, player: player);
+            if (page == null) return null;
+            return MaterialPageRoute(
+                builder: (_) => page, settings: settings);
+          },
         );
       },
     );
@@ -9081,7 +9099,7 @@ class _PlayerPageState extends State<PlayerPage> {
                 title: const Text('分享歌曲'),
                 onTap: () {
                   Navigator.pop(context);
-                  Share.share('${song.name} - ${song.artist}');
+                  shareSodaPayload(SodaSharePayload.song(song));
                 }),
             ListTile(
                 leading: const Icon(CupertinoIcons.doc_on_clipboard),

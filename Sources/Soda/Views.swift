@@ -23,6 +23,7 @@ struct ContentView: View {
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showOnboarding = false
+    @State private var deepLink: SodaDeepLink?
     var body: some View {
         tabInterface
         .background { ThemeBackground() }
@@ -70,6 +71,29 @@ struct ContentView: View {
             playerCover
         }
         .sheet(isPresented: $showOnboarding) { OnboardingView().sodaBottomSheet(.large) }
+        .sheet(item: $deepLink) { link in
+            switch link {
+            case .artist(let hit):
+                NavigationStack { ArtistView(artist: hit) }.sodaBottomSheet(.large)
+            case .album(let hit):
+                NavigationStack { AlbumView(album: hit) }.sodaBottomSheet(.large)
+            case .playlist(let hit):
+                NavigationStack { PlaylistHitView(hit: hit) }.sodaBottomSheet(.large)
+            case .ownPlaylist(let list):
+                NavigationStack { SharedPlaylistView(playlist: list) }.sodaBottomSheet(.large)
+            case .song:
+                EmptyView()
+            }
+        }
+        .onOpenURL { url in
+            guard let link = SodaDeepLink.parse(url) else { return }
+            if case .song(let song) = link {
+                player.play(song, in: [song], source: "share")
+                showPlayer = true
+            } else {
+                deepLink = link
+            }
+        }
         .alert("播放失败", isPresented: Binding(get: { player.error != nil && !showPlayer }, set: { if !$0 { player.error = nil } })) {
             Button("一键换线") { player.switchSource() }
             Button("好", role: .cancel) { player.error = nil }
@@ -518,6 +542,9 @@ struct SongRow: View {
         }
         Button { player.switchSource(song, in: list) } label: {
             Label("换条线路播", systemImage: "arrow.triangle.2.circlepath")
+        }
+        Button { SodaShare.present(.song(song)) } label: {
+            Label("分享歌曲", systemImage: "square.and.arrow.up")
         }
         Button { rowSheet = .comments } label: { Label("评论", systemImage: "text.bubble") }
         if song.localFile == nil {

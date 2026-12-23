@@ -2413,7 +2413,7 @@ struct PlayerView: View {
                     }
                 }
                 styledUtilityButton(icon: "square.and.arrow.up", label: "", color: cream, s: s) {
-                    showPoster = true
+                    if let song = player.current { SodaShare.present(.song(song)) }
                 }
             }
             .frame(height: 48 * s)
@@ -2455,7 +2455,7 @@ struct PlayerView: View {
                 .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
                 Spacer(minLength: 8)
                 likeButton(song, color: .white, filled: sodaColor, size: 22)
-                Button { showPoster = true } label: {
+                Button { SodaShare.present(.song(song)) } label: {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 20, weight: .medium))
                         .frame(width: 48, height: 48).contentShape(Rectangle())
@@ -2701,7 +2701,7 @@ struct PlayerView: View {
                 }
                 styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
                                     color: cream, s: s) {
-                    showPoster = true
+                    if let song = player.current { SodaShare.present(.song(song)) }
                 }
             }
             .padding(.horizontal, 26)
@@ -2804,7 +2804,7 @@ struct PlayerView: View {
                 }
                 styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
                                     color: cream, s: s) {
-                    showPoster = true
+                    if let song = player.current { SodaShare.present(.song(song)) }
                 }
             }
             .padding(.horizontal, 28)
@@ -2996,7 +2996,7 @@ struct PlayerView: View {
                 }
                 styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
                                     color: .white, s: s, glassCircle: true) {
-                    showPoster = true
+                    if let song = player.current { SodaShare.present(.song(song)) }
                 }
                 airplayUtility(label: "隔空播放", color: .white, s: s,
                                glassCircle: true)

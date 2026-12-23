@@ -100,7 +100,7 @@ struct LibraryView: View {
                                 } ?? playlist.songs.first?.cover,
                                 subtitle: playlist.creator,
                                 intro: playlist.description,
-                                shareText: playlist.name)
+                                sharePayload: .ownPlaylist(playlist))
                         } label: {
                             HStack(spacing: 12) {
                                 if let coverFile = playlist.coverFile {
@@ -571,8 +571,9 @@ struct SongListView: View {
     /// Introduction under the hero (artist bio, playlist
     /// description). Nil or empty shows nothing.
     var intro: String? = nil
-    /// Text offered by the toolbar share action. Nil hides it.
-    var shareText: String? = nil
+    /// Share payload (cover image + deep link) offered by
+    /// the toolbar share action. Nil hides it.
+    var sharePayload: SodaSharePayload? = nil
     /// Full metadata line replacing the default count line
     /// (album page: date · kind · tracks · total length).
     var metadataLine: String? = nil
@@ -899,8 +900,8 @@ struct SongListView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if let shareText, !shareText.isEmpty {
-                        ShareLink(item: shareText) {
+                    if let sharePayload {
+                        Button { SodaShare.present(sharePayload) } label: {
                             Label("分享", systemImage: "square.and.arrow.up")
                         }
                     }
