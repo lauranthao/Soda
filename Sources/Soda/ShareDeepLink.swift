@@ -19,12 +19,14 @@ struct SodaSharePayload: Identifiable {
     // ("已停止访问该网页", seen 2026-12-24). Not statically
     // or jsDelivr either: they serve .html as text/plain, so
     // the share page opened as raw source (seen 2026-12-24).
-    // githack serves the repo file as text/html; its CDN
-    // host rides along in the share text as backup.
+    // githack served text/html but would not open from the
+    // mainland (seen 2026-12-24), so the share page now
+    // rides the line-check Worker, which re-serves
+    // docs/share.html as text/html; githack stays backup.
     static let siteBase =
-        "https://raw.githack.com/lauranthao/Soda/main/docs/share.html"
+        "https://hao-music-source.hao030610.workers.dev/share"
     static let backupBase =
-        "https://rawcdn.githack.com/lauranthao/Soda/main/docs/share.html"
+        "https://raw.githack.com/lauranthao/Soda/main/docs/share.html"
 
     var encoded: String {
         var dict: [String: Any] = [
@@ -42,13 +44,13 @@ struct SodaSharePayload: Identifiable {
             .replacingOccurrences(of: "=", with: "")
     }
     var webURL: URL {
-        URL(string: "\(Self.siteBase)?d=\(encoded)&v=168")!
+        URL(string: "\(Self.siteBase)?d=\(encoded)&v=169")!
     }
     var appURL: URL {
         URL(string: "soda://share/d/\(encoded)")!
     }
     var backupURL: URL {
-        URL(string: "\(Self.backupBase)?d=\(encoded)&v=168")!
+        URL(string: "\(Self.backupBase)?d=\(encoded)&v=169")!
     }
     var text: String {
         let head = subtitle.isEmpty ? title : "\(title) · \(subtitle)"

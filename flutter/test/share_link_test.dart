@@ -15,7 +15,7 @@ void main() {
       handle: '186016',
     ));
     expect(payload.webUrl,
-        startsWith('https://raw.githack.com/lauranthao/Soda/main/docs/share.html?d='));
+        startsWith('https://hao-music-source.hao030610.workers.dev/share?d='));
     expect(payload.text, contains(payload.webUrl));
     var encoded = payload.encoded;
     while (encoded.length % 4 != 0) {
