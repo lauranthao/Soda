@@ -181,10 +181,10 @@ struct ContentView: View {
         }
     }
 
-    // iOS 26: system tab bar capsule that minimizes on scroll down,
-    // with the mini player riding as the bottom accessory — inline
-    // beside the minimized bar, expanded above it otherwise. Search
-    // stays inside the one capsule (no detached search circle).
+    // iOS 26: one system tab bar capsule with search joined inside
+    // it like before (no detached search circle). The bar never
+    // minimizes on scroll down, so the search tab and the mini
+    // player accessory above the bar stay visible at all times.
     @ViewBuilder
     private var tabInterface: some View {
         if #available(iOS 26.0, *) {
@@ -195,7 +195,7 @@ struct ContentView: View {
                 Tab("设置", systemImage: "gearshape", value: 4) { SettingsView().adaptiveContent() }
                 Tab("搜索", systemImage: "magnifyingglass", value: 0) { offlineAware { SearchView() }.adaptiveContent() }
             }
-            .tabBarMinimizeBehavior(.onScrollDown)
+            .tabBarMinimizeBehavior(.never)
         } else {
             TabView(selection: $selectedTab) {
                 SodaHomeView().adaptiveContent().tabItem { Label("主页", systemImage: "house") }.tag(2)
