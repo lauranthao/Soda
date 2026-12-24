@@ -343,18 +343,22 @@ enum SodaShare {
         let codeFont = UIFont.monospacedSystemFont(
             ofSize: 20, weight: .regular)
         let textWidth: CGFloat = printable ? 540 : width - 80
-        let codeHeight = printable
+        let codeAttributes: [NSAttributedString.Key: Any] = [
+            .font: codeFont,
+        ]
+        let codeHeight: CGFloat = printable
             ? (codeText as NSString).boundingRect(
                 with: CGSize(width: textWidth,
                              height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin],
-                attributes: [.font: codeFont], context: nil).height
+                attributes: codeAttributes, context: nil).height
             : 0
         let qrSize: CGFloat = 260
         let panelTextHeight: CGFloat = 56 + 44 + 40
             + (printable ? codeHeight + 16 : 0)
-        let panelHeight = max(panelTextHeight,
-                              printable ? qrSize + 44 : 0) + 72
+        let panelHeight: CGFloat = max(
+            panelTextHeight,
+            printable ? qrSize + 44 : 0) + 72
         let size = CGSize(width: width,
                           height: coverHeight + panelHeight)
         return UIGraphicsImageRenderer(size: size).image { context in
@@ -391,10 +395,9 @@ enum SodaShare {
                            width: width, height: panelHeight))
             var y = coverHeight + 36
             func draw(_ text: String, font: UIFont,
-                      color: UIColor, height: CGFloat,
-                      width: CGFloat = textWidth) {
+                      color: UIColor, height: CGFloat) {
                 (text as NSString).draw(
-                    in: CGRect(x: 40, y: y, width: width,
+                    in: CGRect(x: 40, y: y, width: textWidth,
                                height: height),
                     withAttributes: [
                         .font: font, .foregroundColor: color])
@@ -424,31 +427,30 @@ enum SodaShare {
                     UIColor.white.setFill()
                     cg.fill(qrRect.insetBy(dx: -12, dy: -12))
                     qr.draw(in: qrRect)
+                    let hintStyle = NSMutableParagraphStyle()
+                    hintStyle.alignment = .center
+                    let hintAttributes: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: 26),
+                        .foregroundColor: UIColor.white
+                            .withAlphaComponent(0.75),
+                        .paragraphStyle: hintStyle,
+                    ]
                     ("长按识别" as NSString).draw(
                         in: CGRect(x: width - 40 - qrSize,
                                    y: qrRect.maxY + 16,
                                    width: qrSize, height: 36),
-                        withAttributes: [
-                            .font: UIFont.systemFont(ofSize: 26),
-                            .foregroundColor: UIColor.white
-                                .withAlphaComponent(0.75),
-                            .paragraphStyle: {
-                                let style = NSMutableParagraphStyle()
-                                style.alignment = .center
-                                return style
-                            }(),
-                        ])
+                        withAttributes: hintAttributes)
                 }
             }
         }
     }
 
     private static func qrImage(_ text: String) -> UIImage? {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator")
-        else { return nil }
-        filter.setValue(Data(text.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage else { return nil }
+        guard let filter = CIFilter(
+            name: "CIQRCodeGenerator",
+            parameters: ["inputMessage": Data(text.utf8),
+                         "inputCorrectionLevel": "M"]),
+              let output = filter.outputImage else { return nil }
         let scaled = output.transformed(
             by: CGAffineTransform(scaleX: 10, y: 10))
         guard let cg = CIContext().createCGImage(
