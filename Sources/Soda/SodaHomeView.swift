@@ -19,9 +19,9 @@ struct SodaHomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: SodaSpacing.xl) {
-                    Text("主页")
-                        .font(.largeTitle.bold()).tracking(-0.8)
-                        .foregroundStyle(sodaPalette.text)
+                    SodaPageHeader(eyebrow: "SODA · YOUR MUSIC SPACE",
+                                   title: "主页",
+                                   subtitle: "从最近播放开始，也可以探索新的声音与灵感。")
                         .padding(.horizontal, SodaLayout.inset)
                     featuredSection
                     songShelf(title: "最近播放", songs: library.recent)

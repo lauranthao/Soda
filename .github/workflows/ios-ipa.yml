@@ -29,7 +29,7 @@ jobs:
           cat Soda.ipa.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: Soda-0.1.1-build187
+          name: Soda-0.1.1-build188
           path: |
             Soda.ipa
             Soda.ipa.sha256

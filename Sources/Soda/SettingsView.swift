@@ -201,14 +201,13 @@ struct SettingsView: View {
     }
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    SodaPageHeader(eyebrow: "Soda · Settings", title: "设置",
-                                   subtitle: "音质、播放、外观和数据都在这里。")
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: SodaSpacing.sm, leading: 0, bottom: SodaSpacing.md, trailing: 0))
-                }
+            VStack(spacing: 0) {
+                SodaPageHeader(eyebrow: "Soda · Settings", title: "设置",
+                               subtitle: "音质、播放、外观和数据都在这里。")
+                    .padding(.horizontal, SodaLayout.inset)
+                    .padding(.top, SodaSpacing.sm)
+                    .padding(.bottom, SodaSpacing.md)
+                Form {
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("音质")) {
                     Picker("播放音质", selection: Binding(
@@ -564,6 +563,7 @@ struct SettingsView: View {
                     }
                 }
                 .themeCardRow()
+                }
             }
             .themeBackground()
             .navigationTitle("")
