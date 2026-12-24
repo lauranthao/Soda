@@ -19,12 +19,6 @@ struct ContentView: View {
     @State private var showPlayer = false
     @Namespace private var playerTransition
     @State private var selectedTab = 2
-    /// True while the iOS 26 tab bar is minimized on
-    /// scroll (reported by the mini player accessory
-    /// placement): search then leaves the capsule and
-    /// stands as its own button; expanded, it is a
-    /// plain tab joined inside the capsule.
-    @State private var tabBarMinimized = false
     @State private var showBackupReminder = false
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -72,39 +66,7 @@ struct ContentView: View {
             }
         }
         .modifier(MiniPlayerAccessory(showPlayer: $showPlayer,
-                                      transition: playerTransition,
-                                      tabBarMinimized: $tabBarMinimized))
-        .overlay(alignment: .bottomTrailing) {
-            if tabBarMinimized, selectedTab != 0 {
-                Button { selectedTab = 0 } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 48, height: 48)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .overlay(Circle().strokeBorder(
-                            Color.primary.opacity(0.08),
-                            lineWidth: SodaElevation.hairline))
-                        .shadow(color: .black.opacity(
-                                    SodaElevation.floatingShadowOpacity),
-                                radius: SodaElevation.floatingShadowRadius,
-                                y: SodaElevation.floatingShadowY)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("搜索")
-                .padding(.trailing, 20)
-                // Same row as the minimized tab circle and
-                // the inline mini player: their pill bottom
-                // sits ~25pt off the screen edge, so the
-                // search circle drops 9pt into the safe
-                // area to share that baseline instead of
-                // floating above the mini player.
-                .padding(.bottom, 0)
-                .offset(y: 9)
-                .transition(.scale(scale: 0.8).combined(with: .opacity))
-            }
-        }
-        .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .emphasis), value: tabBarMinimized)
+                                      transition: playerTransition))
         .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .emphasis), value: player.current != nil)
         .fullScreenCover(isPresented: $showPlayer) {
             playerCover
@@ -219,11 +181,10 @@ struct ContentView: View {
         }
     }
 
-    // iOS 26: expanded, search is a plain tab joined
-    // inside the capsule; scrolling down minimizes the
-    // bar, the mini player shrinks inline, and search
-    // stands as its own button beside them (overlay
-    // above). Never riding on the mini player.
+    // iOS 26: system tab bar capsule that minimizes on scroll down,
+    // with the mini player riding as the bottom accessory — inline
+    // beside the minimized bar, expanded above it otherwise. Search
+    // stays inside the one capsule (no detached search circle).
     @ViewBuilder
     private var tabInterface: some View {
         if #available(iOS 26.0, *) {
@@ -232,7 +193,7 @@ struct ContentView: View {
                 Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 3 }) }.adaptiveContent() }
                 Tab("资料库", systemImage: "rectangle.stack", value: 3) { LibraryView().adaptiveContent() }
                 Tab("设置", systemImage: "gearshape", value: 4) { SettingsView().adaptiveContent() }
-                Tab("搜索", systemImage: "magnifyingglass", value: 0) { offlineAware { SearchView() }.adaptiveContent() }
+                Tab("搜索", systemImage: "magnifyingglass", value: 0, role: .search) { offlineAware { SearchView() }.adaptiveContent() }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
@@ -478,19 +439,9 @@ private struct PlayerTransitionSource: ViewModifier {
     var transition: Namespace.ID?
     @ViewBuilder
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *), let transition {
-            // Unclipped: a clip at rest would cut the
-            // accessory glass edge over a white page.
+        if #available(iOS 18.0, *), let transition {
             content.matchedTransitionSource(
                 id: "sodaPlayerSurface", in: transition)
-        } else if #available(iOS 18.0, *), let transition {
-            // The mini bar is a rounded capsule; without
-            // its shape the zoom lands square.
-            content.matchedTransitionSource(
-                id: "sodaPlayerSurface", in: transition) {
-                $0.clipShape(RoundedRectangle(
-                    cornerRadius: 26, style: .continuous))
-            }
         } else {
             content
         }
@@ -501,7 +452,6 @@ struct MiniPlayerAccessory: ViewModifier {
     @EnvironmentObject var player: Player
     @Binding var showPlayer: Bool
     var transition: Namespace.ID? = nil
-    @Binding var tabBarMinimized: Bool
     // Reference behaviour: attach the accessory only while a track is
     // loaded. Leaving tabViewBottomAccessory on with empty content still
     // renders an empty translucent platter above the tab bar when idle,
@@ -512,8 +462,7 @@ struct MiniPlayerAccessory: ViewModifier {
         if player.current != nil {
             if #available(iOS 26.0, *) {
                 content.tabViewBottomAccessory {
-                    InlineAwareMiniPlayer(open: { showPlayer = true },
-                                          tabBarMinimized: $tabBarMinimized)
+                    InlineAwareMiniPlayer { showPlayer = true }
                         .modifier(PlayerTransitionSource(
                             transition: transition))
                 }
@@ -538,19 +487,11 @@ private struct InlineAwareMiniPlayer: View {
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
     @State private var lastKnownInline: Bool?
     let open: () -> Void
-    @Binding var tabBarMinimized: Bool
     var body: some View {
         MiniPlayer(open: open, inline: placement.map { $0 == .inline } ?? lastKnownInline ?? false)
             .onChange(of: placement.map { $0 == .inline }, initial: true) { _, isInline in
-                if let isInline {
-                    lastKnownInline = isInline
-                    // Inline accessory == minimized tab bar.
-                    if tabBarMinimized != isInline {
-                        tabBarMinimized = isInline
-                    }
-                }
+                if let isInline { lastKnownInline = isInline }
             }
-            .onDisappear { tabBarMinimized = false }
     }
 }
 
