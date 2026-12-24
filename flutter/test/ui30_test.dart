@@ -339,7 +339,7 @@ void main() {
     expect(find.text('我喜欢的音乐'), findsWidgets);
     await ctrlDigit(LogicalKeyboardKey.digit5);
     expect(shellIndex(), 4);
-    expect(find.text('设置、音质、播放、外观和数据都在这里。'), findsWidgets);
+    expect(find.text('音质、播放、外观和数据都在这里。'), findsWidgets);
     await ctrlDigit(LogicalKeyboardKey.digit1);
     expect(shellIndex(), 0);
     await ctrlDigit(LogicalKeyboardKey.digit2);

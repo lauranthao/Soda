@@ -162,6 +162,10 @@ struct SearchView: View {
                 hotWordsTask?.cancel()
                 hotWordsTask = nil
                 loadingMore = false
+                // Leaving mid-search cancels the tasks; the
+                // flag must reset too or the page shows
+                // "搜索中" forever on return.
+                searching = false
             }
         }
     }
@@ -409,12 +413,16 @@ struct SearchView: View {
         searching = true
         let metaTask = Task {
             do {
-                async let foundArtists = SearchService.searchArtistsOrThrow(key)
-                async let foundAlbums = SearchService.searchAlbumsOrThrow(key)
-                async let foundPlaylists = SearchService.searchPlaylistsOrThrow(key)
-                let (a, al, pl) = try await (foundArtists, foundAlbums, foundPlaylists)
+                // Each rail fails on its own: one dead rail
+                // must not discard the other two results.
+                async let foundArtists = try? SearchService.searchArtistsOrThrow(key)
+                async let foundAlbums = try? SearchService.searchAlbumsOrThrow(key)
+                async let foundPlaylists = try? SearchService.searchPlaylistsOrThrow(key)
+                let (a, al, pl) = await (foundArtists, foundAlbums, foundPlaylists)
                 guard !Task.isCancelled, gen == generation else { return }
-                artists = a; albums = al; playlists = pl
+                if a == nil, al == nil, pl == nil { metaFailed = true; return }
+                artists = a ?? []; albums = al ?? []; playlists = pl ?? []
+                metaFailed = a == nil || al == nil || pl == nil
             } catch {
                 guard !Task.isCancelled, gen == generation,
                       !(error is CancellationError) else { return }

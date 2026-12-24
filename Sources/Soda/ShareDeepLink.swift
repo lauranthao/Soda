@@ -158,7 +158,9 @@ struct SodaSharePayload: Identifiable {
         }
         return SodaSharePayload(
             kind: "mine", title: playlist.name,
-            subtitle: "歌单 · \(playlist.songs.count) 首",
+            subtitle: playlist.songs.count > 100
+                ? "歌单 · 前 100 首（共 \(playlist.songs.count) 首）"
+                : "歌单 · \(playlist.songs.count) 首",
             cover: playlist.songs.first?.cover,
             fields: ["songs": songs])
     }

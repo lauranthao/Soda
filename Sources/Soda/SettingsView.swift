@@ -361,6 +361,14 @@ struct SettingsView: View {
                 .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("音效")) {
+                    if let custom = player.eqCustomName {
+                        HStack {
+                            Text("均衡器")
+                            Spacer()
+                            Text("自定义 · \(custom)")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     Picker("均衡器", selection: $player.eqPreset) {
                         ForEach(EQPreset.allCases) { preset in Text(preset.name).tag(preset) }
                     }

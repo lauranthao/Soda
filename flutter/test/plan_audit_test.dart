@@ -77,7 +77,7 @@ void main() {
       await tester.pumpAndSettle();
       // 我的 page header subtitle is on screen, dialog gone.
       expect(find.text('该备份歌单了'), findsNothing);
-      expect(find.text('设置、音质、播放、外观和数据都在这里。'), findsOneWidget);
+      expect(find.text('音质、播放、外观和数据都在这里。'), findsOneWidget);
       await finish(tester);
     });
   });

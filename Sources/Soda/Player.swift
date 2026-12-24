@@ -172,7 +172,9 @@ final class Player: ObservableObject {
         eqCustomName = name
         UserDefaults.standard.set(clean, forKey: "eqCustomGains")
         UserDefaults.standard.set(name, forKey: "eqCustomName")
-        eqState.set(gains: clean, makeup: 0.9)
+        let peak = clean.max() ?? 0
+        eqState.set(gains: clean,
+                    makeup: peak > 0 ? pow(10.0, -peak / 20.0) : 1.0)
     }
 
     func clearCustomEQ() {
@@ -181,7 +183,10 @@ final class Player: ObservableObject {
         eqState.set(eqPreset)
     }
     @Published var repeatOne = false {
-        didSet { if repeatOne { shuffle = false } }
+        didSet {
+            if repeatOne { shuffle = false }
+            if repeatOne != oldValue { clearPreparedNext() }
+        }
     }
     /// Remote-command playback rate; 1 is normal speed.
     @Published var playbackRate: Double = 1
@@ -311,7 +316,9 @@ final class Player: ObservableObject {
     /// Coda-style in-player quality switch: re-resolve the current
     /// song at the new tier and resume at the same position.
     func setQuality(_ new: Quality) {
-        guard new != quality else { return }
+        // Tapping the already-picked tier after a downgrade
+        // retries for that tier instead of doing nothing.
+        if new == quality, activeQuality == new { return }
         quality = new
         clearPreparedNext()
         guard let song = current, song.localFile == nil else { return }
@@ -848,6 +855,10 @@ final class Player: ObservableObject {
     /// so the event stream sees the whole queue history.
     func setQueue(_ songs: [Song], source: String) {
         queue = songs
+        clearPreparedNext()
+        shuffleHistory.removeAll { id in
+            !songs.contains { $0.id == id }
+        }
         playbackContext = contextSnapshot(source: source)
         SodaEventStore.shared.record(.queueChanged,
                                      detail: "\(songs.count)",
@@ -1939,6 +1950,8 @@ final class Player: ObservableObject {
             mixing = false
             mixOldEnded = false
             current = nextSong
+            if let preparedQuality { activeQuality = preparedQuality }
+            preparedQuality = nil
             wantsPlay = true
             isPlaying = true
             isLoading = item.status != .readyToPlay
@@ -2100,10 +2113,18 @@ final class Player: ObservableObject {
         guard let current, !queue.isEmpty else { return }
         if position > 3 { seek(0); return }
         // Shuffle goes back through what was actually heard.
-        if shuffle, let last = shuffleHistory.last,
-           let heard = queue.first(where: { $0.id == last }) {
-            Task { await start(heard, autoplay: wantsPlay) }
-            return
+        if shuffle {
+            // Pop stale history (songs no longer queued)
+            // instead of colliding with it on every tap.
+            while let last = shuffleHistory.last,
+                  !queue.contains(where: { $0.id == last }) {
+                shuffleHistory.removeLast()
+            }
+            if let last = shuffleHistory.last,
+               let heard = queue.first(where: { $0.id == last }) {
+                Task { await start(heard, autoplay: wantsPlay) }
+                return
+            }
         }
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
         let prevSong = queue[(idx - 1 + queue.count) % queue.count]

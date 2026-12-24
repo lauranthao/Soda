@@ -539,6 +539,11 @@ struct ResolvedStream: Sendable {
     let source: String
     let actualToken: String
     var kbps: Int? = nil
+    /// Same-song match tier (1 exact … 3 weakest) when this
+    /// stream came from a cross-catalog match; nil for the
+    /// track's own line. Lets catalog races compare match
+    /// quality instead of catalog order.
+    var matchTier: Int? = nil
 }
 
 struct NativeSourceProvider {
@@ -666,11 +671,14 @@ struct NativeSourceProvider {
                 let stream = try await Self.withBudget {
                     try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: target.contentID, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube)
                 }
-                await NativeSourceCache.shared.store(stream, for: cacheKey)
-                // Cache under the actual tier too: a later
-                // request at the tier this stream really is
-                // should hit it instead of resolving again.
-                if stream.actualToken != token {
+                // A downgrade is cached only under the tier it
+                // really is. Caching it under the requested
+                // tier too meant a master request kept hitting
+                // the 320k answer for eight minutes and never
+                // retried the master line.
+                if stream.actualToken == token {
+                    await NativeSourceCache.shared.store(stream, for: cacheKey)
+                } else {
                     let actualKey = Self.cacheKey(
                         target: target, token: stream.actualToken, song: song)
                     await NativeSourceCache.shared.store(stream, for: actualKey)
@@ -1018,6 +1026,71 @@ struct NativeSourceProvider {
                     }
                 }
             }
+            throw lastError
+        }
+    }
+
+    /// Catalog race by match quality, not catalog order: an
+    /// exact (tier 1) match wins at once; a weaker match is
+    /// held for the tier-hold window so a slower exact match
+    /// from another catalog can still beat it. The old race
+    /// used attempt index as priority, so the first catalog
+    /// in config order won with a tier-3 near-miss and the
+    /// exact recording elsewhere was cancelled.
+    private static func raceByMatchTier(
+        _ attempts: [Attempt]
+    ) async throws -> ResolvedStream {
+        guard !attempts.isEmpty else { throw miss("没有可用的解析线路") }
+        return try await withThrowingTaskGroup(
+            of: (Int, Result<ResolvedStream, Error>).self
+        ) { group in
+            for (index, attempt) in attempts.enumerated() {
+                group.addTask {
+                    do { return (index, .success(try await attempt())) }
+                    catch { return (index, .failure(error)) }
+                }
+            }
+            var held: ResolvedStream?
+            var pending = attempts.count
+            var holdStarted = false
+            var lastError: Error = miss("解析失败")
+            let holdMS = max(NativeSourceConfig.current.tierHoldMS, 0)
+            while pending > 0 {
+                guard let (index, result) = try await group.next()
+                else { break }
+                if index < 0 {
+                    if let held { group.cancelAll(); return held }
+                    continue
+                }
+                pending -= 1
+                switch result {
+                case .success(let stream):
+                    let tier = stream.matchTier ?? 3
+                    if tier <= 1 {
+                        group.cancelAll()
+                        return stream
+                    }
+                    if held == nil
+                        || tier < (held?.matchTier ?? 3) {
+                        held = stream
+                    }
+                    if !holdStarted {
+                        holdStarted = true
+                        group.addTask {
+                            try? await Task.sleep(
+                                nanoseconds: UInt64(holdMS) * 1_000_000)
+                            return (-1, .failure(CancellationError()))
+                        }
+                    }
+                case .failure(let error):
+                    if error is CancellationError, Task.isCancelled {
+                        group.cancelAll()
+                        throw CancellationError()
+                    }
+                    lastError = error
+                }
+            }
+            if let held { return held }
             throw lastError
         }
     }
@@ -1415,78 +1488,63 @@ struct NativeSourceProvider {
                 }
                 let streamMS = parseDurationMS(text(payload["duration"]))
                 let bytes = parseByteCount(text(payload["size"]))
-                if level == "jymaster" {
-                    // A master answer is trusted when it says
-                    // so, or when the measured stream size
-                    // proves a full high-rate file. The old
-                    // gate demanded the exact quality word
-                    // plus both size and duration fields, so
-                    // real master answers missing one field
-                    // were thrown away as "no master tier".
-                    // A tiny preview still fails every path.
-                    let quality = (text(payload["quality"]) ?? "")
-                        .lowercased()
-                    _ = quality
-                    let declaredRate: Double? = {
-                        guard let streamMS, let bytes, streamMS > 0
-                        else { return nil }
-                        return bytes * 8 / (Double(streamMS) / 1000)
-                    }()
-                    let floor = Double(
-                        config.number("masterMinBitrate", 400_000))
-                    if let declaredRate, declaredRate < floor {
-                        throw miss("这首歌没有母带档", kind: .notFound)
-                    }
-                    if declaredRate == nil {
-                        // The quality word alone never earns
-                        // the master label: with no declared
-                        // size, measure the real file, and a
-                        // stream that cannot prove its rate
-                        // falls back instead of being labelled
-                        // master on trust.
-                        let total = try await verified(
-                            resolved,
-                            expectedDurationMS: expectedDurationMS)
-                        let seconds = Double(
-                            max(expectedDurationMS, streamMS ?? 0)) / 1000
-                        guard let total, seconds > 0,
-                              total * 8 / seconds >= floor
-                        else {
-                            throw miss("这首歌没有母带档",
-                                       kind: .notFound)
-                        }
-                    }
-                    if isPreview(
-                        bytes: bytes, streamDurationMS: streamMS,
-                        expectedDurationMS: expectedDurationMS,
-                        declaredKbps: nil) {
-                        throw miss("这首歌没有母带档", kind: .notFound)
-                    }
-                } else if isPreview(
+                let quality = (text(payload["quality"]) ?? "")
+                    .lowercased()
+                if isPreview(
                     bytes: bytes, streamDurationMS: streamMS,
                     expectedDurationMS: expectedDurationMS,
                     declaredKbps: nil)
-                    || Self.belowLevelFloor(
+                    || (level != "jymaster" && Self.belowLevelFloor(
                         bytes: bytes,
                         streamDurationMS: streamMS,
                         expectedDurationMS: expectedDurationMS,
-                        level: level) {
+                        level: level)) {
                     throw miss("解析线路只给了试听片段", kind: .preview)
                 }
                 let total = try await verified(
                     resolved, expectedDurationMS: expectedDurationMS)
-                let actualBytes = bytes ?? total
+                // Declared size is a claim, the probed total is
+                // the file: a total far below the declaration
+                // is a preview wearing full-song metadata.
+                if let total, let bytes, bytes > 0,
+                   total < bytes * 0.5 {
+                    throw miss("解析线路只给了试听片段", kind: .preview)
+                }
+                let actualBytes = total ?? bytes
+                let rateMS = streamMS ?? (expectedDurationMS > 0
+                    ? expectedDurationMS : nil)
                 let kbps: Int? = {
-                    guard let actualBytes, let streamMS, streamMS > 0
+                    guard let actualBytes, let rateMS, rateMS > 0
                     else { return nil }
-                    return Int(actualBytes * 8 / Double(streamMS))
+                    return Int(actualBytes * 8 / Double(rateMS))
                 }()
+                // Master is a label that must be earned twice:
+                // the line must say master, and the real file
+                // must measure at a master rate over a known
+                // full length. An ordinary FLAC measures
+                // 700-1000 kbps, so rate alone proved nothing
+                // and plain lossless was labelled master. A
+                // playable stream that cannot prove master is
+                // kept and labelled what it measures as.
+                let masterProven = level == "jymaster"
+                    && (quality.contains("母带")
+                        || quality.contains("jymaster")
+                        || quality.contains("master"))
+                    && expectedDurationMS > 0
+                    && (kbps ?? 0) * 1000 >= config.number(
+                        "masterMinBitrate", 400_000)
                 let actualToken: String
-                switch level {
-                case "jymaster": actualToken = "master"
-                case "lossless": actualToken = "flac"
-                case "exhigh", "hq": actualToken = "320k"
-                default: actualToken = "128k"
+                if masterProven {
+                    actualToken = "master"
+                } else if let kbps {
+                    actualToken = kbps >= 400 ? "flac"
+                        : kbps >= 200 ? "320k" : "128k"
+                } else {
+                    switch level {
+                    case "jymaster", "lossless": actualToken = "flac"
+                    case "exhigh", "hq": actualToken = "320k"
+                    default: actualToken = "128k"
+                    }
                 }
                 return ResolvedStream(
                     url: resolved, source: "parser-\(platform)",
@@ -2162,7 +2220,9 @@ struct NativeSourceProvider {
         let wantNames = expandedArtistNames(artist)
             .map(normalizedTitle).filter { !$0.isEmpty }
         func artistAgrees(_ names: [String]) -> Bool {
-            if wantNames.isEmpty { return true }
+            // No artist on the wanted side is no evidence:
+            // title+length alone must never earn tier 1.
+            if wantNames.isEmpty { return false }
             let clean = names.flatMap(splitArtists)
                 .map(normalizedTitle).filter { !$0.isEmpty }
             if config.artistMode == "exact" {
@@ -2191,7 +2251,19 @@ struct NativeSourceProvider {
                 versionMatches: versionMarkerSet(title) == wantMarkers,
                 diffMS: diff,
                 tier1MS: tier1MS, tier2MS: tier2MS, tier3MS: tier3MS)
-            else { return nil }
+            else {
+                // Artist unknown on our side: exact title,
+                // same version words and a close length may
+                // still play as the weakest tier, but it is
+                // never cached as an identity (below).
+                if wantNames.isEmpty,
+                   sameRecordingTitle(candidate: title, want: name, artist: artist),
+                   versionMarkerSet(title) == wantMarkers,
+                   let diff, diff <= tier3MS {
+                    return (3, diff)
+                }
+                return nil
+            }
             return (earned, diff ?? 999_999)
         }
         func excluded(_ line: NativeLine, _ handle: String) -> Bool {
@@ -2214,10 +2286,12 @@ struct NativeSourceProvider {
             // every candidate taught the identity cache
             // wrong-version handles, which then resolved
             // directly on the next play.
-            await IdentityCache.shared.remember(
-                name: name, artist: artist, durationMS: durationMS,
-                songs: sorted.filter { $0.tier == sorted[0].tier }
-                    .map { $0.song })
+            if !wantNames.isEmpty {
+                await IdentityCache.shared.remember(
+                    name: name, artist: artist, durationMS: durationMS,
+                    songs: sorted.filter { $0.tier == sorted[0].tier }
+                        .map { $0.song })
+            }
             let attempts: [Attempt] = sorted
                 .prefix(config.number("crossCandidateLimit", 5))
                 .map { candidate in
@@ -2228,7 +2302,7 @@ struct NativeSourceProvider {
                         else {
                             throw miss("没有找到同一首歌", kind: .notFound)
                         }
-                        return try await nativeURL(
+                        var stream = try await nativeURL(
                             line: line, id: id, token: token,
                             mediaMid: target.mediaMid,
                             numericID: target.numericID,
@@ -2236,6 +2310,8 @@ struct NativeSourceProvider {
                             name: candidate.song.name,
                             artist: candidate.song.artist,
                             durationMS: candidate.song.durationMS)
+                        stream.matchTier = candidate.tier
+                        return stream
                     }
                 }
             // Best match first, held: a fast tier-3
@@ -2313,7 +2389,7 @@ struct NativeSourceProvider {
             guard !attempts.isEmpty else {
                 throw miss("没有找到同一首歌", kind: .notFound)
             }
-            return try await raceTiered(attempts)
+            return try await raceByMatchTier(attempts)
         }
         // Identity cache first: handles learned from earlier
         // matches resolve directly, hedged against the search
@@ -2402,24 +2478,46 @@ struct NativeSourceProvider {
         if word("live") || lowered.contains("现场")
             || lowered.contains("演唱会") { markers.insert("live") }
         if lowered.contains("翻唱") || word("cover") { markers.insert("cover") }
-        if lowered.contains("伴奏") || word("instrumental")
-            || lowered.contains("纯音乐") { markers.insert("backing") }
+        // Each version word is its own marker: grouping
+        // them let a piano version match a guitar version
+        // and a backing track match a muted vocal.
+        if lowered.contains("伴奏") { markers.insert("backing-track") }
+        if word("instrumental") { markers.insert("instrumental") }
+        if lowered.contains("纯音乐") { markers.insert("pure-music") }
         if word("remix") || lowered.contains("混音")
             || lowered.contains("dj版") { markers.insert("remix") }
         if word("acoustic") || lowered.contains("不插电") { markers.insert("acoustic") }
         if word("demo") { markers.insert("demo") }
         if lowered.contains("加速") || lowered.contains("减速") { markers.insert("speed") }
-        if word("ktv") || lowered.contains("伴唱")
-            || lowered.contains("消音") { markers.insert("backing") }
-        if lowered.contains("铃声") || lowered.contains("片段")
-            || lowered.contains("试听") || lowered.contains("剪辑")
-            || word("preview") { markers.insert("preview") }
-        if lowered.contains("改编") || lowered.contains("重录")
-            || lowered.contains("新版") { markers.insert("rework") }
-        if lowered.contains("钢琴版") || lowered.contains("吉他版")
-            || lowered.contains("弦乐版") || lowered.contains("合唱版")
-            || lowered.contains("独唱版") || lowered.contains("男女版")
-            || lowered.contains("变调") { markers.insert("arrangement") }
+        if word("ktv") || word("karaoke") { markers.insert("ktv") }
+        if lowered.contains("伴唱") { markers.insert("backing-vocal") }
+        if lowered.contains("消音") || word("off vocal")
+            || lowered.contains("去人声") { markers.insert("muted") }
+        if lowered.contains("铃声") { markers.insert("ringtone") }
+        if lowered.contains("片段") { markers.insert("clip") }
+        if lowered.contains("试听") || word("preview") {
+            markers.insert("preview")
+        }
+        if lowered.contains("剪辑") || word("edit") {
+            markers.insert("edit")
+        }
+        if lowered.contains("改编") { markers.insert("rearranged") }
+        if lowered.contains("重录") { markers.insert("rerecorded") }
+        if lowered.contains("新版") { markers.insert("new-version") }
+        for wordText in ["钢琴版", "吉他版", "弦乐版", "合唱版",
+                         "独唱版", "男女版", "女声版", "男声版",
+                         "童声版", "抖音版", "变调", "升调", "降调"] {
+            if lowered.contains(wordText) { markers.insert(wordText) }
+        }
+        if word("piano") { markers.insert("钢琴版") }
+        if word("guitar") { markers.insert("吉他版") }
+        if word("sped") || lowered.contains("加速版") {
+            markers.insert("sped-up")
+        }
+        if word("slowed") || word("nightcore") {
+            markers.insert("slowed")
+        }
+        if word("extended") { markers.insert("extended") }
         return markers
     }
 
@@ -2596,7 +2694,7 @@ struct NativeSourceProvider {
             // One candidate per line keeps the race honest: the
             // same recording found on four lines, first playable
             // address wins, a dead line never blocks the song.
-            var perLine: [Song] = []
+            var perLine: [(song: Song, score: Int)] = []
             var linesSeen = Set<String>()
             // Best score first: the first entry seen per
             // line is that line's best match, and the
@@ -2604,13 +2702,19 @@ struct NativeSourceProvider {
             // slower exact one.
             for entry in scored
             where linesSeen.insert(entry.song.platform.rawValue).inserted {
-                perLine.append(entry.song)
+                perLine.append(entry)
             }
+            // Only a strong match (exact title + artist +
+            // close length) is remembered; caching every
+            // line's weak candidate taught the identity
+            // cache wrong-version handles.
             await IdentityCache.shared.remember(
                 name: name, artist: artist, durationMS: durationMS,
-                songs: perLine)
-            let attempts: [Attempt] = perLine.prefix(NativeSourceConfig.current.number("importedCandidateLimit", 4)).map { song in
-                {
+                songs: perLine.filter { $0.score >= 140 }
+                    .map { $0.song })
+            let attempts: [Attempt] = perLine.prefix(NativeSourceConfig.current.number("importedCandidateLimit", 4)).map { entry in
+                let song = entry.song
+                return {
                     let target = target(for: song)
                     guard let line = target.line, let id = target.id, !id.isEmpty
                     else {
@@ -2936,7 +3040,10 @@ struct NativeSourceProvider {
         }
         if artistAgrees {
             score += 40
-        } else if !wantArtists.isEmpty, score < 100 {
+        } else if !wantArtists.isEmpty {
+            // Exact title alone is not the same recording:
+            // a different artist with the same title and a
+            // close length used to pass on title+duration.
             return nil
         }
         if durationMS > 0, candidate.durationMS > 0 {

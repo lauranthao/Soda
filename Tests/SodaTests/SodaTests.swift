@@ -103,7 +103,7 @@ final class SameSongMatchingTests: XCTestCase {
         XCTAssertTrue(
             NativeSourceProvider.versionMarkerSet("屋顶").isEmpty)
         XCTAssertEqual(
-            NativeSourceProvider.versionMarkerSet("江南 伴奏"), ["backing"])
+            NativeSourceProvider.versionMarkerSet("江南 伴奏"), ["backing-track"])
     }
     func testDefaultsCarryCurrentLineConfig() {
         XCTAssertEqual(NativeSourceConfig.defaults.version, 12)
@@ -174,13 +174,17 @@ final class SameSongMatchingTests: XCTestCase {
             ["live"])
         XCTAssertEqual(
             NativeSourceProvider.versionMarkerSet("江南 KTV伴唱"),
-            ["backing"])
+            ["ktv", "backing-vocal"])
         XCTAssertEqual(
             NativeSourceProvider.versionMarkerSet("江南 铃声片段"),
-            ["preview"])
+            ["ringtone", "clip"])
         XCTAssertEqual(
             NativeSourceProvider.versionMarkerSet("江南 钢琴版"),
-            ["arrangement"])
+            ["钢琴版"])
+        // Different arrangements are different recordings.
+        XCTAssertNotEqual(
+            NativeSourceProvider.versionMarkerSet("江南 钢琴版"),
+            NativeSourceProvider.versionMarkerSet("江南 吉他版"))
         XCTAssertTrue(
             NativeSourceProvider.versionMarkerSet("Discovery").isEmpty)
     }

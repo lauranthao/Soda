@@ -56,6 +56,7 @@ struct SodaHomeView: View {
         var cover: String?
         var song: Song?
         var list: [Song] = []
+        var album: AlbumHit?
     }
 
     private var featured: [Featured] {
@@ -82,7 +83,7 @@ struct SodaHomeView: View {
         if let a = library.favouriteAlbums.first {
             out.append(.init(id: "album-\(a.id)", eyebrow: "收藏专辑",
                              title: a.name, subtitle: a.artist,
-                             cover: a.cover))
+                             cover: a.cover, album: a))
         }
         return out
     }
@@ -94,12 +95,19 @@ struct SodaHomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: SodaSpacing.md) {
                         ForEach(featured) { item in
-                            Button {
-                                if let song = item.song {
-                                    player.play(song, in: item.list)
-                                }
-                            } label: { featuredCard(item) }
-                            .buttonStyle(SodaPressButtonStyle())
+                            if let album = item.album {
+                                NavigationLink {
+                                    AlbumView(album: album)
+                                } label: { featuredCard(item) }
+                                .buttonStyle(SodaPressButtonStyle())
+                            } else {
+                                Button {
+                                    if let song = item.song {
+                                        player.play(song, in: item.list)
+                                    }
+                                } label: { featuredCard(item) }
+                                .buttonStyle(SodaPressButtonStyle())
+                            }
                         }
                     }
                     .padding(.horizontal, SodaLayout.inset)

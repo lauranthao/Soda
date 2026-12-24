@@ -1071,11 +1071,7 @@ struct SongListView: View {
     /// its own page, same as the row closing the section.
     private var rankingHeader: some View {
         Button {
-            if DetailCatalog.hasSongsBeyondHotSingles(
-                total: liveSongs.count,
-                featured: featuredSongs.count) {
-                showAllSongs = true
-            }
+            showAllSongs = true
         } label: {
             HStack(spacing: 6) {
                 Text(featuredTitle ?? "歌曲排行")

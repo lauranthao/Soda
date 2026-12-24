@@ -1361,12 +1361,13 @@ extension SearchService {
             let candidates = (try? await netease(song.name + " " + song.artist)) ?? []
             let wantName = normalize(song.name)
             let wantArtist = normalize(song.artist)
-            let match = candidates.first { candidate in
+            let match = !wantArtist.isEmpty ? candidates.first { candidate in
                 normalize(candidate.name) == wantName &&
+                !normalize(candidate.artist).isEmpty &&
                 (normalize(candidate.artist).contains(wantArtist) || wantArtist.contains(normalize(candidate.artist))) &&
                 (song.durationMS == 0 || candidate.durationMS == 0 ||
                  abs(song.durationMS - candidate.durationMS) <= 5000)
-            }
+            } : nil
             id = match?.handle ?? ""
         }
         guard !id.isEmpty else { return [] }

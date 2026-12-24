@@ -11,7 +11,7 @@
 [English](README.en.md) · [官网](https://lauranthao.github.io/Soda/) · [下载最新版](https://github.com/lauranthao/Soda/releases) · [功能](#功能) · [安装](#安装)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.1%20build%20176-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.1%20build%20189-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -93,7 +93,7 @@ Cruel Summer，六种歌词排版。
 - **多线竞速**：一首歌多条线路并行解析，先通的先播；播放失败自动换线，也可手动一键换线。
 - **AutoMix**：下一首提前备好，结尾交叉混音衔接，连续播放不停顿。
 - **歌词**：整行同步，点击歌词行跳转；翻译与罗马音在有数据时一并显示；字号可调；长按可取词，或生成歌词海报分享。
-- **音效**：均衡器与十种预设，音量均衡可选。
+- **音效**：均衡器与十七种预设，音量均衡可选。
 - **动态封面**：锁屏与灵动岛显示封面和进度，支持动态封面。
 - **十二套主题**：每套都有浅色和深色，跟随系统或固定明暗；还可以自定义强调色与背景色，选好立刻生效。
 - **车载模式**：大封面、大按钮、当前歌词，横竖屏自适应。
@@ -132,7 +132,7 @@ Cruel Summer，六种歌词排版。
 
 ## 界面
 
-- 底栏与迷你播放器可收放；迷你播放器带进度条，无歌曲时自动隐藏。
+- 底栏与迷你播放器可收放；无歌曲时自动隐藏。
 - 设置分组收放并带图标；全应用自适应不同屏幕尺寸，横竖屏均可正常排布。
 - 深色模式跟随系统。
 
@@ -146,7 +146,7 @@ Soda 同时提供安卓版与 Windows 版，与 iOS 版同功能、同界面、�
 
 | 平台 | 安装包 | 安装 |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build188.ipa` | TrollStore 直接安装，或自签工具签名后安装 |
+| iOS | `Soda-0.1.1-build189.ipa` | TrollStore 直接安装，或自签工具签名后安装 |
 | 安卓 | `Soda-android.apk` | 下载后直接安装 APK |
 | Windows | `Soda-windows.zip` | 解压后运行里面的程序 |
 

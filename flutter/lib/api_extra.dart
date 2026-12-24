@@ -179,6 +179,133 @@ class RoamResult {
   final bool seeded;
 }
 
+
+/// Ed25519 verification for the published line configuration,
+/// matching the iOS build: mirrors are only transport for the
+/// same signed bytes, and an unsigned or tampered envelope is
+/// rejected. Extended coordinates keep the scalar
+/// multiplications inversion-free.
+abstract final class LineConfigSignature {
+  static const _publicKeyBase64 =
+      'HaAQ7dHzJKUsgzlTBJqmHTg4XxCO46kIp1P+mNqO0z0=';
+  static const keyID = '7d275c27eef01428';
+  static final _q = (BigInt.one << 255) - BigInt.from(19);
+  static final _l = (BigInt.one << 252) +
+      BigInt.parse('27742317777372353535851937790883648493');
+  static final _d = (-BigInt.from(121665) *
+          BigInt.from(121666).modInverse(_q)) %
+      _q;
+  static final _i = BigInt.two.modPow((_q - BigInt.one) ~/ BigInt.from(4), _q);
+
+  static BigInt _le(List<int> bytes) {
+    var value = BigInt.zero;
+    for (var i = bytes.length - 1; i >= 0; i--) {
+      value = (value << 8) | BigInt.from(bytes[i]);
+    }
+    return value;
+  }
+
+  // Extended point (x, y, z, t) with x = X/Z, y = Y/Z, t = XY/Z.
+  static List<BigInt>? _decode(List<int> bytes) {
+    if (bytes.length != 32) return null;
+    final y = _le(bytes) & ((BigInt.one << 255) - BigInt.one);
+    if (y >= _q) return null;
+    final sign = (bytes[31] >> 7) & 1;
+    final yy = y * y % _q;
+    final xx = (yy - BigInt.one) *
+        ((_d * yy + BigInt.one) % _q).modInverse(_q) %
+        _q;
+    var x = xx.modPow((_q + BigInt.from(3)) ~/ BigInt.from(8), _q);
+    if ((x * x - xx) % _q != BigInt.zero) x = x * _i % _q;
+    if ((x * x - xx) % _q != BigInt.zero) return null;
+    if ((x & BigInt.one).toInt() != sign) x = _q - x;
+    return [x, y, BigInt.one, x * y % _q];
+  }
+
+  static List<BigInt> _add(List<BigInt> p, List<BigInt> r) {
+    final a = (p[1] - p[0]) * (r[1] - r[0]) % _q;
+    final b = (p[1] + p[0]) * (r[1] + r[0]) % _q;
+    final c = BigInt.two * _d % _q * p[3] % _q * r[3] % _q;
+    final dd = BigInt.two * p[2] % _q * r[2] % _q;
+    final e = (b - a) % _q;
+    final f = (dd - c) % _q;
+    final g = (dd + c) % _q;
+    final h = (b + a) % _q;
+    return [e * f % _q, g * h % _q, f * g % _q, e * h % _q];
+  }
+
+  static List<BigInt> _double(List<BigInt> p) {
+    final a = p[0] * p[0] % _q;
+    final b = p[1] * p[1] % _q;
+    final c = BigInt.two * p[2] % _q * p[2] % _q;
+    final dd = (-a) % _q;
+    final e = ((p[0] + p[1]) * (p[0] + p[1]) - a - b) % _q;
+    final g = (dd + b) % _q;
+    final f = (g - c) % _q;
+    final h = (dd - b) % _q;
+    return [e * f % _q, g * h % _q, f * g % _q, e * h % _q];
+  }
+
+  static List<BigInt> _mul(List<BigInt> p, BigInt e) {
+    var result = [BigInt.zero, BigInt.one, BigInt.one, BigInt.zero];
+    var addend = p;
+    var scalar = e;
+    while (scalar > BigInt.zero) {
+      if ((scalar & BigInt.one) == BigInt.one) {
+        result = _add(result, addend);
+      }
+      addend = _double(addend);
+      scalar >>= 1;
+    }
+    return result;
+  }
+
+  static bool _samePoint(List<BigInt> p, List<BigInt> r) {
+    // Cross-multiply instead of inverting: X1/Z1 == X2/Z2.
+    return (p[0] * r[2] - r[0] * p[2]) % _q == BigInt.zero &&
+        (p[1] * r[2] - r[1] * p[2]) % _q == BigInt.zero;
+  }
+
+  static bool verify(List<int> payload, List<int> signature) {
+    if (payload.isEmpty || payload.length > 512 * 1024) return false;
+    if (signature.length != 64) return false;
+    final publicKey = base64Decode(_publicKeyBase64);
+    final a = _decode(publicKey);
+    final r = _decode(signature.sublist(0, 32));
+    if (a == null || r == null) return false;
+    final s = _le(signature.sublist(32));
+    if (s >= _l) return false;
+    final by = BigInt.from(4) * BigInt.from(5).modInverse(_q) % _q;
+    final baseBytes = List<int>.generate(
+        32, (i) => ((by >> (8 * i)) & BigInt.from(0xff)).toInt());
+    final base = _decode(baseBytes);
+    if (base == null) return false;
+    final digest = crypto.sha512
+        .convert([...signature.sublist(0, 32), ...publicKey, ...payload])
+        .bytes;
+    final h = _le(digest);
+    return _samePoint(_mul(base, s), _add(r, _mul(a, h)));
+  }
+
+  /// The signed inner document, or null when the envelope is
+  /// unsigned, signed by another key, or tampered with. The
+  /// unsigned fields beside the payload are never trusted.
+  static Map<String, dynamic>? verifiedDocument(
+      Map<String, dynamic> envelope) {
+    try {
+      if (envelope['alg'] != 'Ed25519') return null;
+      if (envelope['keyID'] != keyID) return null;
+      final payload = base64Decode(envelope['payload'] as String);
+      final signature = base64Decode(envelope['signature'] as String);
+      if (!verify(payload, signature)) return null;
+      final document = jsonDecode(utf8.decode(payload));
+      return document is Map<String, dynamic> ? document : null;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 class ApiExtra {
   // --------------------------- grouped search ---------------------------
 
@@ -1097,7 +1224,9 @@ class ApiExtra {
             final json = Api._m(await Api._json(Uri.parse(url),
                 headers: const {'User-Agent': 'Soda'},
                 timeout: const Duration(seconds: 8)));
-            final config = Api._m(json['config']);
+            final document = LineConfigSignature.verifiedDocument(json);
+            if (document == null) return null;
+            final config = Api._m(document['config']);
             if (config['version'] is num && config['endpoints'] is Map) {
               return config;
             }
@@ -1117,28 +1246,12 @@ class ApiExtra {
     return best;
   }
 
-  /// Loads the last applied config at startup.
-  static Future<void> loadAppliedLineConfig() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(_configKey);
-      if (raw == null) return;
-      final config = Api._m(jsonDecode(raw));
-      if (config['version'] is num) Api.lineConfig = config;
-    } catch (_) {}
-  }
-
-  /// Fetches, validates, persists and applies the published line
-  /// configuration. Returns its version label (for example `v11`).
-  static Future<String> updateLineConfig() async {
-    final config = await _fetchLineConfig();
-    final version = (config['version'] as num).toInt();
-    final current = Api.lineConfig['version'];
-    if (current is num && version < current.toInt()) {
-      throw Exception('线路配置版本异常');
-    }
-    // Only https endpoints on known music/config hosts are applied.
-    final endpoints = Api._m(config['endpoints']);
+  /// Only https endpoints on known hosts are applied. The
+  /// {host} placeholder expands to the configured parser
+  /// hosts, each of which must pass the same allowlist; the
+  /// old check replaced it with "x" and rejected every
+  /// published configuration.
+  static bool _configEndpointsAllowed(Map<String, dynamic> config) {
     const allowed = [
       'music.163.com',
       'y.qq.com',
@@ -1155,17 +1268,60 @@ class ApiExtra {
       'migu.cn',
       'haitangw.cc',
       'haitangw.net',
-      'workers.dev',
+      'hao-music-source.hao030610.workers.dev',
       'spotify.com',
       'youtube.com',
     ];
+    bool hostAllowed(String value) {
+      if (!value.startsWith('https://')) return false;
+      final host = Uri.tryParse(value)?.host ?? '';
+      return allowed.any((d) => host == d || host.endsWith('.$d'));
+    }
+
+    final lists = Api._m(config['lists']);
+    final parserHosts = lists['parserHosts'];
+    final hosts = parserHosts is List
+        ? parserHosts.whereType<String>().toList()
+        : <String>[];
+    final endpoints = Api._m(config['endpoints']);
     for (final value in endpoints.values) {
       if (value is! String) continue;
-      final host = Uri.tryParse(value.replaceAll('{host}', 'x'))?.host ?? '';
-      if (!value.startsWith('https://') ||
-          !allowed.any((d) => host == d || host.endsWith('.$d'))) {
-        throw Exception('线路配置校验失败');
+      if (value.contains('{host}')) {
+        if (hosts.isEmpty ||
+            !hosts.every((h) => hostAllowed(value.replaceAll('{host}', h)))) {
+          return false;
+        }
+      } else if (!hostAllowed(value)) {
+        return false;
       }
+    }
+    return true;
+  }
+
+  /// Loads the last applied config at startup.
+  static Future<void> loadAppliedLineConfig() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_configKey);
+      if (raw == null) return;
+      final config = Api._m(jsonDecode(raw));
+      if (config['version'] is num && _configEndpointsAllowed(config)) {
+        Api.lineConfig = config;
+      }
+    } catch (_) {}
+  }
+
+  /// Fetches, validates, persists and applies the published line
+  /// configuration. Returns its version label (for example `v11`).
+  static Future<String> updateLineConfig() async {
+    final config = await _fetchLineConfig();
+    final version = (config['version'] as num).toInt();
+    final current = Api.lineConfig['version'];
+    if (current is num && version < current.toInt()) {
+      throw Exception('线路配置版本异常');
+    }
+    if (!_configEndpointsAllowed(config)) {
+      throw Exception('线路配置校验失败');
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_configKey, jsonEncode(config));
@@ -1201,7 +1357,17 @@ class ApiExtra {
         ),
       );
       final tag = Api._s(json['tag_name']).trim();
-      return tag.isEmpty ? null : tag;
+      if (tag.isEmpty) return null;
+      // Compare against this build: a test build newer than
+      // the latest release is already up to date, not
+      // "最新发行版" waiting to be installed.
+      final match = RegExp(r'build(\d+)').firstMatch(tag);
+      final releaseBuild =
+          match == null ? null : int.tryParse(match.group(1)!);
+      if (releaseBuild != null && releaseBuild <= sodaBuild) {
+        return '已是最新';
+      }
+      return tag;
     } catch (_) {
       return null;
     }

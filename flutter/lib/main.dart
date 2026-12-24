@@ -8,6 +8,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:http/http.dart' as http;
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:just_audio/just_audio.dart';
@@ -38,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 188;
+const sodaBuild = 189;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -1427,22 +1428,46 @@ class Api {
   @visibleForTesting
   static Set<String> versionMarkers(String title) {
     final lowered = title.toLowerCase();
-    // Word boundaries: "Alive" is not a live take.
+    // Word boundaries: "Alive" is not a live take. Each
+    // version word is its own marker, same table as iOS:
+    // grouping them let a piano version match a guitar one.
     bool word(String value) =>
         RegExp('(?<![a-z])$value(?![a-z])').hasMatch(lowered);
     return {
       if (word('live') || lowered.contains('现场') || lowered.contains('演唱会'))
         'live',
       if (lowered.contains('翻唱') || word('cover')) 'cover',
-      if (lowered.contains('伴奏') ||
-          word('instrumental') ||
-          lowered.contains('纯音乐'))
-        'backing',
+      if (lowered.contains('伴奏')) 'backing-track',
+      if (word('instrumental')) 'instrumental',
+      if (lowered.contains('纯音乐')) 'pure-music',
       if (word('remix') || lowered.contains('混音') || lowered.contains('dj版'))
         'remix',
       if (word('acoustic') || lowered.contains('不插电')) 'acoustic',
       if (word('demo')) 'demo',
       if (lowered.contains('加速') || lowered.contains('减速')) 'speed',
+      if (word('ktv') || word('karaoke')) 'ktv',
+      if (lowered.contains('伴唱')) 'backing-vocal',
+      if (lowered.contains('消音') ||
+          word('off vocal') ||
+          lowered.contains('去人声'))
+        'muted',
+      if (lowered.contains('铃声')) 'ringtone',
+      if (lowered.contains('片段')) 'clip',
+      if (lowered.contains('试听') || word('preview')) 'preview',
+      if (lowered.contains('剪辑') || word('edit')) 'edit',
+      if (lowered.contains('改编')) 'rearranged',
+      if (lowered.contains('重录')) 'rerecorded',
+      if (lowered.contains('新版')) 'new-version',
+      for (final w in const [
+        '钢琴版', '吉他版', '弦乐版', '合唱版', '独唱版', '男女版',
+        '女声版', '男声版', '童声版', '抖音版', '变调', '升调', '降调',
+      ])
+        if (lowered.contains(w)) w,
+      if (word('piano')) '钢琴版',
+      if (word('guitar')) '吉他版',
+      if (word('sped') || lowered.contains('加速版')) 'sped-up',
+      if (word('slowed') || word('nightcore')) 'slowed',
+      if (word('extended')) 'extended',
     };
   }
 
@@ -2130,7 +2155,7 @@ class Store extends ChangeNotifier {
   PlayerStyle style = PlayerStyle.classic;
   bool offline = false;
   Quality downloadQuality = Quality.lossless;
-  String eqPreset = '原声';
+  String eqPreset = '关闭';
   List<double> eqGains = List.filled(5, 0.0);
   bool eqEnabled = true;
   bool smartAudio = true;
@@ -2452,7 +2477,7 @@ class Store extends ChangeNotifier {
         orElse: () => PlayerStyle.classic);
     offline = j['offline'] is bool ? j['offline'] as bool : false;
     downloadQuality = _quality(j['downloadQuality'], Quality.lossless);
-    eqPreset = j['eqPreset'] is String ? j['eqPreset'] as String : '原声';
+    eqPreset = j['eqPreset'] is String ? j['eqPreset'] as String : '关闭';
     eqGains = _eqGains(j['eqGains']);
     eqEnabled = j['eqEnabled'] is bool ? j['eqEnabled'] as bool : true;
     smartAudio = j['smartAudio'] is bool ? j['smartAudio'] as bool : true;
@@ -7510,7 +7535,7 @@ class _SettingsPageState extends State<SettingsPage> {
             const PageHeader(
               eyebrow: 'Soda · Settings',
               title: '设置',
-              subtitle: '设置、音质、播放、外观和数据都在这里。',
+              subtitle: '音质、播放、外观和数据都在这里。',
             ),
             const SizedBox(height: SodaLayout.lg),
             SodaTwoColumn(children: [
@@ -7890,7 +7915,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   onTap: () async {
                     final tag = await ApiExtra.checkUpdate();
                     if (context.mounted) {
-                      toast(context, tag == null ? '检查失败，稍后再试' : '最新发行版 $tag');
+                      toast(
+                          context,
+                          tag == null
+                              ? '检查失败，稍后再试'
+                              : tag == '已是最新'
+                                  ? '已是最新版本'
+                                  : '最新发行版 $tag');
                     }
                   },
                 ),

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Network
 import AVFoundation
 
@@ -14,11 +15,14 @@ private struct CarMetrics {
     init(size: CGSize) {
         landscape = size.width > size.height
         if landscape {
-            unit = min(max(min(size.height / 430, size.width / 920), 0.62), 1.0)
-            cover = min(300 * unit, size.height * 0.62, size.width * 0.36)
+            unit = min(max(min(size.height / 520, size.width / 920), 0.55), 1.0)
+            cover = min(300 * unit, size.height * 0.58, size.width * 0.36)
         } else {
-            unit = min(max(min(size.height / 860, size.width / 380), 0.62), 1.08)
-            cover = min(300 * unit, size.width * 0.78, size.height * 0.34)
+            // Content must fit one screen: the old unit
+            // sized the column taller than the safe area on
+            // every phone, squeezing top bar and volume out.
+            unit = min(max(min(size.height / 980, size.width / 380), 0.55), 1.0)
+            cover = min(300 * unit, size.width * 0.72, size.height * 0.30)
         }
     }
     func s(_ value: CGFloat) -> CGFloat { value * unit }
@@ -117,6 +121,8 @@ struct CarModeView: View {
                     y: -geo.safeAreaInsets.top)
         }
         .statusBarHidden(true)
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueue) { carQueue.sodaBottomSheet(.medium) }
@@ -215,7 +221,14 @@ struct CarModeView: View {
     private var carQueue: some View {
         NavigationStack {
             List(player.queue) { song in
-                Button { player.play(song, in: player.queue) } label: {
+                Button {
+                    if player.current?.id == song.id {
+                        player.toggle()
+                    } else {
+                        player.play(song, in: player.queue)
+                    }
+                    showQueue = false
+                } label: {
                     HStack(spacing: 14) {
                         CoverImage(cover: song.cover)
                             .frame(width: 56, height: 56)

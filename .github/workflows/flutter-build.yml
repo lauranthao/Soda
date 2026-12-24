@@ -2,7 +2,7 @@ name: Flutter Android Windows
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/soda0.1.1]
     paths:
       - 'flutter/**'
       - '.github/workflows/flutter-build.yml'
@@ -42,7 +42,7 @@ jobs:
       - run: flutter analyze
       # Golden screenshots depend on the host CJK font rendering and fail
       # on CI font differences; run them locally, skip them here.
-      - run: flutter test test/widget_test.dart test/ui30_test.dart test/themes_test.dart test/soda40_test.dart test/player_download_test.dart test/android_windows_test.dart test/share_link_test.dart
+      - run: flutter test test/widget_test.dart test/ui30_test.dart test/themes_test.dart test/soda40_test.dart test/player_download_test.dart test/android_windows_test.dart test/share_link_test.dart test/audit_gaps_test.dart test/plan3060_test.dart test/plan_audit_test.dart test/soda30_test.dart test/soda60_test.dart test/soda_intelligence_test.dart
       - name: Build APK (安卓版)
         shell: bash
         run: |

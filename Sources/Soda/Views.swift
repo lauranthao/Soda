@@ -100,7 +100,7 @@ struct ContentView: View {
         .alert("该备份歌单了", isPresented: $showBackupReminder) {
             Button("去设置导出") { selectedTab = 4 }
             Button("稍后", role: .cancel) {}
-        } message: { Text("已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在我的 → 通用里导出。") }
+        } message: { Text("已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在设置里导出。") }
         .onAppear {
             // First launch only: an existing library means this is
             // not a new user, never interrupt with the guide.
@@ -201,8 +201,8 @@ struct ContentView: View {
                 SodaHomeView().adaptiveContent().tabItem { Label("主页", systemImage: "house") }.tag(2)
                 offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 3 }) }.adaptiveContent().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
                 LibraryView().adaptiveContent().tabItem { Label("资料库", systemImage: "rectangle.stack") }.tag(3)
-                offlineAware { SearchView() }.adaptiveContent().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
                 SettingsView().adaptiveContent().tabItem { Label("设置", systemImage: "gearshape") }.tag(4)
+                offlineAware { SearchView() }.adaptiveContent().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
             }
         }
     }
@@ -546,7 +546,13 @@ struct SongRow: View {
     }
     @ViewBuilder
     private var rowMenuItems: some View {
-        Button { player.playNext(song); message = "已设为下一首播放" } label: {
+        Button {
+            if player.current?.id == song.id {
+                message = "正在播放这首"
+            } else {
+                player.playNext(song); message = "已设为下一首播放"
+            }
+        } label: {
             Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
         }
         Button { library.toggleLike(song) } label: { Label(library.isLiked(song) ? "取消喜欢" : "我喜欢", systemImage: "heart") }
@@ -575,8 +581,13 @@ struct SongRow: View {
         Button { player.switchSource(song, in: list) } label: {
             Label("换条线路播", systemImage: "arrow.triangle.2.circlepath")
         }
-        Button { SodaShare.present(.song(song)) } label: {
-            Label("分享歌曲", systemImage: "square.and.arrow.up")
+        // A local file has no handle the recipient can
+        // resolve; sharing it produced a code that opened
+        // nothing on the other phone.
+        if song.platform != .local, song.localFile == nil {
+            Button { SodaShare.present(.song(song)) } label: {
+                Label("分享歌曲", systemImage: "square.and.arrow.up")
+            }
         }
         Button { rowSheet = .comments } label: { Label("评论", systemImage: "text.bubble") }
         if song.localFile == nil {

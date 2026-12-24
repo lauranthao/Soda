@@ -109,7 +109,11 @@ final class EQState: @unchecked Sendable {
     }
 
     func set(_ preset: EQPreset) {
-        set(gains: preset.gains, makeup: preset == .off ? 1.0 : 0.9)
+        // Makeup follows the largest boost: a flat 0.9 left
+        // +6 dB presets to hard-clip at the chain tail.
+        let peak = preset.gains.max() ?? 0
+        let makeup = peak > 0 ? pow(10.0, -peak / 20.0) : 1.0
+        set(gains: preset.gains, makeup: makeup)
     }
 
     func set(gains: [Double], makeup: Double) {

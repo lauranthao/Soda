@@ -1437,9 +1437,9 @@ struct PlayerView: View {
                 radius: expanded ? (player.isPlaying ? 26 : 14) : 0,
                 y: expanded ? (player.isPlaying ? 15 : 8) : 0)
         // Apple Music: the cover settles back while paused.
-        .scaleEffect(expanded
-                     ? bounceScale * (player.isPlaying || reduceMotion ? 1 : 0.8)
-                     : 1)
+        // Paused shrink lives in sharedArtwork's frame inset
+        // (0.74); a second 0.8 here shrank the cover twice.
+        .scaleEffect(expanded ? bounceScale : 1)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: song.id)
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.72), value: player.isPlaying)
         .task(id: expanded && player.isPlaying && !reduceMotion) { await bounce() }
@@ -2579,7 +2579,7 @@ struct PlayerView: View {
                         Menu {
                             ForEach(EQPreset.allCases) { preset in
                                 Button { player.eqPreset = preset } label: {
-                                    if player.eqPreset == preset {
+                                    if player.eqCustomName == nil, player.eqPreset == preset {
                                         Label(preset.name, systemImage: "checkmark")
                                     } else { Text(preset.name) }
                                 }
@@ -3240,7 +3240,7 @@ struct PlayerView: View {
             Menu {
                 ForEach(EQPreset.allCases) { preset in
                     Button { player.eqPreset = preset } label: {
-                        if player.eqPreset == preset {
+                        if player.eqCustomName == nil, player.eqPreset == preset {
                             Label(preset.name, systemImage: "checkmark")
                         } else { Text(preset.name) }
                     }

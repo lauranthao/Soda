@@ -11,7 +11,7 @@ No sign-in. Open it, search, play, and save your favorites.
 [中文](README.md) · [Website](https://lauranthao.github.io/Soda/en/) · [Download latest](https://github.com/lauranthao/Soda/releases) · [Features](#features) · [Install](#install)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.1%20build%20176-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.1%20build%20189-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -75,7 +75,7 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 - **Multi-line racing**: several lines resolve a song in parallel and the first one through plays; failures switch lines automatically, or switch manually in one tap.
 - **AutoMix**: the next track is prepared ahead and cross-mixed at the end for continuous playback.
 - **Lyrics**: line-synced, tap a line to seek; translation and romanization show when available; adjustable size; long-press to copy a line or make a lyric poster to share.
-- **Effects**: equalizer with ten presets, optional volume leveling.
+- **Effects**: equalizer with seventeen presets, optional volume leveling.
 - **Animated artwork**: artwork and progress on the lock screen and Dynamic Island, with animated artwork support.
 - **Twelve themes**: every theme has light and dark palettes, following the system or fixed, plus custom accent and background colors that apply instantly.
 - **Car mode**: big artwork, big buttons, current lyric line, adapts to portrait and landscape.
@@ -128,7 +128,7 @@ Soda also ships Android and Windows versions with the same features, interface, 
 
 | Platform | Package | Install |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build188.ipa` | TrollStore, or sign with a self-signing tool |
+| iOS | `Soda-0.1.1-build189.ipa` | TrollStore, or sign with a self-signing tool |
 | Android | `Soda-android.apk` | Install the APK directly |
 | Windows | `Soda-windows.zip` | Unzip and run the app inside |
 

@@ -1581,16 +1581,18 @@ class _DownloadsPageState extends State<DownloadsPage> {
 
 // --------------------------------- 音效 -------------------------------------
 
+// Same preset table as the iOS build, gains included.
 const _extraEqPresets = <String, List<double>>{
-  '原声': [0, 0, 0, 0, 0],
-  '低音增强': [7, 5, 2, 0, 1],
-  '人声': [-2, -1, 3, 4, 2],
-  '明亮': [0, 0, 2, 4, 6],
-  '流行': [4, 2, -1, 2, 4],
-  '古典': [5, 3, -1, 2, 4],
-  '摇滚': [6, 3, -1, 2, 5],
-  '爵士': [4, 2, 1, 2, 3],
-  '电子': [6, 4, 0, 3, 5],
+  '关闭': [0, 0, 0, 0, 0],
+  '流行': [4, 2, 0, 3, 4],
+  '摇滚': [5, 3, -1, 3, 5],
+  '爵士': [3, 2, 2, 2, 3],
+  '古典': [3, 1, 0, 2, 3],
+  '低音增强': [6, 4, 0, 0, 0],
+  '人声': [-2, 0, 4, 3, 0],
+  '明亮': [0, 0, 1, 4, 6],
+  '电子': [6, 3, 0, 2, 5],
+  '原声': [3, 2, 3, 3, 2],
   '夜间': [-4, -2, 1, 0, -3],
   '人声清晰': [-3, -1, 3, 4, 2],
   '车载': [5, 3, 1, 3, 2],
@@ -1800,10 +1802,10 @@ class _EqPageState extends State<EqPage> {
                 children: [
                   TextButton.icon(
                     onPressed: _enabled
-                        ? () => _applyPreset('原声', _extraEqPresets['原声']!)
+                        ? () => _applyPreset('关闭', _extraEqPresets['关闭']!)
                         : null,
                     icon: const Icon(CupertinoIcons.arrow_counterclockwise),
-                    label: const Text('恢复原声'),
+                    label: const Text('恢复平坦'),
                   ),
                 ],
               ),
