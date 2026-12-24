@@ -1575,7 +1575,11 @@ struct MiniPlayer: View {
                 .accessibilityLabel("下一首")
             }
         }
-        .padding(.leading, 12).padding(.trailing, 6)
+        // Inline (minimized bar): reserve the trailing
+        // 62pt for the separate search circle beside
+        // the mini player so the play button never
+        // slides underneath it.
+        .padding(.leading, 12).padding(.trailing, inline ? 68 : 6)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
         .offset(dragOffset)

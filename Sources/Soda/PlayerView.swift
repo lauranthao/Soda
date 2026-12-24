@@ -548,7 +548,6 @@ struct PlayerView: View {
                 CarModeView()
                     .environmentObject(player)
                     .environmentObject(library)
-                    .sodaDragDismiss()
             }
         }
         .sheet(isPresented: $showPoster) {

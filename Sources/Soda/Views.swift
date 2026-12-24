@@ -80,7 +80,7 @@ struct ContentView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .frame(width: 52, height: 52)
+                        .frame(width: 48, height: 48)
                         .background(.ultraThinMaterial, in: Circle())
                         .overlay(Circle().strokeBorder(
                             Color.primary.opacity(0.08),
@@ -92,8 +92,15 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("搜索")
-                .padding(.trailing, 16)
-                .padding(.bottom, 30)
+                .padding(.trailing, 20)
+                // Same row as the minimized tab circle and
+                // the inline mini player: their pill bottom
+                // sits ~25pt off the screen edge, so the
+                // search circle drops 9pt into the safe
+                // area to share that baseline instead of
+                // floating above the mini player.
+                .padding(.bottom, 0)
+                .offset(y: 9)
                 .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
         }

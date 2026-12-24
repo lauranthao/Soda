@@ -38,7 +38,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 185;
+const sodaBuild = 186;
 
 abstract final class SodaLayout {
   static const inset = 20.0;

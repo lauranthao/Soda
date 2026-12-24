@@ -18,7 +18,7 @@ private struct CarMetrics {
             cover = min(300 * unit, size.height * 0.62, size.width * 0.36)
         } else {
             unit = min(max(min(size.height / 860, size.width / 380), 0.62), 1.08)
-            cover = min(260 * unit, size.width * 0.68, size.height * 0.30)
+            cover = min(300 * unit, size.width * 0.78, size.height * 0.34)
         }
     }
     func s(_ value: CGFloat) -> CGFloat { value * unit }
@@ -36,21 +36,33 @@ struct CarModeView: View {
     var body: some View {
         GeometryReader { geo in
             let m = CarMetrics(size: geo.size)
-            ZStack {
-                // Full bleed: blurred cover fills the whole
-                // screen edge to edge, no safe-area bands.
-                Color.black.ignoresSafeArea()
+            // True full screen, same construction as the
+            // player page: the frame spans the whole
+            // screen including safe areas and is shifted
+            // back by the insets, so the backdrop reaches
+            // every edge. Framing to the safe area (or
+            // ignoresSafeArea on the reader, which zeroes
+            // the insets the layout relied on) left the
+            // page looking like a card, not full screen.
+            let fullWidth = geo.size.width
+                + geo.safeAreaInsets.leading
+                + geo.safeAreaInsets.trailing
+            let fullHeight = geo.size.height
+                + geo.safeAreaInsets.top
+                + geo.safeAreaInsets.bottom
+            ZStack(alignment: .topLeading) {
+                Color.black
+                    .frame(width: fullWidth, height: fullHeight)
                 if let song = player.current {
                     CoverImage(cover: song.cover, large: true)
-                        .frame(width: geo.size.width, height: geo.size.height)
+                        .frame(width: fullWidth, height: fullHeight)
                         .clipped()
                         .blur(radius: 60)
                         .opacity(0.55)
-                        .ignoresSafeArea()
                 }
                 LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.55), .black.opacity(0.85)],
                                startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
+                    .frame(width: fullWidth, height: fullHeight)
                 VStack(spacing: m.s(12)) {
                     topBar(m)
                     if let song = player.current {
@@ -72,14 +84,15 @@ struct CarModeView: View {
                             }
                             .frame(maxHeight: .infinity)
                         } else {
+                            Spacer(minLength: 0)
                             cover(song, m)
                             titles(song, m)
                             CarLyricLine(clock: player.clock, m: m)
                             CarProgress(clock: player.clock, m: m)
                             transport(m)
                             toggles(song, m)
-                            volume(m)
                             Spacer(minLength: 0)
+                            volume(m)
                         }
                     } else {
                         Spacer()
@@ -93,12 +106,16 @@ struct CarModeView: View {
                     }
                 }
                 .padding(.horizontal, max(16, m.s(24)))
-                .padding(.top, geo.safeAreaInsets.top + m.s(8))
-                .padding(.bottom, geo.safeAreaInsets.bottom + m.s(12))
+                .padding(.top, m.s(8))
+                .padding(.bottom, m.s(12))
                 .frame(width: geo.size.width, height: geo.size.height)
+                .offset(x: geo.safeAreaInsets.leading,
+                        y: geo.safeAreaInsets.top)
             }
+            .frame(width: fullWidth, height: fullHeight)
+            .offset(x: -geo.safeAreaInsets.leading,
+                    y: -geo.safeAreaInsets.top)
         }
-        .ignoresSafeArea()
         .statusBarHidden(true)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)

@@ -608,7 +608,6 @@ struct SettingsView: View {
             }
             .fullScreenCover(isPresented: $showCarMode) {
                 CarModeView().environmentObject(player).environmentObject(Library.shared)
-                    .sodaDragDismiss()
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)

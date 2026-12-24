@@ -18,7 +18,7 @@ struct SodaHomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
+                VStack(alignment: .leading, spacing: SodaSpacing.xl) {
                     Text("主页")
                         .font(.largeTitle.bold()).tracking(-0.8)
                         .foregroundStyle(sodaPalette.text)
@@ -30,7 +30,7 @@ struct SodaHomeView: View {
                     albumShelf
                     artistShelf
                     toolsSection
-                    Color.clear.frame(height: 96)
+                    Color.clear.frame(height: 120)
                 }
                 .padding(.top, SodaSpacing.sm)
             }
@@ -119,7 +119,7 @@ struct SodaHomeView: View {
     private func featuredCard(_ item: Featured) -> some View {
         ZStack(alignment: .bottomLeading) {
             CoverImage(cover: item.cover, large: true)
-                .frame(width: 272, height: 364)
+                .frame(width: 260, height: 332)
                 .clipped()
             LinearGradient(colors: [.clear, .black.opacity(0.72)],
                            startPoint: .center, endPoint: .bottom)
@@ -133,7 +133,7 @@ struct SodaHomeView: View {
             }
             .padding(18)
         }
-        .frame(width: 272, height: 364)
+        .frame(width: 260, height: 332)
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .contentShape(Rectangle())
     }
@@ -225,12 +225,12 @@ struct SodaHomeView: View {
                             NavigationLink { ArtistView(artist: artist) } label: {
                                 VStack(alignment: .leading, spacing: 8) {
                                     CoverImage(cover: artist.cover, large: true)
-                                        .frame(width: 132, height: 132)
+                                        .frame(width: 112, height: 112)
                                         .clipShape(Circle())
                                     Text(artist.name).font(.subheadline.weight(.medium))
                                         .foregroundStyle(sodaPalette.text)
                                         .lineLimit(1)
-                                        .frame(width: 132, alignment: .leading)
+                                        .frame(width: 112, alignment: .leading)
                                 }
                                 .contentShape(Rectangle())
                             }
@@ -247,7 +247,7 @@ struct SodaHomeView: View {
                            subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             CoverImage(cover: cover, large: true)
-                .frame(width: 152, height: 152)
+                .frame(width: 140, height: 140)
                 .clipShape(RoundedRectangle(cornerRadius: 12,
                                             style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
@@ -256,7 +256,7 @@ struct SodaHomeView: View {
                 Text(subtitle).font(.caption)
                     .foregroundStyle(sodaPalette.secondary).lineLimit(1)
             }
-            .frame(width: 152, alignment: .leading)
+            .frame(width: 140, alignment: .leading)
         }
         .contentShape(Rectangle())
     }
@@ -291,6 +291,10 @@ struct SodaHomeView: View {
                 }
                 .padding(.vertical, 12)
             }
+            .padding(.horizontal, SodaSpacing.lg)
+            .background(sodaPalette.card,
+                        in: RoundedRectangle(cornerRadius: SodaRadius.card,
+                                             style: .continuous))
             .padding(.horizontal, SodaLayout.inset)
         }
     }
