@@ -481,7 +481,12 @@ struct PlayerView: View {
                         .frame(width: geo.size.width, height: geo.size.height)
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height)
+            // Frame spans the full screen including safe
+            // areas: framing to the safe area clipped the
+            // backdrop to it, leaving black bands top and
+            // bottom (not full screen, seen 2026-12-24).
+            .frame(width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
+                   height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
             .scaleEffect(SodaMotion.dragScale(progress: dismissProgress(
                 width: geo.size.width, height: geo.size.height)))
             .clipShape(RoundedRectangle(
@@ -490,13 +495,14 @@ struct PlayerView: View {
                         width: geo.size.width,
                         height: geo.size.height)),
                 style: .continuous))
-            .offset(x: dismissOffsetX, y: dismissOffset)
+            .offset(x: dismissOffsetX + (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2,
+                    y: dismissOffset + (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
             .overlay(alignment: .top) {
                 Capsule()
                     .fill(.white.opacity(0.45))
                     .frame(width: SodaDragMetrics.indicatorWidth,
                            height: SodaDragMetrics.indicatorHeight)
-                    .padding(.top, 8)
+                    .padding(.top, geo.safeAreaInsets.top + 8)
                     .accessibilityHidden(true)
             }
             .animation(reduceMotion ? nil
