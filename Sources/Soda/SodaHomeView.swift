@@ -1,25 +1,17 @@
 import SwiftUI
 
-// Soda home (centre tab): six sections — 发现 / 场景 / 画像 /
-// 记忆 / 音频实验室 / 智能资料库. Every entry reuses the
-// existing destination view unchanged; this page only arranges
-// the doors. There is no hub card stacking the same discovery /
-// radio / mood entries a second time, and backup / EQ /
-// AutoMix are direct cards here instead of buried in settings.
+// Soda home: showcase layout. Content itself is on the page —
+// featured large cards, then shelves of covers (recent, liked,
+// playlists, favourite albums/artists). No quick-action button
+// cards; secondary tools are plain rows at the bottom.
 
 struct SodaHomeView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
-    // One cover slot for both immersive surfaces: two separate
-    // fullScreenCover modifiers on one view can swallow each
-    // other's presentation, the same trap SongRow avoids.
+    @Environment(\.sodaPalette) private var sodaPalette
     private enum HomeCover: Identifiable {
         case visualizer
-        var id: String {
-            switch self {
-            case .visualizer: return "visualizer"
-            }
-        }
+        var id: String { "visualizer" }
     }
     @State private var cover: HomeCover?
 
@@ -27,208 +19,302 @@ struct SodaHomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                    SodaPageHeader(eyebrow: "SODA · YOUR MUSIC SPACE",
-                                   title: "发现属于你的音乐",
-                                   subtitle: "从最近播放开始，也可以探索新的声音与灵感。")
-                    SodaHomeDynamicStrip()
-                    discoverySection
-                    sceneSection
-                    profileSection
-                    memorySection
-                    audioLabSection
-                    smartLibrarySection
+                    Text("主页")
+                        .font(.largeTitle.bold()).tracking(-0.8)
+                        .foregroundStyle(sodaPalette.text)
+                        .padding(.horizontal, SodaLayout.inset)
+                    featuredSection
+                    songShelf(title: "最近播放", songs: library.recent)
+                    songShelf(title: "我喜欢的音乐", songs: library.liked)
+                    playlistShelf
+                    albumShelf
+                    artistShelf
+                    toolsSection
                     Color.clear.frame(height: 96)
                 }
-                .padding(.horizontal, SodaLayout.inset)
                 .padding(.top, SodaSpacing.sm)
             }
             .themeBackground()
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
         }
-        .fullScreenCover(item: $cover) { item in
-            switch item {
-            case .visualizer:
-                SodaVisualizerView()
-                    .environmentObject(player)
-                    .environmentObject(library)
-                    .sodaDragDismiss()
-            }
+        .fullScreenCover(item: $cover) { _ in
+            SodaVisualizerView()
+                .environmentObject(player)
+                .environmentObject(library)
+                .sodaDragDismiss()
         }
     }
 
-    private func grid<Content: View>(
-        @ViewBuilder content: () -> Content) -> some View {
-        return LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 160),
-                               spacing: SodaSpacing.md)],
-            spacing: SodaSpacing.md) {
-            content()
-        }
+    // MARK: Featured large cards
+
+    private struct Featured: Identifiable {
+        var id: String
+        var eyebrow: String
+        var title: String
+        var subtitle: String
+        var cover: String?
+        var song: Song?
+        var list: [Song] = []
     }
 
-    private var discoverySection: some View {
-        VStack(alignment: .leading, spacing: SodaSpacing.md) {
-            SodaSectionHeader(title: "发现",
-                              subtitle: "从你的听歌记录出发，接着往下听")
-            NavigationLink { SodaNowView() } label: {
-                SodaQuickAction(
-                    title: "Soda Now",
-                    detail: player.current.map {
-                        "正在播放 \($0.name) · \($0.artist)"
-                    } ?? "现在听什么，一眼看清",
-                    icon: "waveform.circle.fill", emphasized: true)
-                    .contentShape(Rectangle())
-            }.buttonStyle(SodaPressButtonStyle())
-            grid {
-                NavigationLink { SodaDiscoveryView() } label: {
-                    SodaQuickAction(title: "智能发现",
-                                    detail: "每日推荐与相似歌曲",
-                                    icon: "sparkles")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-                NavigationLink { SodaRadioView() } label: {
-                    SodaQuickAction(title: "Soda 电台",
-                                    detail: "一直播下去",
-                                    icon: "dot.radiowaves.left.and.right")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-            }
+    private var featured: [Featured] {
+        var out: [Featured] = []
+        if let s = library.recent.first {
+            out.append(.init(id: "recent", eyebrow: "接着听",
+                             title: s.name, subtitle: s.artist,
+                             cover: s.cover, song: s,
+                             list: library.recent))
         }
+        if let p = library.playlists.first(where: { !$0.songs.isEmpty }) {
+            out.append(.init(id: "playlist-\(p.id)", eyebrow: "我的歌单",
+                             title: p.name,
+                             subtitle: "\(p.songs.count) 首歌曲",
+                             cover: p.songs.first?.cover,
+                             song: p.songs.first, list: p.songs))
+        }
+        if let s = library.liked.first {
+            out.append(.init(id: "liked", eyebrow: "我喜欢的音乐",
+                             title: s.name, subtitle: s.artist,
+                             cover: s.cover, song: s,
+                             list: library.liked))
+        }
+        if let a = library.favouriteAlbums.first {
+            out.append(.init(id: "album-\(a.id)", eyebrow: "收藏专辑",
+                             title: a.name, subtitle: a.artist,
+                             cover: a.cover))
+        }
+        return out
     }
 
-    private var sceneSection: some View {
-        VStack(alignment: .leading, spacing: SodaSpacing.md) {
-            SodaSectionHeader(title: "场景",
-                              subtitle: "按现在的状态选歌、看歌")
-            grid {
-                NavigationLink { SodaMoodView() } label: {
-                    SodaQuickAction(title: "心情",
-                                    detail: "按现在的心情选歌",
-                                    icon: "face.smiling")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-                Button { cover = .visualizer } label: {
-                    SodaQuickAction(title: "律动工坊",
-                                    detail: "跟着真实声音律动",
-                                    icon: "waveform")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-            }
-        }
-    }
-
-    private var profileSection: some View {
-        VStack(alignment: .leading, spacing: SodaSpacing.md) {
-            SodaSectionHeader(title: "画像",
-                              subtitle: "只用这台手机上的听歌记录")
-            grid {
-                NavigationLink { SodaDNAView() } label: {
-                    SodaQuickAction(title: "音乐基因",
-                                    detail: "你的听歌画像",
-                                    icon: "waveform.path.ecg")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-                NavigationLink { SodaIntelligenceView() } label: {
-                    SodaQuickAction(title: "听歌洞察",
-                                    detail: "日周月趋势",
-                                    icon: "chart.bar.fill")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-                NavigationLink { ReportView() } label: {
-                    SodaQuickAction(title: "听歌报告",
-                                    detail: "你的听歌足迹",
-                                    icon: "chart.bar.doc.horizontal.fill")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-            }
-        }
-    }
-
-    private var memorySection: some View {
-        VStack(alignment: .leading, spacing: SodaSpacing.md) {
-            SodaSectionHeader(title: "记忆",
-                              subtitle: "以前听过的歌，还在这里")
-            grid {
-                NavigationLink { SodaMemoriesView() } label: {
-                    SodaQuickAction(title: "音乐回忆",
-                                    detail: "以前听过的歌",
-                                    icon: "clock.arrow.circlepath")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-            }
-        }
-    }
-
-    private var audioLabSection: some View {
-        VStack(alignment: .leading, spacing: SodaSpacing.md) {
-            SodaSectionHeader(title: "音频实验室",
-                              subtitle: "均衡器和切歌方式，直接在这里调")
-            grid {
-                NavigationLink { SodaAudioLabView() } label: {
-                    SodaQuickAction(title: "均衡器",
-                                    detail: "音质信息与均衡器",
-                                    icon: "slider.horizontal.3")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-                // AutoMix is a switch, not a page: the card
-                // itself toggles it, no trip into settings.
-                VStack(alignment: .leading, spacing: SodaSpacing.md) {
-                    HStack {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(sodaColor)
-                            .frame(width: 38, height: 38)
-                        Spacer()
-                        Toggle("AutoMix", isOn: $player.autoMix)
-                            .labelsHidden()
-                            .controlSize(.small)
+    @ViewBuilder private var featuredSection: some View {
+        if !featured.isEmpty {
+            VStack(alignment: .leading, spacing: SodaSpacing.md) {
+                sectionTitle("专属精选推荐")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: SodaSpacing.md) {
+                        ForEach(featured) { item in
+                            Button {
+                                if let song = item.song {
+                                    player.play(song, in: item.list)
+                                }
+                            } label: { featuredCard(item) }
+                            .buttonStyle(SodaPressButtonStyle())
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("AutoMix").font(.headline)
-                            .foregroundStyle(.primary).lineLimit(1)
-                        Text(player.autoMix ? "切歌交叉淡化已开"
-                             : "切歌交叉淡化已关")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    .padding(.horizontal, SodaLayout.inset)
                 }
-                .padding(SodaSpacing.lg)
-                .frame(maxWidth: .infinity, minHeight: 114,
-                       alignment: .leading)
-                .background(Color.primary.opacity(0.04),
-                            in: RoundedRectangle(
-                                cornerRadius: SodaRadius.card,
-                                style: .continuous))
-                .overlay(RoundedRectangle(
-                    cornerRadius: SodaRadius.card, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.07),
-                                  lineWidth: SodaElevation.hairline))
-                .shadow(color: .black.opacity(0.04),
-                        radius: SodaElevation.cardShadowRadius,
-                        y: SodaElevation.cardShadowY)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: SodaSpacing.sm) {
+                sectionTitle("专属精选推荐")
+                Text("播一首歌，这里就会有你的精选推荐。")
+                    .font(.subheadline)
+                    .foregroundStyle(sodaPalette.secondary)
+                    .padding(.horizontal, SodaLayout.inset)
             }
         }
     }
 
-    private var smartLibrarySection: some View {
-        VStack(alignment: .leading, spacing: SodaSpacing.md) {
-            SodaSectionHeader(title: "智能资料库",
-                              subtitle: "整理、智能歌单和备份")
-            grid {
-                NavigationLink { SodaSmartLibraryView() } label: {
-                    SodaQuickAction(title: "智能资料库",
-                                    detail: "整理与智能歌单",
-                                    icon: "music.note.list")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
-                NavigationLink { SodaBackupView() } label: {
-                    SodaQuickAction(title: "备份",
-                                    detail: "导出、预览与恢复",
-                                    icon: "externaldrive.fill")
-                        .contentShape(Rectangle())
-                }.buttonStyle(SodaPressButtonStyle())
+    private func featuredCard(_ item: Featured) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            CoverImage(cover: item.cover, large: true)
+                .frame(width: 272, height: 364)
+                .clipped()
+            LinearGradient(colors: [.clear, .black.opacity(0.72)],
+                           startPoint: .center, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.eyebrow).font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.75))
+                Text(item.title).font(.title3.bold())
+                    .foregroundStyle(.white).lineLimit(2)
+                Text(item.subtitle).font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+            }
+            .padding(18)
+        }
+        .frame(width: 272, height: 364)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .contentShape(Rectangle())
+    }
+
+    // MARK: Shelves
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).font(.title2.bold()).tracking(-0.55)
+            .foregroundStyle(sodaPalette.text)
+            .padding(.horizontal, SodaLayout.inset)
+    }
+
+    @ViewBuilder
+    private func songShelf(title: String, songs: [Song]) -> some View {
+        if !songs.isEmpty {
+            VStack(alignment: .leading, spacing: SodaSpacing.md) {
+                sectionTitle(title)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: SodaSpacing.md) {
+                        ForEach(Array(songs.prefix(20))) { song in
+                            Button { player.play(song, in: songs) } label: {
+                                coverCard(cover: song.cover,
+                                          title: song.name,
+                                          subtitle: song.artist)
+                            }
+                            .buttonStyle(SodaPressButtonStyle())
+                        }
+                    }
+                    .padding(.horizontal, SodaLayout.inset)
+                }
             }
         }
+    }
+
+    @ViewBuilder private var playlistShelf: some View {
+        let lists = library.playlists.filter { !$0.songs.isEmpty }
+        if !lists.isEmpty {
+            VStack(alignment: .leading, spacing: SodaSpacing.md) {
+                sectionTitle("我的歌单")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: SodaSpacing.md) {
+                        ForEach(lists) { playlist in
+                            NavigationLink {
+                                SongListView(title: playlist.name,
+                                             songs: playlist.songs,
+                                             live: .playlist(playlist.id))
+                            } label: {
+                                coverCard(cover: playlist.songs.first?.cover,
+                                          title: playlist.name,
+                                          subtitle: "\(playlist.songs.count) 首歌曲")
+                            }
+                            .buttonStyle(SodaPressButtonStyle())
+                        }
+                    }
+                    .padding(.horizontal, SodaLayout.inset)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var albumShelf: some View {
+        if !library.favouriteAlbums.isEmpty {
+            VStack(alignment: .leading, spacing: SodaSpacing.md) {
+                sectionTitle("收藏专辑")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: SodaSpacing.md) {
+                        ForEach(library.favouriteAlbums) { album in
+                            NavigationLink { AlbumView(album: album) } label: {
+                                coverCard(cover: album.cover,
+                                          title: album.name,
+                                          subtitle: album.artist)
+                            }
+                            .buttonStyle(SodaPressButtonStyle())
+                        }
+                    }
+                    .padding(.horizontal, SodaLayout.inset)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var artistShelf: some View {
+        if !library.favouriteArtists.isEmpty {
+            VStack(alignment: .leading, spacing: SodaSpacing.md) {
+                sectionTitle("收藏歌手")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: SodaSpacing.md) {
+                        ForEach(library.favouriteArtists) { artist in
+                            NavigationLink { ArtistView(artist: artist) } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    CoverImage(cover: artist.cover, large: true)
+                                        .frame(width: 132, height: 132)
+                                        .clipShape(Circle())
+                                    Text(artist.name).font(.subheadline.weight(.medium))
+                                        .foregroundStyle(sodaPalette.text)
+                                        .lineLimit(1)
+                                        .frame(width: 132, alignment: .leading)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SodaPressButtonStyle())
+                        }
+                    }
+                    .padding(.horizontal, SodaLayout.inset)
+                }
+            }
+        }
+    }
+
+    private func coverCard(cover: String?, title: String,
+                           subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CoverImage(cover: cover, large: true)
+                .frame(width: 152, height: 152)
+                .clipShape(RoundedRectangle(cornerRadius: 12,
+                                            style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.weight(.medium))
+                    .foregroundStyle(sodaPalette.text).lineLimit(1)
+                Text(subtitle).font(.caption)
+                    .foregroundStyle(sodaPalette.secondary).lineLimit(1)
+            }
+            .frame(width: 152, alignment: .leading)
+        }
+        .contentShape(Rectangle())
+    }
+
+    // MARK: Secondary tools as plain rows
+
+    private var toolsSection: some View {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
+            sectionTitle("更多")
+            VStack(spacing: 0) {
+                toolRow("Soda Now", "waveform.circle.fill") { SodaNowView() }
+                toolRow("智能发现", "sparkles") { SodaDiscoveryView() }
+                toolRow("Soda 电台", "dot.radiowaves.left.and.right") { SodaRadioView() }
+                toolRow("心情", "face.smiling") { SodaMoodView() }
+                Button { cover = .visualizer } label: {
+                    rowLabel("律动工坊", "waveform")
+                }.buttonStyle(.plain)
+                toolRow("音乐基因", "waveform.path.ecg") { SodaDNAView() }
+                toolRow("听歌洞察", "chart.bar.fill") { SodaIntelligenceView() }
+                toolRow("听歌报告", "chart.bar.doc.horizontal.fill") { ReportView() }
+                toolRow("音乐回忆", "clock.arrow.circlepath") { SodaMemoriesView() }
+                toolRow("均衡器", "slider.horizontal.3") { SodaAudioLabView() }
+                toolRow("智能资料库", "music.note.list") { SodaSmartLibraryView() }
+                toolRow("备份", "externaldrive.fill") { SodaBackupView() }
+                HStack {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .foregroundStyle(sodaColor).frame(width: 28)
+                    Text("AutoMix").foregroundStyle(sodaPalette.text)
+                    Spacer()
+                    Toggle("AutoMix", isOn: $player.autoMix)
+                        .labelsHidden().controlSize(.small)
+                }
+                .padding(.vertical, 12)
+            }
+            .padding(.horizontal, SodaLayout.inset)
+        }
+    }
+
+    private func rowLabel(_ title: String, _ icon: String) -> some View {
+        HStack {
+            Image(systemName: icon)
+                .foregroundStyle(sodaColor).frame(width: 28)
+            Text(title).foregroundStyle(sodaPalette.text)
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(sodaPalette.secondary)
+        }
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+    }
+
+    private func toolRow<Destination: View>(
+        _ title: String, _ icon: String,
+        @ViewBuilder destination: () -> Destination) -> some View {
+        NavigationLink { destination() } label: {
+            rowLabel(title, icon)
+        }
+        .buttonStyle(.plain)
     }
 }
