@@ -785,20 +785,19 @@ struct NativeSourceProvider {
             NativeLineStats.record(line: line, milliseconds: Date().timeIntervalSince(started) * 1000)
             return url
         }
-        // Native and same-song lines race in parallel for
-        // every platform, NetEase included: when its own
-        // routes are down or preview-only, the same recording
-        // on another catalog is already resolving instead of
-        // starting only after the native line fully dies.
+        // The native line leads. The same-song search joins
+        // after a delay learned from this line's past latency,
+        // or at once when the native line fails.
         // The track's own handle is excluded from the search
         // so the race never duplicates the native request.
         if !nativeOnly, !name.isEmpty, config.isEnabled("cross") {
-            return try await raceFirst([
+            return try await preferred(
                 native,
-                { try await crossResolve(
+                backup: { try await crossResolve(
                     name: name, artist: artist, durationMS: durationMS,
                     token: token, excludeLine: line, excludeHandle: id) },
-            ])
+                delayMS: NativeLineStats.hedgeDelay(
+                    line: line, base: config.crossHedgeMS))
         }
         return try await native()
     }
@@ -993,6 +992,55 @@ struct NativeSourceProvider {
         }
     }
 
+    /// The native line gets a head start so a faster but
+    /// lower-tier same-song match cannot beat it. The backup
+    /// starts when the delay expires or the native line fails.
+    /// When both fail, the native error is the one reported.
+    private static func preferred(
+        _ native: @escaping Attempt, backup: @escaping Attempt, delayMS: Int
+    ) async throws -> ResolvedStream {
+        try await withThrowingTaskGroup(
+            of: (Int, Result<ResolvedStream, Error>?).self
+        ) { group in
+            func run(_ index: Int, _ attempt: @escaping Attempt) {
+                group.addTask {
+                    do { return (index, .success(try await attempt())) }
+                    catch { return (index, .failure(error)) }
+                }
+            }
+            run(0, native)
+            group.addTask {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(max(delayMS, 0)) * 1_000_000)
+                return (-1, nil)
+            }
+            var backupStarted = false
+            var nativeError: Error?
+            var backupError: Error?
+            while let (index, result) = try await group.next() {
+                try Task.checkCancellation()
+                switch result {
+                case .success(let stream)?:
+                    group.cancelAll()
+                    return stream
+                case .failure(let error)?:
+                    if index == 0 { nativeError = error } else { backupError = error }
+                case nil:
+                    break
+                }
+                if !backupStarted, index != 1 {
+                    backupStarted = true
+                    run(1, backup)
+                }
+                if let nativeError, backupError != nil {
+                    group.cancelAll()
+                    throw nativeError
+                }
+            }
+            throw nativeError ?? backupError ?? miss("解析失败")
+        }
+    }
+
     /// Tiered race: attempts are ordered highest tier first. A
     /// lower tier that lands first is held up to 1.5 s for a higher
     /// tier; a higher tier that fails outright releases the held
@@ -1009,25 +1057,15 @@ struct NativeSourceProvider {
                     catch { return (index, .failure(error)) }
                 }
             }
-            // Deadline sentinel: without it the loop blocks in
-            // group.next() while a higher tier hangs, and the hold
-            // deadline never releases the lower tier already in hand.
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(max(NativeSourceConfig.current.tierHoldMS, 0)) * 1_000_000)
-                return (-1, .failure(CancellationError()))
-            }
             var held: (Int, ResolvedStream)?
             var pending = Set(attempts.indices)
             var lastError: Error = miss("解析失败")
-            let deadline = Date().addingTimeInterval(Double(NativeSourceConfig.current.tierHoldMS) / 1000)
+            let holdMS = max(NativeSourceConfig.current.tierHoldMS, 0)
+            var holdStarted = false
             while !pending.isEmpty {
                 if let held, pending.allSatisfy({ $0 > held.0 }) {
                     group.cancelAll()
                     return held.1
-                }
-                if held != nil, Date() >= deadline {
-                    group.cancelAll()
-                    return held!.1
                 }
                 guard let (index, result) = try await group.next() else { break }
                 if index < 0 {
@@ -1039,6 +1077,16 @@ struct NativeSourceProvider {
                 case .success(let url):
                     if index == 0 || held == nil || index < held!.0 {
                         held = (index, url)
+                    }
+                    // The hold window opens when the first
+                    // lower tier lands, not when the race starts.
+                    if index != 0, !holdStarted {
+                        holdStarted = true
+                        group.addTask {
+                            try? await Task.sleep(
+                                nanoseconds: UInt64(holdMS) * 1_000_000)
+                            return (-1, .failure(CancellationError()))
+                        }
                     }
                     if index == 0 {
                         group.cancelAll()
@@ -3862,7 +3910,11 @@ private actor NativeSourceCache {
 enum NativeLineStats {
     private static let key = "nativeLineStats.v1"
 
+    private static let lock = NSLock()
+
     static func record(line: NativeLine, milliseconds: Double) {
+        lock.lock()
+        defer { lock.unlock() }
         var stats = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
         let old = stats[line.rawValue]
         stats[line.rawValue] = old.map { $0 * 0.7 + milliseconds * 0.3 } ?? milliseconds

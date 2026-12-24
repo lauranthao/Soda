@@ -1544,7 +1544,7 @@ struct MiniPlayer: View {
     private func bar(_ song: Song, inline: Bool) -> some View {
         HStack(spacing: 4) {
             Button(action: open) {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
                     SodaArtwork(cover: song.cover,
                                 size: inline ? 30 : 36)
                     VStack(alignment: .leading, spacing: 2) {
@@ -1557,7 +1557,7 @@ struct MiniPlayer: View {
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary).lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(Rectangle())
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1565,16 +1565,6 @@ struct MiniPlayer: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(song.name)，\(song.artist)")
             .accessibilityHint("打开正在播放")
-            if !inline {
-                Button { player.previous() } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(MiniControlButtonStyle())
-                .accessibilityLabel("上一首")
-            }
             Button { player.toggle() } label: {
                 Group {
                     if player.isLoading {
@@ -1590,7 +1580,6 @@ struct MiniPlayer: View {
                     }
                 }
                 .foregroundStyle(.primary)
-                .background(Circle().fill(Color.primary.opacity(0.08)))
                 .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(MiniControlButtonStyle())

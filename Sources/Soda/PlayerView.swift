@@ -1423,9 +1423,12 @@ struct PlayerView: View {
         .shadow(color: .black.opacity(expanded ? (player.isPlaying ? 0.34 : 0.18) : 0),
                 radius: expanded ? (player.isPlaying ? 26 : 14) : 0,
                 y: expanded ? (player.isPlaying ? 15 : 8) : 0)
-        .scaleEffect(expanded ? bounceScale : 1)
+        // Apple Music: the cover settles back while paused.
+        .scaleEffect(expanded
+                     ? bounceScale * (player.isPlaying || reduceMotion ? 1 : 0.8)
+                     : 1)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: song.id)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: player.isPlaying)
+        .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.72), value: player.isPlaying)
         .task(id: expanded && player.isPlaying && !reduceMotion) { await bounce() }
         .task(id: expanded && player.isPlaying && player.dynamicCover && !reduceMotion) {
             await breathe()

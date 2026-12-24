@@ -18,7 +18,7 @@ struct ContentView: View {
     private var offline: Bool { offlineMode || network.isOffline }
     @State private var showPlayer = false
     @Namespace private var playerTransition
-    @State private var selectedTab = 0
+    @State private var selectedTab = 2
     @State private var showBackupReminder = false
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -189,19 +189,19 @@ struct ContentView: View {
     private var tabInterface: some View {
         if #available(iOS 26.0, *) {
             TabView(selection: $selectedTab) {
-                Tab("搜索", systemImage: "magnifyingglass", value: 0) { offlineAware { SearchView() }.adaptiveContent() }
+                Tab("主页", systemImage: "house", value: 2) { SodaHomeView().adaptiveContent() }
                 Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 3 }) }.adaptiveContent() }
-                Tab("Soda", systemImage: "square.grid.2x2", value: 2) { SodaHomeView().adaptiveContent() }
                 Tab("资料库", systemImage: "rectangle.stack", value: 3) { LibraryView().adaptiveContent() }
                 Tab("设置", systemImage: "gearshape", value: 4) { SettingsView().adaptiveContent() }
+                Tab("搜索", systemImage: "magnifyingglass", value: 0, role: .search) { offlineAware { SearchView() }.adaptiveContent() }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
             TabView(selection: $selectedTab) {
-                offlineAware { SearchView() }.adaptiveContent().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
+                SodaHomeView().adaptiveContent().tabItem { Label("主页", systemImage: "house") }.tag(2)
                 offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 3 }) }.adaptiveContent().tabItem { Label("漫游", systemImage: "dot.radiowaves.left.and.right") }.tag(1)
-                SodaHomeView().adaptiveContent().tabItem { Label("Soda", systemImage: "square.grid.2x2") }.tag(2)
                 LibraryView().adaptiveContent().tabItem { Label("资料库", systemImage: "rectangle.stack") }.tag(3)
+                offlineAware { SearchView() }.adaptiveContent().tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(0)
                 SettingsView().adaptiveContent().tabItem { Label("设置", systemImage: "gearshape") }.tag(4)
             }
         }
@@ -640,27 +640,21 @@ struct SongRow: View {
                 }
                 .accessibilityLabel("\(song.name) 的更多操作")
             } else {
-                if player.current?.id == song.id, index == nil {
-                    Image(systemName: "waveform").font(.caption.weight(.semibold)).foregroundStyle(sodaColor)
-                } else {
-                    Text(song.durationText).font(.caption2.weight(.medium).monospacedDigit())
-                        .foregroundStyle(.tertiary)
+                // Apple Music row: title, a quiet liked mark,
+                // and one "more" button.
+                if library.isLiked(song) {
+                    Image(systemName: "heart.fill")
+                        .font(.caption2)
+                        .foregroundStyle(sodaColor)
+                        .accessibilityLabel("已喜欢")
                 }
-                SodaIconButton(icon: library.isLiked(song) ? "heart.fill" : "heart",
-                               label: library.isLiked(song) ? "取消喜欢 \(song.name)" : "喜欢 \(song.name)",
-                               isActive: library.isLiked(song)) {
-                    library.toggleLike(song)
-                }
-                // Visible entry to the same actions as the
-                // long-press menu (share song included):
-                // long press alone is undiscoverable.
                 Menu {
                     rowMenuItems
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 36, height: 44)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("\(song.name) 的更多操作")
@@ -668,16 +662,6 @@ struct SongRow: View {
         }
         .frame(minHeight: SodaLayout.rowHeight)
         .padding(.horizontal, 10)
-        .background {
-            if player.current?.id == song.id {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LinearGradient(colors: [sodaColor.opacity(0.11), sodaColor.opacity(0.04)],
-                                         startPoint: .leading, endPoint: .trailing))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(sodaColor.opacity(0.18),
-                                      lineWidth: SodaElevation.hairline))
-            }
-        }
         .contentShape(Rectangle())
         // No drag-based press feedback on rows: a zero-distance
         // DragGesture on every row fights the scroll view for

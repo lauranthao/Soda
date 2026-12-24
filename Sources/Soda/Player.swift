@@ -90,7 +90,17 @@ final class Player: ObservableObject {
         set { if clock.activeLyricIndex != newValue { clock.activeLyricIndex = newValue } }
     }
     static let shared = Player()
-    @Published var current: Song?
+    @Published var current: Song? {
+        didSet {
+            guard let old = oldValue?.id, let new = current?.id, old != new else { return }
+            if shuffleHistory.last == new {
+                shuffleHistory.removeLast()
+            } else {
+                shuffleHistory.append(old)
+                if shuffleHistory.count > 200 { shuffleHistory.removeFirst() }
+            }
+        }
+    }
     @Published var queue: [Song] = []
     /// Unified playback context (4.0): where the current queue
     /// came from. Every queue mutation refreshes it and the
@@ -342,6 +352,7 @@ final class Player: ObservableObject {
     private var prepareFailedID: String?
     private var prepareFailedAt = Date.distantPast
     private var plannedNextID: String?
+    private var shuffleHistory: [String] = []
     /// Local file the prepared deck plays from, and the staged
     /// file the current deck is playing from. A paused network
     /// stream does not truly pre-buffer on iOS (readyToPlay is
@@ -864,6 +875,9 @@ final class Player: ObservableObject {
 
     /// Insert right after the current track.
     func playNext(_ song: Song) {
+        // Queuing the playing song would pull it out of its
+        // place and move it to the top of the queue.
+        guard song.id != current?.id else { return }
         queue.removeAll { $0.id == song.id }
         if let i = queue.firstIndex(where: { $0.id == current?.id }) {
             queue.insert(song, at: i + 1)
@@ -871,6 +885,8 @@ final class Player: ObservableObject {
         SodaEventStore.shared.record(.queueChanged, song: song,
                                      detail: "playNext", source: "player")
         clearPreparedNext()
+        // Shuffle must honour an explicit "play next" too.
+        plannedNextID = song.id
         savePlaybackState()
     }
 
@@ -1693,7 +1709,10 @@ final class Player: ObservableObject {
            let planned = queue.first(where: { $0.id == plannedNextID }) { return planned }
         let next: Song
         if shuffle {
-            next = queue.filter { $0.id != current.id }.randomElement() ?? current
+            let others = queue.filter { $0.id != current.id }
+            let recent = Set(shuffleHistory.suffix(max(queue.count - 2, 0)))
+            next = others.filter { !recent.contains($0.id) }.randomElement()
+                ?? others.randomElement() ?? current
         } else {
             let idx = queue.firstIndex { $0.id == current.id } ?? 0
             next = queue[(idx + 1) % queue.count]
@@ -2080,6 +2099,12 @@ final class Player: ObservableObject {
     func previous() {
         guard let current, !queue.isEmpty else { return }
         if position > 3 { seek(0); return }
+        // Shuffle goes back through what was actually heard.
+        if shuffle, let last = shuffleHistory.last,
+           let heard = queue.first(where: { $0.id == last }) {
+            Task { await start(heard, autoplay: wantsPlay) }
+            return
+        }
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
         let prevSong = queue[(idx - 1 + queue.count) % queue.count]
         Task { await start(prevSong, autoplay: wantsPlay) }
