@@ -560,13 +560,23 @@ struct ThemeBackground: View {
         let palette = store.palette
         ZStack {
             palette.background
+            // Two ambient glows, top and lower corner,
+            // so the ground has depth instead of one
+            // flat wash; both stay faint enough that
+            // text contrast never moves.
             LinearGradient(
                 stops: [
                     .init(color: palette.accent.opacity(
-                        palette.isDark ? 0.10 : 0.07), location: 0),
-                    .init(color: palette.accent.opacity(0), location: 0.45),
+                        palette.isDark ? 0.13 : 0.09), location: 0),
+                    .init(color: palette.accent.opacity(0), location: 0.5),
                 ],
                 startPoint: .top, endPoint: .bottom)
+            RadialGradient(
+                colors: [palette.accent.opacity(
+                            palette.isDark ? 0.08 : 0.05),
+                         palette.accent.opacity(0)],
+                center: UnitPoint(x: 0.9, y: 1.05),
+                startRadius: 0, endRadius: 520)
         }
         .ignoresSafeArea()
         .animation(SodaMotion.animation(reduceMotion: reduceMotion,

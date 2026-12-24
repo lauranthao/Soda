@@ -494,13 +494,20 @@ struct PlayerView: View {
             // bottom (not full screen, seen 2026-12-24).
             .frame(width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
                    height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
-            .scaleEffect(SodaMotion.dragScale(progress: dismissProgress(
-                width: geo.size.width, height: geo.size.height)))
+            // No in-page scale or clip while the system
+            // zoom owns dismissal: stacking a second
+            // shrink on the zoom made the page lag and
+            // land with square corners. Before iOS 18
+            // the in-page drag keeps its scale and radius.
+            .scaleEffect(systemZoomDismiss ? 1
+                : SodaMotion.dragScale(progress: dismissProgress(
+                    width: geo.size.width, height: geo.size.height)))
             .clipShape(RoundedRectangle(
-                cornerRadius: SodaMotion.dragCornerRadius(
-                    progress: dismissProgress(
-                        width: geo.size.width,
-                        height: geo.size.height)),
+                cornerRadius: systemZoomDismiss ? 0
+                    : SodaMotion.dragCornerRadius(
+                        progress: dismissProgress(
+                            width: geo.size.width,
+                            height: geo.size.height)),
                 style: .continuous))
             // The enlarged frame starts at the safe area
             // origin, so shift it back by the full top /
@@ -954,11 +961,13 @@ struct PlayerView: View {
                                     pageLength: width))
     }
 
-    /// iOS 18+ zoom presentation owns the downward
-    /// drag: the page shrinks back into the mini
-    /// player with the finger, system-driven. The
-    /// in-page drag keeps only the rightward close
-    /// there; before iOS 18 it owns both directions.
+    /// iOS 18+ zoom presentation owns dismissal in
+    /// every direction: the page shrinks back into
+    /// the mini player with the finger, system-driven,
+    /// exactly like HAoMusic. The in-page drag is
+    /// fully inert there — a second rightward drag
+    /// fought the zoom on diagonal pulls. Before
+    /// iOS 18 the in-page drag owns both directions.
     private var systemZoomDismiss: Bool {
         if #available(iOS 18.0, *) { return true }
         return false
@@ -967,11 +976,10 @@ struct PlayerView: View {
     private func dismissDrag(pageHeight: CGFloat = 0,
                              excludedBottomHeight: CGFloat = 0,
                              allowDown: Bool = true) -> some Gesture {
-        let allowDown = allowDown && !systemZoomDismiss
         return DragGesture(minimumDistance: 8,
                     coordinateSpace: .global)
             .onChanged { value in
-                guard !reduceMotion,
+                guard !systemZoomDismiss, !reduceMotion,
                       !scrubGestureActive else { return }
                 if excludedBottomHeight > 0, pageHeight > 0,
                    value.startLocation.y
@@ -1000,6 +1008,7 @@ struct PlayerView: View {
                 }
             }
             .onEnded { value in
+            guard !systemZoomDismiss else { return }
             // A drag that started on the progress bar is a scrub,
             // however far right it travelled. The end timestamp
             // covers the case where the scrubber reports its end

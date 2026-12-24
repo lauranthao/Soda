@@ -791,6 +791,27 @@ struct NativeSourceProvider {
         // The track's own handle is excluded from the search
         // so the race never duplicates the native request.
         if !nativeOnly, !name.isEmpty, config.isEnabled("cross") {
+            if token == "master" {
+                // A same-song backup landing first is held
+                // for the native line's master answer
+                // instead of winning on speed alone: most
+                // "no master" reports were a fast lower
+                // tier beating a slower master reply.
+                let delay = NativeLineStats.hedgeDelay(
+                    line: line, base: config.crossHedgeMS)
+                return try await raceTiered([
+                    native,
+                    {
+                        try await Task.sleep(
+                            nanoseconds: UInt64(max(delay, 0)) * 1_000_000)
+                        return try await crossResolve(
+                            name: name, artist: artist,
+                            durationMS: durationMS, token: token,
+                            imported: imported,
+                            excludeLine: line, excludeHandle: id)
+                    },
+                ])
+            }
             return try await preferred(
                 native,
                 backup: { try await crossResolve(
@@ -877,10 +898,17 @@ struct NativeSourceProvider {
                     platform: "wy", id: id, level: "lossless",
                     expectedDurationMS: durationMS)
             }
-            return try await hedged(
-                first: master,
-                second: { try await raceFirst([losslessParser] + rest) },
-                delayMS: config.wyLosslessHedgeMS)
+            // Tiered, not first-wins: the lossless backup
+            // is held for the master answer instead of
+            // beating it on speed alone.
+            return try await raceTiered([
+                master,
+                {
+                    try await Task.sleep(nanoseconds:
+                        UInt64(max(config.wyLosslessHedgeMS, 0)) * 1_000_000)
+                    return try await raceFirst([losslessParser] + rest)
+                },
+            ])
         }
         let lossless = tokenRank(token) >= tokenRank("flac")
         return try await hedgedChain(
@@ -905,16 +933,18 @@ struct NativeSourceProvider {
             let config = NativeSourceConfig.current
             guard config.isEnabled("parser") else { throw miss("解析线路暂时停用") }
             if token == "master" {
-                return try await hedged(
-                    first: { try await parserResolve(platform: "kg", id: id.uppercased(), level: config.tier("parser", token, "jymaster"), expectedDurationMS: durationMS) },
-                    second: {
-                        try await hedgedChain([
+                return try await raceTiered([
+                    { try await parserResolve(platform: "kg", id: id.uppercased(), level: config.tier("parser", token, "jymaster"), expectedDurationMS: durationMS) },
+                    {
+                        try await Task.sleep(nanoseconds:
+                            UInt64(max(config.wyLosslessHedgeMS, 0)) * 1_000_000)
+                        return try await hedgedChain([
                             { try await parserResolve(platform: "kg", id: id.uppercased(), expectedDurationMS: durationMS) },
                             { try await parserResolve(platform: "kg", id: id.uppercased(), level: "exhigh", expectedDurationMS: durationMS) },
                             { try await parserResolve(platform: "kg", id: id.uppercased(), level: "standard", expectedDurationMS: durationMS) },
                         ], delayMS: config.wyLosslessHedgeMS)
                     },
-                    delayMS: config.wyLosslessHedgeMS)
+                ])
             }
             // A lossless answer can be a preview stub; lower
             // tiers behind it are full streams and must get a
@@ -1386,19 +1416,50 @@ struct NativeSourceProvider {
                 let streamMS = parseDurationMS(text(payload["duration"]))
                 let bytes = parseByteCount(text(payload["size"]))
                 if level == "jymaster" {
-                    // A master answer is only trusted when it says so
-                    // and its size proves a full high-rate stream:
-                    // some songs answer master with a tiny preview.
-                    let quality = text(payload["quality"]) ?? ""
-                    guard quality.contains("母带"),
-                          let streamMS, let bytes, streamMS > 0,
-                          bytes * 8 / (Double(streamMS) / 1000)
-                            >= Double(config.number("masterMinBitrate", 400_000)),
-                          !isPreview(
-                            bytes: bytes, streamDurationMS: streamMS,
-                            expectedDurationMS: expectedDurationMS,
-                            declaredKbps: nil)
-                    else {
+                    // A master answer is trusted when it says
+                    // so, or when the measured stream size
+                    // proves a full high-rate file. The old
+                    // gate demanded the exact quality word
+                    // plus both size and duration fields, so
+                    // real master answers missing one field
+                    // were thrown away as "no master tier".
+                    // A tiny preview still fails every path.
+                    let quality = (text(payload["quality"]) ?? "")
+                        .lowercased()
+                    _ = quality
+                    let declaredRate: Double? = {
+                        guard let streamMS, let bytes, streamMS > 0
+                        else { return nil }
+                        return bytes * 8 / (Double(streamMS) / 1000)
+                    }()
+                    let floor = Double(
+                        config.number("masterMinBitrate", 400_000))
+                    if let declaredRate, declaredRate < floor {
+                        throw miss("这首歌没有母带档", kind: .notFound)
+                    }
+                    if declaredRate == nil {
+                        // The quality word alone never earns
+                        // the master label: with no declared
+                        // size, measure the real file, and a
+                        // stream that cannot prove its rate
+                        // falls back instead of being labelled
+                        // master on trust.
+                        let total = try await verified(
+                            resolved,
+                            expectedDurationMS: expectedDurationMS)
+                        let seconds = Double(
+                            max(expectedDurationMS, streamMS ?? 0)) / 1000
+                        guard let total, seconds > 0,
+                              total * 8 / seconds >= floor
+                        else {
+                            throw miss("这首歌没有母带档",
+                                       kind: .notFound)
+                        }
+                    }
+                    if isPreview(
+                        bytes: bytes, streamDurationMS: streamMS,
+                        expectedDurationMS: expectedDurationMS,
+                        declaredKbps: nil) {
                         throw miss("这首歌没有母带档", kind: .notFound)
                     }
                 } else if isPreview(

@@ -1488,12 +1488,6 @@ struct MiniPlayer: View {
     @ObservedObject private var themeStore = ThemeStore.shared
     let open: () -> Void
     var inline = false
-    /// Set only while shrunk inline beside the minimized
-    /// tab bar: search rides at the trailing end of the
-    /// mini player so it stays visible, like the system
-    /// search button did before search joined the capsule.
-    var onSearch: (() -> Void)? = nil
-    @State private var dragOffset: CGSize = .zero
     var body: some View {
         if let song = player.current {
             content(song)
@@ -1579,43 +1573,17 @@ struct MiniPlayer: View {
                 .buttonStyle(MiniControlButtonStyle())
                 .accessibilityLabel("下一首")
             }
-            if inline, let onSearch {
-                Button(action: onSearch) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 36, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(MiniControlButtonStyle())
-                .accessibilityLabel("搜索")
-            }
         }
         .padding(.leading, 12).padding(.trailing, 6)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
-        .offset(dragOffset)
-        .scaleEffect(dragOffset.height < -8 && !reduceMotion
-                     ? 1.02 : 1)
+        // The bar never moves with the finger: it is the
+        // zoom source for the player page, and a displaced
+        // source makes the page grow from the wrong rect.
+        // Like HAoMusic, the gesture only decides on
+        // release and the system zoom does the moving.
         .simultaneousGesture(DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                guard !reduceMotion else { return }
-                // The bar rides with the finger (rubber-banded)
-                // so the expand feels grabbed, not triggered.
-                dragOffset = CGSize(
-                    width: SodaMotion.rubberBand(
-                        value.translation.width, limit: 56),
-                    height: value.translation.height < 0
-                        ? SodaMotion.rubberBand(
-                            value.translation.height, limit: 56)
-                        : SodaMotion.rubberBand(
-                            value.translation.height, limit: 12))
-            }
             .onEnded { value in
-            withAnimation(SodaMotion.interactiveSpring(
-                reduceMotion: reduceMotion)) {
-                dragOffset = .zero
-            }
             // Up opens the player (28pt, or 72pt predicted,
             // like HAoMusic; not under Reduce Motion); a
             // clear sideways swipe steps the queue without

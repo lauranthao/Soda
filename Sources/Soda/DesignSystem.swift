@@ -126,7 +126,7 @@ struct SodaSectionHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .center, spacing: 8) {
-                Text(title).font(.title2.bold()).tracking(-0.4).lineLimit(1).minimumScaleFactor(0.7)
+                Text(title).font(.title2.bold()).tracking(-0.55).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
                 if let actionTitle, let action {
                     // A soft pill, not bare caption text: the
@@ -571,7 +571,26 @@ struct SodaCard<Content: View>: View {
     @Environment(\.sodaPalette) private var sodaPalette
     @Environment(\.colorScheme) private var scheme
     @ViewBuilder var content: () -> Content
-    var body: some View { content().background(SodaThemeTokens.card(scheme), in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)).overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous).strokeBorder(SodaThemeTokens.separator(scheme), lineWidth: SodaElevation.hairline)).shadow(color: .black.opacity(SodaElevation.cardShadowOpacity), radius: SodaElevation.cardShadowRadius, y: SodaElevation.cardShadowY) }
+    var body: some View {
+        // A hairline that catches light at the top edge
+        // and fades down the sides: the card reads as a
+        // raised surface, not a flat outline.
+        content()
+            .background(SodaThemeTokens.card(scheme),
+                        in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(scheme == .dark ? 0.14 : 0.55),
+                                     SodaThemeTokens.separator(scheme)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: SodaElevation.hairline)
+            }
+            .shadow(color: .black.opacity(SodaElevation.cardShadowOpacity),
+                    radius: SodaElevation.cardShadowRadius,
+                    y: SodaElevation.cardShadowY)
+    }
 }
 /// Shared centred state treatment: the symbol sits in a
 /// soft accent disc, title and message stack at reading
@@ -681,13 +700,13 @@ struct SodaPageHeader: View {
         VStack(alignment: .leading, spacing: SodaSpacing.sm) {
             Text(eyebrow)
                 .font(.caption.weight(.bold))
-                .tracking(1.7)
+                .tracking(2.2)
                 .foregroundStyle(eyebrowInk ?? sodaAccentText)
                 .textCase(.uppercase)
                 .lineLimit(1)
             Text(title)
                 .font(SodaTypography.pageTitle)
-                .tracking(-0.9)
+                .tracking(-1.1)
                 .foregroundStyle(titleInk ?? sodaPalette.text)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -945,12 +964,12 @@ extension SodaLayout {
 }
 
 enum SodaElevation {
-    static let cardShadowOpacity: Double = 0.08
-    static let cardShadowRadius: CGFloat = 8
-    static let cardShadowY: CGFloat = 6
-    static let floatingShadowOpacity: Double = 0.16
-    static let floatingShadowRadius: CGFloat = 20
-    static let floatingShadowY: CGFloat = 10
+    static let cardShadowOpacity: Double = 0.045
+    static let cardShadowRadius: CGFloat = 18
+    static let cardShadowY: CGFloat = 8
+    static let floatingShadowOpacity: Double = 0.13
+    static let floatingShadowRadius: CGFloat = 28
+    static let floatingShadowY: CGFloat = 12
     static let hairline: CGFloat = 0.5
 }
 
@@ -1123,8 +1142,12 @@ struct SodaArtwork: View {
                     RoundedRectangle(
                         cornerRadius: SodaLayout.artworkRadius(forSize: size),
                         style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08),
-                                      lineWidth: SodaElevation.hairline)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [.white.opacity(0.28),
+                                         Color.primary.opacity(0.06)],
+                                startPoint: .top, endPoint: .bottom),
+                            lineWidth: SodaElevation.hairline)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
