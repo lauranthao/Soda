@@ -455,7 +455,10 @@ struct PlayerView: View {
             let metrics = AppleControlMetrics(
                 width: max(0, min(max(0, min(geo.size.width - 48, 960)) - 16, 420)),
                 height: geo.size.height)
-            ZStack {
+            ZStack(alignment: .topLeading) {
+                Color.black
+                    .frame(width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
+                           height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
                 // Backdrop fills the whole screen edge to
                 // edge, status bar and home indicator
                 // included, like Apple Music: no black
@@ -475,10 +478,14 @@ struct PlayerView: View {
                         .id(playerStyle)
                         .transition(.opacity.combined(
                             with: .scale(scale: 0.985)))
+                        .offset(x: geo.safeAreaInsets.leading,
+                                y: geo.safeAreaInsets.top)
                 } else {
                     EmptyState(title: "还没播放", icon: "music.note")
                         .foregroundStyle(.white)
                         .frame(width: geo.size.width, height: geo.size.height)
+                        .offset(x: geo.safeAreaInsets.leading,
+                                y: geo.safeAreaInsets.top)
                 }
             }
             // Frame spans the full screen including safe
@@ -495,14 +502,19 @@ struct PlayerView: View {
                         width: geo.size.width,
                         height: geo.size.height)),
                 style: .continuous))
-            .offset(x: dismissOffsetX + (geo.safeAreaInsets.trailing - geo.safeAreaInsets.leading) / 2,
-                    y: dismissOffset + (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2)
+            // The enlarged frame starts at the safe area
+            // origin, so shift it back by the full top /
+            // leading inset to reach the screen edge.
+            // Halving the inset difference (build 172)
+            // left a black band above the backdrop.
+            .offset(x: dismissOffsetX - geo.safeAreaInsets.leading,
+                    y: dismissOffset - geo.safeAreaInsets.top)
             .overlay(alignment: .top) {
                 Capsule()
                     .fill(.white.opacity(0.45))
                     .frame(width: SodaDragMetrics.indicatorWidth,
                            height: SodaDragMetrics.indicatorHeight)
-                    .padding(.top, geo.safeAreaInsets.top + 8)
+                    .padding(.top, 8)
                     .accessibilityHidden(true)
             }
             .animation(reduceMotion ? nil
@@ -673,9 +685,6 @@ struct PlayerView: View {
         }
         .frame(width: size.width, height: size.height)
         .clipped()
-        .ignoresSafeArea()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.55),
-                   value: player.current?.id)
         .accessibilityHidden(true)
         // Load the cover colour for every style, not only the
         // classic backdrop that used to own this task.
@@ -1508,9 +1517,6 @@ struct PlayerView: View {
         }
         .frame(width: size.width, height: size.height)
         .clipped()
-        .ignoresSafeArea()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3),
-                   value: player.current?.id)
         .accessibilityHidden(true)
     }
 
