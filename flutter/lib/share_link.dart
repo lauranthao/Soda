@@ -133,36 +133,137 @@ class SodaSharePayload {
   }
 }
 
-/// Share with the cover picture attached, so WeChat and
-/// friends get an image plus the link, never bare words.
-/// Falls back to text-only when the cover cannot load.
+/// Share the card picture and the text together. WeChat
+/// takes only the image out of a mixed share and drops
+/// the text (seen 2026-12-24: the share arrived as a
+/// picture alone, no code), so the code is printed on
+/// the card itself, and the text is also copied to the
+/// clipboard up front: send the picture, paste once,
+/// picture and code land together. Apps that accept
+/// both still get both.
 Future<void> shareSodaPayload(SodaSharePayload payload) async {
   // Remember our own code so returning to Soda after
   // sharing does not open our own share back at us.
   final prefs = await SharedPreferences.getInstance();
   await prefs.setString('soda.shareLastShared', payload.encoded);
-  final cover = payload.cover;
-  if (cover != null && cover.startsWith('http')) {
-    try {
-      final response = await http
-          .get(Uri.parse(cover.replaceFirst('http:', 'https:')))
-          .timeout(const Duration(seconds: 8));
-      if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
-        final dir = await getTemporaryDirectory();
-        final file = File('${dir.path}/soda-share-cover.jpg');
-        await file.writeAsBytes(response.bodyBytes);
-        await Share.shareXFiles(
-          [XFile(file.path, mimeType: 'image/jpeg')],
-          text: payload.text,
-          subject: payload.title,
-        );
-        return;
-      }
-    } catch (_) {
-      // Fall through to text + link.
-    }
+  await Clipboard.setData(ClipboardData(text: payload.text));
+  final card = await _shareCardPng(payload);
+  if (card != null) {
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/soda-share-card.png');
+    await file.writeAsBytes(card);
+    await Share.shareXFiles(
+      [XFile(file.path, mimeType: 'image/png')],
+      text: payload.text,
+      subject: payload.title,
+    );
+    return;
   }
   await Share.share(payload.text, subject: payload.title);
+}
+
+/// The share card: cover on top, then title, hint and
+/// the printed code. A code too long to print (own
+/// playlists carry their songs) leaves the code off;
+/// that share rides the clipboard copy instead.
+Future<List<int>?> _shareCardPng(SodaSharePayload payload) async {
+  try {
+    const width = 900.0;
+    const coverHeight = 900.0;
+    final printable = payload.encoded.length <= 1200;
+    final codeText = 'SODA口令：${payload.encoded}';
+
+    TextPainter buildText(String text, double size, Color color,
+        {bool bold = false, bool mono = false}) {
+      return TextPainter(
+        text: TextSpan(
+          text: text,
+          style: TextStyle(
+            fontSize: size,
+            fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+            fontFamily: mono ? 'monospace' : null,
+            color: color,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: width - 80);
+    }
+
+    final title = buildText(payload.title, 44, const Color(0xFFFFFFFF),
+        bold: true);
+    final subtitle =
+        buildText(payload.subtitle, 30, const Color(0xBFFFFFFF));
+    final hint = buildText(
+        '复制整段文字，打开 Soda 就能听', 28, const Color(0xFF59D9E6),
+        bold: true);
+    final code = printable
+        ? buildText(codeText, 20, const Color(0xE6FFFFFF), mono: true)
+        : null;
+    final panelHeight = 36 +
+        title.height +
+        8 +
+        subtitle.height +
+        8 +
+        hint.height +
+        (code == null ? 0 : 16 + code.height) +
+        36;
+
+    final recorder = PictureRecorder();
+    final canvas = Canvas(recorder);
+    var drewCover = false;
+    final cover = payload.cover;
+    if (cover != null && cover.startsWith('http')) {
+      try {
+        final response = await http
+            .get(Uri.parse(cover.replaceFirst('http:', 'https:')))
+            .timeout(const Duration(seconds: 8));
+        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
+          final codec = await instantiateImageCodec(response.bodyBytes);
+          final frame = await codec.getNextFrame();
+          final image = frame.image;
+          final scale = max(width / image.width,
+              coverHeight / image.height);
+          final srcW = width / scale;
+          final srcH = coverHeight / scale;
+          canvas.drawImageRect(
+            image,
+            Rect.fromLTWH((image.width - srcW) / 2,
+                (image.height - srcH) / 2, srcW, srcH),
+            const Rect.fromLTWH(0, 0, width, coverHeight),
+            Paint(),
+          );
+          drewCover = true;
+        }
+      } catch (_) {
+        // Fall through to the plain card top.
+      }
+    }
+    if (!drewCover) {
+      canvas.drawRect(
+        const Rect.fromLTWH(0, 0, width, coverHeight),
+        Paint()..color = const Color(0xFF0D596B),
+      );
+    }
+    canvas.drawRect(
+      Rect.fromLTWH(0, coverHeight, width, panelHeight),
+      Paint()..color = const Color(0xFF0A1219),
+    );
+    var y = coverHeight + 36;
+    for (final paragraph in [title, subtitle, hint]) {
+      paragraph.paint(canvas, Offset(40, y));
+      y += paragraph.height + 8;
+    }
+    if (code != null) {
+      code.paint(canvas, Offset(40, y + 8));
+    }
+    final picture = recorder.endRecording();
+    final image =
+        await picture.toImage(width.toInt(), (coverHeight + panelHeight).toInt());
+    final bytes = await image.toByteData(format: ImageByteFormat.png);
+    return bytes?.buffer.asUint8List();
+  } catch (_) {
+    return null;
+  }
 }
 
 /// Extracts the copy code from shared text copied out

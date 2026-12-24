@@ -1,3 +1,4 @@
+import CoreImage
 import SwiftUI
 import UIKit
 
@@ -278,19 +279,26 @@ enum SodaDeepLink: Identifiable {
 }
 
 enum SodaShare {
-    /// System share sheet with the cover image, the text and
-    /// the link together, so WeChat and friends get a card
-    /// with a picture instead of bare words.
+    /// System share sheet with the card image and the text
+    /// together. WeChat takes only the image out of a
+    /// mixed share and drops the text (seen 2026-12-24:
+    /// the share arrived as a picture alone, no code), so
+    /// the code is printed on the card itself with a QR
+    /// of the whole share text beside it, and the text is
+    /// also copied to the clipboard up front: send the
+    /// picture, paste once, picture and code land
+    /// together. Apps that accept both still get both.
     @MainActor
     static func present(_ payload: SodaSharePayload) {
         // Remember our own code so returning to Soda after
         // sharing does not open our own share back at us.
         UserDefaults.standard.set(
             payload.encoded, forKey: "soda.shareLastShared")
+        UIPasteboard.general.string = payload.text
         Task { @MainActor in
-            let image = await CoverCache.shared.image(
+            let cover = await CoverCache.shared.image(
                 for: payload.cover, large: true)
-                ?? cardImage(payload)
+            let image = shareCard(payload, cover: cover)
             let items: [Any] = [payload.text, image]
             let controller = UIActivityViewController(
                 activityItems: items, applicationActivities: nil)
@@ -320,47 +328,132 @@ enum SodaShare {
         return top
     }
 
-    /// Fallback share picture when there is no cover: a
-    /// simple card, never a blank share.
-    private static func cardImage(_ payload: SodaSharePayload) -> UIImage {
-        let size = CGSize(width: 600, height: 600)
+    /// The share card: cover on top, then title, hint,
+    /// the printed code and a QR of the whole share text.
+    /// A code too long to print or encode (own playlists
+    /// carry their songs) leaves both out; that share
+    /// rides the clipboard copy instead.
+    private static func shareCard(
+        _ payload: SodaSharePayload, cover: UIImage?
+    ) -> UIImage {
+        let width: CGFloat = 900
+        let coverHeight: CGFloat = 900
+        let printable = payload.encoded.count <= 1200
+        let codeText = "SODA口令：\(payload.encoded)"
+        let codeFont = UIFont.monospacedSystemFont(
+            ofSize: 20, weight: .regular)
+        let textWidth: CGFloat = printable ? 540 : width - 80
+        let codeHeight = printable
+            ? (codeText as NSString).boundingRect(
+                with: CGSize(width: textWidth,
+                             height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin],
+                attributes: [.font: codeFont], context: nil).height
+            : 0
+        let qrSize: CGFloat = 260
+        let panelTextHeight: CGFloat = 56 + 44 + 40
+            + (printable ? codeHeight + 16 : 0)
+        let panelHeight = max(panelTextHeight,
+                              printable ? qrSize + 44 : 0) + 72
+        let size = CGSize(width: width,
+                          height: coverHeight + panelHeight)
         return UIGraphicsImageRenderer(size: size).image { context in
-            let colors = [UIColor(red: 0.05, green: 0.35, blue: 0.42,
-                                  alpha: 1).cgColor,
-                          UIColor(red: 0.02, green: 0.10, blue: 0.16,
-                                  alpha: 1).cgColor]
-            if let gradient = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: colors as CFArray, locations: [0, 1]) {
-                context.cgContext.drawLinearGradient(
-                    gradient, start: .zero,
-                    end: CGPoint(x: size.width, y: size.height),
-                    options: [])
+            let cg = context.cgContext
+            if let cover {
+                // Aspect-fill crop into the square.
+                let scale = max(width / cover.size.width,
+                                coverHeight / cover.size.height)
+                let drawn = CGSize(
+                    width: cover.size.width * scale,
+                    height: cover.size.height * scale)
+                cover.draw(in: CGRect(
+                    x: (width - drawn.width) / 2,
+                    y: (coverHeight - drawn.height) / 2,
+                    width: drawn.width, height: drawn.height))
+            } else {
+                let colors = [
+                    UIColor(red: 0.05, green: 0.35, blue: 0.42,
+                            alpha: 1).cgColor,
+                    UIColor(red: 0.02, green: 0.10, blue: 0.16,
+                            alpha: 1).cgColor]
+                if let gradient = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: colors as CFArray, locations: [0, 1]) {
+                    cg.drawLinearGradient(
+                        gradient, start: .zero,
+                        end: CGPoint(x: width, y: coverHeight),
+                        options: [])
+                }
             }
-            let titleStyle = NSMutableParagraphStyle()
-            titleStyle.alignment = .center
-            (payload.title as NSString).draw(
-                in: CGRect(x: 40, y: 240, width: 520, height: 120),
-                withAttributes: [
-                    .font: UIFont.systemFont(ofSize: 44, weight: .bold),
-                    .foregroundColor: UIColor.white,
-                    .paragraphStyle: titleStyle,
-                ])
-            (payload.subtitle as NSString).draw(
-                in: CGRect(x: 40, y: 370, width: 520, height: 50),
-                withAttributes: [
-                    .font: UIFont.systemFont(ofSize: 28),
-                    .foregroundColor: UIColor.white.withAlphaComponent(0.75),
-                    .paragraphStyle: titleStyle,
-                ])
-            ("Soda" as NSString).draw(
-                in: CGRect(x: 40, y: 510, width: 520, height: 40),
-                withAttributes: [
-                    .font: UIFont.systemFont(ofSize: 26, weight: .semibold),
-                    .foregroundColor: UIColor.white.withAlphaComponent(0.55),
-                    .paragraphStyle: titleStyle,
-                ])
+            UIColor(red: 0.04, green: 0.07, blue: 0.10, alpha: 1)
+                .setFill()
+            cg.fill(CGRect(x: 0, y: coverHeight,
+                           width: width, height: panelHeight))
+            var y = coverHeight + 36
+            func draw(_ text: String, font: UIFont,
+                      color: UIColor, height: CGFloat,
+                      width: CGFloat = textWidth) {
+                (text as NSString).draw(
+                    in: CGRect(x: 40, y: y, width: width,
+                               height: height),
+                    withAttributes: [
+                        .font: font, .foregroundColor: color])
+                y += height
+            }
+            draw(payload.title,
+                 font: .systemFont(ofSize: 44, weight: .bold),
+                 color: .white, height: 56)
+            draw(payload.subtitle,
+                 font: .systemFont(ofSize: 30),
+                 color: UIColor.white.withAlphaComponent(0.75),
+                 height: 44)
+            draw("复制整段文字，打开 Soda 就能听",
+                 font: .systemFont(ofSize: 28, weight: .semibold),
+                 color: UIColor(red: 0.35, green: 0.85, blue: 0.90,
+                                alpha: 1),
+                 height: 40)
+            if printable {
+                y += 16
+                draw(codeText, font: codeFont,
+                     color: UIColor.white.withAlphaComponent(0.9),
+                     height: codeHeight)
+                if let qr = qrImage(payload.text) {
+                    let qrRect = CGRect(
+                        x: width - 40 - qrSize, y: coverHeight + 36,
+                        width: qrSize, height: qrSize)
+                    UIColor.white.setFill()
+                    cg.fill(qrRect.insetBy(dx: -12, dy: -12))
+                    qr.draw(in: qrRect)
+                    ("长按识别" as NSString).draw(
+                        in: CGRect(x: width - 40 - qrSize,
+                                   y: qrRect.maxY + 16,
+                                   width: qrSize, height: 36),
+                        withAttributes: [
+                            .font: UIFont.systemFont(ofSize: 26),
+                            .foregroundColor: UIColor.white
+                                .withAlphaComponent(0.75),
+                            .paragraphStyle: {
+                                let style = NSMutableParagraphStyle()
+                                style.alignment = .center
+                                return style
+                            }(),
+                        ])
+                }
+            }
         }
+    }
+
+    private static func qrImage(_ text: String) -> UIImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator")
+        else { return nil }
+        filter.setValue(Data(text.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(
+            by: CGAffineTransform(scaleX: 10, y: 10))
+        guard let cg = CIContext().createCGImage(
+            scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cg)
     }
 }
 
