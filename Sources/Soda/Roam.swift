@@ -244,14 +244,22 @@ struct RoamView: View {
                 .padding(.top, SodaSpacing.sm)
             }
             .themeBackground()
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { batch += 1; load() } label: {
-                        Label("换一批", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .disabled(loading || !hasHistory)
+            .overlay(alignment: .topTrailing) {
+                Button { batch += 1; load() } label: {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(sodaPalette.text)
+                        .frame(width: SodaLayout.touchTarget,
+                               height: SodaLayout.touchTarget)
+                        .background(.ultraThinMaterial, in: Circle())
                 }
+                .buttonStyle(SodaPressButtonStyle())
+                .disabled(loading || !hasHistory)
+                .accessibilityLabel("换一批")
+                .padding(.trailing, SodaLayout.inset)
+                .padding(.top, SodaSpacing.sm)
             }
             .refreshable {
                 batch += 1

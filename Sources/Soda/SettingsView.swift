@@ -207,7 +207,7 @@ struct SettingsView: View {
                                    subtitle: "音质、播放、外观和数据都在这里。")
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: SodaSpacing.sm, leading: SodaLayout.inset, bottom: SodaSpacing.md, trailing: SodaLayout.inset))
+                        .listRowInsets(EdgeInsets(top: SodaSpacing.sm, leading: 0, bottom: SodaSpacing.md, trailing: 0))
                 }
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("音质")) {
@@ -566,6 +566,8 @@ struct SettingsView: View {
                 .themeCardRow()
             }
             .themeBackground()
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
             .onDisappear {
                 updateTask?.cancel()
                 updateTask = nil

@@ -146,7 +146,7 @@ Soda 同时提供安卓版与 Windows 版，与 iOS 版同功能、同界面、�
 
 | 平台 | 安装包 | 安装 |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build182.ipa` | TrollStore 直接安装，或自签工具签名后安装 |
+| iOS | `Soda-0.1.1-build183.ipa` | TrollStore 直接安装，或自签工具签名后安装 |
 | 安卓 | `Soda-android.apk` | 下载后直接安装 APK |
 | Windows | `Soda-windows.zip` | 解压后运行里面的程序 |
 
