@@ -193,7 +193,7 @@ struct ContentView: View {
                 Tab("漫游", systemImage: "dot.radiowaves.left.and.right", value: 1) { offlineAware { RoamView(onSearch: { selectedTab = 0 }, onLibrary: { selectedTab = 3 }) }.adaptiveContent() }
                 Tab("资料库", systemImage: "rectangle.stack", value: 3) { LibraryView().adaptiveContent() }
                 Tab("设置", systemImage: "gearshape", value: 4) { SettingsView().adaptiveContent() }
-                Tab("搜索", systemImage: "magnifyingglass", value: 0, role: .search) { offlineAware { SearchView() }.adaptiveContent() }
+                Tab("搜索", systemImage: "magnifyingglass", value: 0) { offlineAware { SearchView() }.adaptiveContent() }
             }
             .tabBarMinimizeBehavior(.onScrollDown)
         } else {
@@ -607,8 +607,8 @@ struct SongRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(song.name).font(.body.weight(.medium)).tracking(-0.2).lineLimit(1)
                     .truncationMode(.tail)
-                    .foregroundStyle(player.current?.id == song.id ? sodaAccentText : .primary)
-                Text(subtitleOverride ?? song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    .foregroundStyle(player.current?.id == song.id ? sodaAccentText : sodaPalette.text)
+                Text(subtitleOverride ?? song.artist).font(.footnote).foregroundStyle(sodaPalette.secondary).lineLimit(1)
                 if let fraction = player.downloadProgress[song.id] {
                     HStack(spacing: 6) {
                         if fraction >= 0 {

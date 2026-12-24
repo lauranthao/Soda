@@ -554,6 +554,10 @@ struct PlayerView: View {
                 .sodaBottomSheet(.large)
         }
         .sheet(item: $artistHit) { artist in
+            // The player forces white text on dark; the artist
+            // page is a themed page, so re-apply the theme or
+            // song titles render white on the light background.
+            ThemedRoot {
             NavigationStack {
                 ArtistView(artist: artist)
                     .toolbar {
@@ -562,9 +566,9 @@ struct PlayerView: View {
                         }
                     }
             }
+            }
             .environmentObject(player)
             .environmentObject(library)
-            .tint(sodaColor)
             .sodaBottomSheet(.large)
         }
         // Playback failures surface on the player page itself;
