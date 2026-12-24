@@ -15,10 +15,10 @@ private struct CarMetrics {
         landscape = size.width > size.height
         if landscape {
             unit = min(max(min(size.height / 430, size.width / 920), 0.62), 1.0)
-            cover = min(250 * unit, size.height * 0.52, size.width * 0.34)
+            cover = min(300 * unit, size.height * 0.62, size.width * 0.36)
         } else {
             unit = min(max(min(size.height / 860, size.width / 380), 0.62), 1.08)
-            cover = min(215 * unit, size.width * 0.62, size.height * 0.27)
+            cover = min(260 * unit, size.width * 0.68, size.height * 0.30)
         }
     }
     func s(_ value: CGFloat) -> CGFloat { value * unit }
@@ -37,12 +37,20 @@ struct CarModeView: View {
         GeometryReader { geo in
             let m = CarMetrics(size: geo.size)
             ZStack {
-                ThemeBackdrop().ignoresSafeArea()
-                if player.current != nil {
-                    LinearGradient(colors: [.black.opacity(0.20), .black.opacity(0.35), .black.opacity(0.65)],
-                                   startPoint: .top, endPoint: .bottom)
+                // Full bleed: blurred cover fills the whole
+                // screen edge to edge, no safe-area bands.
+                Color.black.ignoresSafeArea()
+                if let song = player.current {
+                    CoverImage(cover: song.cover, large: true)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .blur(radius: 60)
+                        .opacity(0.55)
                         .ignoresSafeArea()
                 }
+                LinearGradient(colors: [.black.opacity(0.35), .black.opacity(0.55), .black.opacity(0.85)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
                 VStack(spacing: m.s(12)) {
                     topBar(m)
                     if let song = player.current {
@@ -85,11 +93,13 @@ struct CarModeView: View {
                     }
                 }
                 .padding(.horizontal, max(16, m.s(24)))
-                .padding(.top, m.s(8))
-                .padding(.bottom, m.s(12))
+                .padding(.top, geo.safeAreaInsets.top + m.s(8))
+                .padding(.bottom, geo.safeAreaInsets.bottom + m.s(12))
                 .frame(width: geo.size.width, height: geo.size.height)
             }
         }
+        .ignoresSafeArea()
+        .statusBarHidden(true)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueue) { carQueue.sodaBottomSheet(.medium) }

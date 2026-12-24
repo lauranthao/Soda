@@ -755,7 +755,7 @@ final class EQSnapshotTests: XCTestCase {
     }
 
     func testTenPresetsFiveBands() {
-        XCTAssertEqual(EQPreset.allCases.count, 10)
+        XCTAssertEqual(EQPreset.allCases.count, 18)
         for preset in EQPreset.allCases {
             XCTAssertEqual(preset.gains.count, 5, preset.rawValue)
             XCTAssertTrue(preset.gains.allSatisfy { $0.isFinite })

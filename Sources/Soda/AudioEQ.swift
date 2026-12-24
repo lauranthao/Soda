@@ -4,7 +4,7 @@ import AVFoundation
 import MediaToolbox
 
 enum EQPreset: String, CaseIterable, Identifiable {
-    case off, pop, rock, jazz, classical, bass, vocal, bright, electronic, acoustic
+    case off, pop, rock, jazz, classical, bass, vocal, bright, electronic, acoustic, night, clear, car, earbuds, speaker, live, soft, dynamic
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -18,6 +18,14 @@ enum EQPreset: String, CaseIterable, Identifiable {
         case .jazz: return "爵士"
         case .electronic: return "电子"
         case .acoustic: return "原声"
+        case .night: return "夜间"
+        case .clear: return "人声清晰"
+        case .car: return "车载"
+        case .earbuds: return "耳机"
+        case .speaker: return "小音箱"
+        case .live: return "现场"
+        case .soft: return "柔和"
+        case .dynamic: return "动感"
         }
     }
     // Gains in dB at 60 / 230 / 910 / 3600 / 14000 Hz.
@@ -33,6 +41,21 @@ enum EQPreset: String, CaseIterable, Identifiable {
         case .jazz: return [3, 2, 2, 2, 3]
         case .electronic: return [6, 3, 0, 2, 5]
         case .acoustic: return [3, 2, 3, 3, 2]
+        // Practical presets: night tames bass/treble so it
+        // does not boom or pierce at low volume; clear lifts
+        // presence for podcasts/lyrics; car fights road noise
+        // with bass + presence; earbuds add warmth; small
+        // speaker cuts sub-bass it cannot play and lifts mids;
+        // live adds air; soft rounds harsh highs; dynamic is
+        // a gentle loudness curve.
+        case .night: return [-4, -2, 1, 0, -3]
+        case .clear: return [-3, -1, 3, 4, 2]
+        case .car: return [5, 3, 1, 3, 2]
+        case .earbuds: return [3, 2, 0, 1, 2]
+        case .speaker: return [-5, 0, 3, 3, 1]
+        case .live: return [2, 1, 0, 2, 5]
+        case .soft: return [1, 1, 0, -2, -4]
+        case .dynamic: return [4, 2, -1, 2, 4]
         }
     }
 }
