@@ -195,14 +195,10 @@ struct DetailHero<Actions: View>: View {
         min(UIScreen.main.bounds.width, 520)
 
     private var heroHeight: CGFloat {
-        artistStyle
-            ? min(max(availableWidth * 1.42, 540), 640)
-            : min(max(availableWidth * 1.26, 480), 560)
+        // One hero size for artist, album, playlist and
+        // liked pages alike.
+        min(max(availableWidth * 1.42, 540), 640)
     }
-    private var titleShadow: Color {
-        sodaPalette.isDark ? .black.opacity(0.65) : .white.opacity(0.8)
-    }
-
     var body: some View {
         ZStack(alignment: .bottom) {
             DetailHeroArtwork(cover: cover, width: availableWidth,
@@ -230,31 +226,15 @@ struct DetailHero<Actions: View>: View {
                     .accessibilityHidden(true)
             }
             VStack(spacing: 0) {
-                if circular && !artistStyle {
-                    // Artist pages keep a real round portrait
-                    // over the full-bleed backdrop.
-                    CoverImage(cover: cover, large: true)
-                        .frame(width: 104, height: 104)
-                        .clipped()
-                        .clipShape(Circle())
-                        .overlay(Circle().strokeBorder(
-                            .white.opacity(0.85), lineWidth: 3))
-                        .shadow(color: .black.opacity(0.35),
-                                radius: 18, y: 8)
-                        .accessibilityHidden(true)
-                }
                 Text(title)
-                    .font(.system(size: artistStyle ? 40 : 28,
-                                  weight: .bold))
+                    .font(.system(size: 40, weight: .bold))
                     .tracking(-0.6)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .minimumScaleFactor(0.8)
-                    .foregroundStyle(artistStyle ? Color.white
-                                     : Color.primary)
-                    .shadow(color: artistStyle
-                            ? .black.opacity(0.45) : titleShadow,
+                    .foregroundStyle(Color.white)
+                    .shadow(color: .black.opacity(0.45),
                             radius: 8, y: 2)
                     .accessibilityAddTraits(.isHeader)
                     .padding(.top, circular ? 16 : 24)
@@ -268,8 +248,8 @@ struct DetailHero<Actions: View>: View {
                                 Image(systemName: "chevron.right")
                                     .font(.caption2.weight(.semibold))
                             }
-                            .foregroundStyle(sodaAccentText)
-                            .shadow(color: titleShadow, radius: 6, y: 1)
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
                             .frame(minHeight: SodaLayout.touchTarget)
                             .contentShape(Rectangle())
                         }
@@ -279,9 +259,9 @@ struct DetailHero<Actions: View>: View {
                     } else {
                         Text(subtitle)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.85))
                             .lineLimit(1)
-                            .shadow(color: titleShadow, radius: 6, y: 1)
+                            .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
                             .padding(.top, 8)
                             .padding(.horizontal, SodaLayout.inset)
                     }
@@ -289,11 +269,11 @@ struct DetailHero<Actions: View>: View {
                 if let metadata, !metadata.isEmpty {
                     Text(metadata)
                         .font(.footnote.weight(.medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.75))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .monospacedDigit()
-                        .shadow(color: titleShadow, radius: 6, y: 1)
+                        .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
                         .padding(.top, 8)
                         .padding(.horizontal, SodaLayout.inset)
                 }

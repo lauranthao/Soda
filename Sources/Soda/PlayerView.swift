@@ -954,10 +954,21 @@ struct PlayerView: View {
                                     pageLength: width))
     }
 
+    /// iOS 18+ zoom presentation owns the downward
+    /// drag: the page shrinks back into the mini
+    /// player with the finger, system-driven. The
+    /// in-page drag keeps only the rightward close
+    /// there; before iOS 18 it owns both directions.
+    private var systemZoomDismiss: Bool {
+        if #available(iOS 18.0, *) { return true }
+        return false
+    }
+
     private func dismissDrag(pageHeight: CGFloat = 0,
                              excludedBottomHeight: CGFloat = 0,
                              allowDown: Bool = true) -> some Gesture {
-        DragGesture(minimumDistance: 8,
+        let allowDown = allowDown && !systemZoomDismiss
+        return DragGesture(minimumDistance: 8,
                     coordinateSpace: .global)
             .onChanged { value in
                 guard !reduceMotion,

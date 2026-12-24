@@ -659,37 +659,7 @@ struct SongListView: View {
                                    artistStyle: artistStyle,
                                    motionURL: heroMotionURL,
                                    onSubtitleTap: onSubtitleTap) {
-                            if artistStyle {
-                                artistHeroActions
-                            } else {
-                            // Play / shuffle / favourite share one
-                            // row: a third stacked capsule pushed
-                            // the first song below the fold.
-                            HStack(spacing: SodaSpacing.md) {
-                                PlayShuffleActions(songs: liveSongs)
-                                if let favourite {
-                                    Button(action: favourite.toggle) {
-                                        Image(systemName: favourite.isOn
-                                              ? "heart.fill" : "heart")
-                                            .font(.body.weight(.semibold))
-                                            .foregroundStyle(favourite.isOn
-                                                ? sodaAccentText : .primary)
-                                            .frame(width: 52, height: 52)
-                                            .background(.ultraThinMaterial,
-                                                        in: Circle())
-                                            .overlay(Circle().strokeBorder(
-                                                Color.primary.opacity(0.10),
-                                                lineWidth: SodaElevation.hairline))
-                                            .shadow(color: .black.opacity(0.10),
-                                                    radius: 10, y: 4)
-                                            .contentShape(Circle())
-                                    }
-                                    .buttonStyle(SodaPressButtonStyle())
-                                    .accessibilityLabel(favourite.label)
-                                    .accessibilityAddTraits(favourite.isOn ? [.isSelected] : [])
-                                }
-                            }
-                            }
+                            detailHeroActions
                         }
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets())
@@ -999,17 +969,27 @@ struct SongListView: View {
         }
     }
 
-    /// Artist hero actions: info, the big white play
-    /// circle, favourite — centred under the name.
-    private var artistHeroActions: some View {
+    /// One hero action row for artist, album, playlist
+    /// and liked pages: a glass circle, the big white
+    /// play circle, favourite — centred under the name.
+    /// The left circle is artist info on the artist page
+    /// and shuffle everywhere else.
+    private var detailHeroActions: some View {
         let playingHere = player.isPlaying
             && player.current != nil
             && liveSongs.contains { $0.id == player.current?.id }
         return HStack(spacing: 26) {
             Button {
-                showArtistInfo = true
+                if artistStyle {
+                    showArtistInfo = true
+                } else {
+                    player.shuffle = true
+                    if let song = liveSongs.randomElement() {
+                        player.play(song, in: liveSongs)
+                    }
+                }
             } label: {
-                Image(systemName: "info")
+                Image(systemName: artistStyle ? "info" : "shuffle")
                     .font(.title3.weight(.medium))
                     .foregroundStyle(.white)
                     .frame(width: 56, height: 56)
@@ -1020,7 +1000,7 @@ struct SongListView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(SodaPressButtonStyle())
-            .accessibilityLabel("歌手简介")
+            .accessibilityLabel(artistStyle ? "歌手简介" : "随机播放")
             Button {
                 if playingHere {
                     player.toggle()
@@ -1508,6 +1488,11 @@ struct MiniPlayer: View {
     @ObservedObject private var themeStore = ThemeStore.shared
     let open: () -> Void
     var inline = false
+    /// Set only while shrunk inline beside the minimized
+    /// tab bar: search rides at the trailing end of the
+    /// mini player so it stays visible, like the system
+    /// search button did before search joined the capsule.
+    var onSearch: (() -> Void)? = nil
     @State private var dragOffset: CGSize = .zero
     var body: some View {
         if let song = player.current {
@@ -1593,6 +1578,17 @@ struct MiniPlayer: View {
                 }
                 .buttonStyle(MiniControlButtonStyle())
                 .accessibilityLabel("下一首")
+            }
+            if inline, let onSearch {
+                Button(action: onSearch) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(MiniControlButtonStyle())
+                .accessibilityLabel("搜索")
             }
         }
         .padding(.leading, 12).padding(.trailing, 6)

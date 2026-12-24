@@ -500,7 +500,7 @@ struct AlbumView: View {
             if loading {
                 ScrollView { VStack(spacing: SodaSpacing.lg) {
                     DetailHero(cover: album.cover, title: album.name, subtitle: album.artist, metadata: album.detail) {
-                        Color.clear.frame(height: 56)
+                        Color.clear.frame(height: 80)
                     }
                     SodaLoadingState(text: "加载专辑歌曲")
                 }.padding(.bottom, 110) }
@@ -676,7 +676,7 @@ struct PlaylistHitView: View {
             if loading {
                 ScrollView { VStack(spacing: SodaSpacing.lg) {
                     DetailHero(cover: hit.cover, title: hit.name, subtitle: subtitleText) {
-                        Color.clear.frame(height: 56)
+                        Color.clear.frame(height: 80)
                     }
                     SodaLoadingState(text: "加载歌单歌曲")
                 }.padding(.bottom, 110) }
