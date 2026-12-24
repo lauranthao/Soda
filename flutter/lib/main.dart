@@ -37,8 +37,8 @@ part 'share_link.dart';
 /// Default accent (奶油汽水); the active theme's accent is read through
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
-const sodaVersion = '0.1.0 (build $sodaBuild)';
-const sodaBuild = 174;
+const sodaVersion = '0.1.1 (build $sodaBuild)';
+const sodaBuild = 175;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -7858,7 +7858,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _group(context, '关于', CupertinoIcons.info_circle_fill, [
                 ListTile(
                   title: const Text('Soda'),
-                  trailing: valueText('0.1.0 (build $sodaBuild)'),
+                  trailing: valueText('0.1.1 (build $sodaBuild)'),
                 ),
                 ListTile(
                   title: const Text('发行人'),

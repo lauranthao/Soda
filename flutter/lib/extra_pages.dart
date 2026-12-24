@@ -2553,7 +2553,7 @@ class DiagnosticsPage extends StatelessWidget {
                     color: context.sodaAccent,
                   ),
                   title: const Text('Soda'),
-                  subtitle: const Text('版本 0.1.0'),
+                  subtitle: const Text('版本 0.1.1'),
                 ),
                 ListTile(
                   leading:
