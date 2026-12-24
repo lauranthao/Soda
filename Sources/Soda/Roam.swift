@@ -290,7 +290,7 @@ struct RoamView: View {
                 Image(systemName: "arrow.up.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
             }
             .padding(SodaSpacing.lg)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+            .background(sodaPalette.card, in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         }
@@ -320,8 +320,8 @@ struct RoamView: View {
                 }
             }
             .padding(SodaSpacing.lg)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: SodaRadius.cover, style: .continuous)
+            .background(sodaPalette.card, in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         }
     }

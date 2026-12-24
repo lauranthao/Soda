@@ -203,6 +203,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    SodaPageHeader(eyebrow: "Soda · Settings", title: "设置",
+                                   subtitle: "音质、播放、外观和数据都在这里。")
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: SodaSpacing.sm, leading: SodaLayout.inset, bottom: SodaSpacing.md, trailing: SodaLayout.inset))
+                }
+                Section {
                     DisclosureGroup(isExpanded: sectionBinding("音质")) {
                     Picker("播放音质", selection: Binding(
                         get: { player.quality },
@@ -601,8 +608,8 @@ struct SettingsView: View {
                 CarModeView().environmentObject(player).environmentObject(Library.shared)
                     .sodaDragDismiss()
             }
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
             .background {
                 Color.clear
                     .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {

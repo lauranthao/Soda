@@ -205,7 +205,7 @@ struct LibraryView: View {
                     .padding(.top, 6)
                 }
             }
-            .navigationTitle("资料库")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog(
                 "删除歌单「\(pendingDeletePlaylist?.name ?? "")」？",

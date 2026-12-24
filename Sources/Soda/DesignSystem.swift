@@ -154,7 +154,7 @@ struct SodaSectionHeader: View {
             if let subtitle {
                 Text(subtitle)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(sodaPalette.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -708,14 +708,14 @@ struct SodaPageHeader: View {
             Text(title)
                 .font(SodaTypography.pageTitle)
                 .tracking(-0.9)
-                .foregroundStyle(titleInk ?? .primary)
+                .foregroundStyle(titleInk ?? sodaPalette.text)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .minimumScaleFactor(0.78)
             if let subtitle {
                 Text(subtitle)
                     .font(.subheadline)
-                    .foregroundStyle(subtitleInk ?? .secondary)
+                    .foregroundStyle(subtitleInk ?? sodaPalette.secondary)
                     .lineLimit(3)
                     .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)

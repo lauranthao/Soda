@@ -43,7 +43,7 @@ struct SodaHomeView: View {
                 .padding(.top, SodaSpacing.sm)
             }
             .themeBackground()
-            .navigationTitle("Soda")
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
         }
         .fullScreenCover(item: $cover) { item in

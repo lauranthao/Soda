@@ -399,9 +399,9 @@ struct ArtistView: View {
             }
             .padding(14)
             .background(.ultraThinMaterial,
-                        in: RoundedRectangle(cornerRadius: 26,
+                        in: RoundedRectangle(cornerRadius: SodaRadius.card,
                                              style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 26,
+            .overlay(RoundedRectangle(cornerRadius: SodaRadius.card,
                                       style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08),
                               lineWidth: SodaElevation.hairline))
@@ -974,8 +974,8 @@ struct ReportView: View {
             .padding(20)
         }
         .frame(height: 210)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
+        .clipShape(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
             .strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
         .shadow(color: sodaColor.opacity(0.35), radius: 22, y: 10)
     }
@@ -1010,8 +1010,8 @@ struct ReportView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(Color.primary.opacity(0.045),
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
     }
 
@@ -1042,8 +1042,8 @@ struct ReportView: View {
             }
             .padding(18)
             .background(Color.primary.opacity(0.045),
-                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         }
     }
@@ -1096,8 +1096,8 @@ struct ReportView: View {
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
             .background(Color.primary.opacity(0.045),
-                        in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         }
     }
@@ -1130,8 +1130,8 @@ struct ReportView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 30).padding(.horizontal, 20)
         .background(Color.primary.opacity(0.045),
-                    in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
             .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
     }
 }
@@ -1162,7 +1162,7 @@ struct ReportPosterView: View {
                     if let cover {
                         Image(uiImage: cover).resizable().scaledToFill()
                     } else {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
                             .fill(Color.white.opacity(0.12))
                             .overlay {
                                 Image(systemName: "music.note")
@@ -1172,8 +1172,8 @@ struct ReportPosterView: View {
                     }
                 }
                 .frame(width: 72, height: 72)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .clipShape(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
                     .strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
 
@@ -1203,8 +1203,8 @@ struct ReportPosterView: View {
             }
             .padding(.vertical, 12)
             .background(Color.white.opacity(0.08),
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
                 .strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
 
             if !topSongs.isEmpty { topSection(title: "最常听的歌曲", entries: topSongs) }
@@ -1283,8 +1283,8 @@ struct ReportPosterView: View {
         }
         .padding(12)
         .background(Color.white.opacity(0.06),
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
             .strokeBorder(.white.opacity(0.28), lineWidth: 0.5))
     }
 }
