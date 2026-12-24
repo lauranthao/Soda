@@ -1488,6 +1488,7 @@ struct MiniPlayer: View {
     @ObservedObject private var themeStore = ThemeStore.shared
     let open: () -> Void
     var inline = false
+    @State private var dragOffset: CGSize = .zero
     var body: some View {
         if let song = player.current {
             content(song)
@@ -1577,13 +1578,28 @@ struct MiniPlayer: View {
         .padding(.leading, 12).padding(.trailing, 6)
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity)
-        // The bar never moves with the finger: it is the
-        // zoom source for the player page, and a displaced
-        // source makes the page grow from the wrong rect.
-        // Like HAoMusic, the gesture only decides on
-        // release and the system zoom does the moving.
+        .offset(dragOffset)
+        .scaleEffect(dragOffset.height < -8 && !reduceMotion
+                     ? 1.02 : 1)
         .simultaneousGesture(DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard !reduceMotion else { return }
+                // The bar rides with the finger (rubber-banded)
+                // so the expand feels grabbed, not triggered.
+                dragOffset = CGSize(
+                    width: SodaMotion.rubberBand(
+                        value.translation.width, limit: 56),
+                    height: value.translation.height < 0
+                        ? SodaMotion.rubberBand(
+                            value.translation.height, limit: 56)
+                        : SodaMotion.rubberBand(
+                            value.translation.height, limit: 12))
+            }
             .onEnded { value in
+            withAnimation(SodaMotion.interactiveSpring(
+                reduceMotion: reduceMotion)) {
+                dragOffset = .zero
+            }
             // Up opens the player (28pt, or 72pt predicted,
             // like HAoMusic; not under Reduce Motion); a
             // clear sideways swipe steps the queue without

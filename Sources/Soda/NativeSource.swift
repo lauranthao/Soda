@@ -2091,7 +2091,10 @@ struct NativeSourceProvider {
     ) -> Int? {
         guard titleMatches, versionMatches else { return nil }
         guard let diffMS else {
-            return artistAgrees ? 1 : nil
+            // Unknown length is the weakest evidence,
+            // never tier 1: a candidate whose length is
+            // known and close must always win the race.
+            return artistExact ? 3 : nil
         }
         if artistAgrees, diffMS <= tier1MS { return 1 }
         if artistExact, diffMS <= tier2MS { return 2 }
@@ -2207,9 +2210,14 @@ struct NativeSourceProvider {
             let sorted = candidates.sorted {
                 ($0.tier, $0.diff) < ($1.tier, $1.diff)
             }
+            // Only the best tier is remembered: caching
+            // every candidate taught the identity cache
+            // wrong-version handles, which then resolved
+            // directly on the next play.
             await IdentityCache.shared.remember(
                 name: name, artist: artist, durationMS: durationMS,
-                songs: sorted.map { $0.song })
+                songs: sorted.filter { $0.tier == sorted[0].tier }
+                    .map { $0.song })
             let attempts: [Attempt] = sorted
                 .prefix(config.number("crossCandidateLimit", 5))
                 .map { candidate in
@@ -2230,7 +2238,10 @@ struct NativeSourceProvider {
                             durationMS: candidate.song.durationMS)
                     }
                 }
-            return try await raceFirst(attempts)
+            // Best match first, held: a fast tier-3
+            // near-miss must not beat a slower exact
+            // recording on speed alone.
+            return try await raceTiered(attempts)
         }
 
         let neteaseSearch: Attempt = {
@@ -2302,7 +2313,7 @@ struct NativeSourceProvider {
             guard !attempts.isEmpty else {
                 throw miss("没有找到同一首歌", kind: .notFound)
             }
-            return try await raceFirst(attempts)
+            return try await raceTiered(attempts)
         }
         // Identity cache first: handles learned from earlier
         // matches resolve directly, hedged against the search
@@ -2318,8 +2329,20 @@ struct NativeSourceProvider {
         var waves: [Attempt] = []
         if !known.isEmpty {
             waves.append {
-                try await raceCandidates(
-                    known.map { (song: $0, tier: 1, diff: 0) })
+                // Remembered handles are re-checked
+                // against the strict rules before use;
+                // a stale or wrong-version entry drops
+                // out instead of playing.
+                let checked = known.compactMap {
+                    song -> (song: Song, tier: Int, diff: Int)? in
+                    guard let earned = tier(
+                        title: song.name,
+                        names: splitArtists(song.artist),
+                        lengthMS: song.durationMS)
+                    else { return nil }
+                    return (song, earned.tier, earned.diff)
+                }
+                return try await raceCandidates(checked)
             }
             waves.append {
                 try await Task.sleep(
@@ -2386,6 +2409,17 @@ struct NativeSourceProvider {
         if word("acoustic") || lowered.contains("不插电") { markers.insert("acoustic") }
         if word("demo") { markers.insert("demo") }
         if lowered.contains("加速") || lowered.contains("减速") { markers.insert("speed") }
+        if word("ktv") || lowered.contains("伴唱")
+            || lowered.contains("消音") { markers.insert("backing") }
+        if lowered.contains("铃声") || lowered.contains("片段")
+            || lowered.contains("试听") || lowered.contains("剪辑")
+            || word("preview") { markers.insert("preview") }
+        if lowered.contains("改编") || lowered.contains("重录")
+            || lowered.contains("新版") { markers.insert("rework") }
+        if lowered.contains("钢琴版") || lowered.contains("吉他版")
+            || lowered.contains("弦乐版") || lowered.contains("合唱版")
+            || lowered.contains("独唱版") || lowered.contains("男女版")
+            || lowered.contains("变调") { markers.insert("arrangement") }
         return markers
     }
 
@@ -2427,6 +2461,7 @@ struct NativeSourceProvider {
             .map(normalizedTitle).filter { !$0.isEmpty }
         let wantMarkers = versionMarkerSet(name)
         let tier3MS = config.matchTier3Seconds * 1000
+        let tier1MSForCache = config.matchTier1Seconds * 1000
         var lastError: Error = miss("没有找到同一首歌", kind: .notFound)
         var tried = Set<String>()
         for keyword in keywords {
@@ -2461,7 +2496,8 @@ struct NativeSourceProvider {
             guard !scored.isEmpty else { continue }
             await IdentityCache.shared.remember(
                 name: name, artist: artist, durationMS: durationMS,
-                songs: scored.map { $0.song })
+                songs: scored.filter { $0.diff <= tier1MSForCache }
+                    .map { $0.song })
             // Closest length first; within a second of each
             // other, the line that has been healthier lately
             // gets the earlier slot in the race.
@@ -2491,7 +2527,7 @@ struct NativeSourceProvider {
                         durationMS: entry.song.durationMS)
                 }
             }
-            do { return try await raceFirst(attempts) }
+            do { return try await raceTiered(attempts) }
             catch is CancellationError { throw CancellationError() }
             catch { lastError = error }
         }
@@ -2557,30 +2593,22 @@ struct NativeSourceProvider {
                 }
                 .sorted { $0.score > $1.score }
             guard !scored.isEmpty else { continue }
-            await IdentityCache.shared.remember(
-                name: name, artist: artist, durationMS: durationMS,
-                songs: scored.map { $0.song })
             // One candidate per line keeps the race honest: the
             // same recording found on four lines, first playable
             // address wins, a dead line never blocks the song.
             var perLine: [Song] = []
             var linesSeen = Set<String>()
-            let lineOrder = NativeSourceConfig.current.list(
-                "importedOrder", ["wy", "tx", "kg", "kw"])
-            func lineRank(_ song: Song) -> Int {
-                let key: String
-                switch song.platform {
-                case .netease: key = "wy"
-                case .qq: key = "tx"
-                case .kugou: key = "kg"
-                default: key = "kw"
-                }
-                return lineOrder.firstIndex(of: key) ?? lineOrder.count
-            }
-            for entry in scored.sorted(by: { lineRank($0.song) < lineRank($1.song) })
+            // Best score first: the first entry seen per
+            // line is that line's best match, and the
+            // tiered race holds a fast weak match for a
+            // slower exact one.
+            for entry in scored
             where linesSeen.insert(entry.song.platform.rawValue).inserted {
                 perLine.append(entry.song)
             }
+            await IdentityCache.shared.remember(
+                name: name, artist: artist, durationMS: durationMS,
+                songs: perLine)
             let attempts: [Attempt] = perLine.prefix(NativeSourceConfig.current.number("importedCandidateLimit", 4)).map { song in
                 {
                     let target = target(for: song)
@@ -2596,7 +2624,7 @@ struct NativeSourceProvider {
                         durationMS: song.durationMS)
                 }
             }
-            do { return try await raceFirst(attempts) }
+            do { return try await raceTiered(attempts) }
             catch is CancellationError { throw CancellationError() }
             catch { lastError = error }
         }
@@ -3746,7 +3774,7 @@ actor HostGate {
 /// directly instead of re-searching every catalog.
 actor IdentityCache {
     static let shared = IdentityCache()
-    private static let defaultsKey = "nativeIdentityCache.v1"
+    private static let defaultsKey = "nativeIdentityCache.v2"
     private static let lifetime: TimeInterval = 7 * 24 * 3600
     private static let capacity = 500
 

@@ -158,7 +158,9 @@ final class SameSongMatchingTests: XCTestCase {
         XCTAssertNil(tier(diff: 15000, exact: false))
         XCTAssertNil(tier(diff: 1000, version: false))
         XCTAssertNil(tier(diff: 1000, title: false))
-        XCTAssertEqual(tier(diff: nil), 1)
+        // Unknown length is weakest evidence, never tier 1.
+        XCTAssertEqual(tier(diff: nil), 3)
+        XCTAssertNil(tier(diff: nil, exact: false))
     }
     func testVersionWordBoundaries() {
         // "Alive" is not a live take.
@@ -170,6 +172,15 @@ final class SameSongMatchingTests: XCTestCase {
         XCTAssertEqual(
             NativeSourceProvider.versionMarkerSet("屋顶 Live版"),
             ["live"])
+        XCTAssertEqual(
+            NativeSourceProvider.versionMarkerSet("江南 KTV伴唱"),
+            ["backing"])
+        XCTAssertEqual(
+            NativeSourceProvider.versionMarkerSet("江南 铃声片段"),
+            ["preview"])
+        XCTAssertEqual(
+            NativeSourceProvider.versionMarkerSet("江南 钢琴版"),
+            ["arrangement"])
         XCTAssertTrue(
             NativeSourceProvider.versionMarkerSet("Discovery").isEmpty)
     }
