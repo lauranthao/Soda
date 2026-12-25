@@ -5262,7 +5262,7 @@ class _ShellState extends State<Shell> {
   bool _backupCheckDone = false;
 
   /// Monthly backup reminder: the export entry lives on the
-  /// 设置 tab (index 4 in the Soda 5.0 order), so that is
+  /// 设置 tab (index 3 in the build 189 order), so that is
   /// where the reminder sends the user.
   Future<void> _remindBackup() async {
     if (_backupCheckDone || !mounted) return;
@@ -5286,7 +5286,7 @@ class _ShellState extends State<Shell> {
         ],
       ),
     );
-    if (mounted && go == true) _select(4);
+    if (mounted && go == true) _select(3);
   }
 
   void _select(int i) {
@@ -5309,25 +5309,25 @@ class _ShellState extends State<Shell> {
         setState(() {});
       });
     }
-    // Soda 5.0 tab order: search, roam, Soda home, library, mine.
+    // Build 189 tab order: home, roam, library, settings, search.
     // IndexedStack keeps every page's state while switching.
     final pages = [
-      SearchPage(
-        store: widget.store,
-        player: widget.player,
-        isActive: tab == 0,
-        searchFocusNode: _searchFocus,
-      ),
+      SodaHomePage(store: widget.store, player: widget.player),
       RoamPage(
         store: widget.store,
         player: widget.player,
         isActive: tab == 1,
-        onSearch: () => _select(0),
-        onLibrary: () => _select(3),
+        onSearch: () => _select(4),
+        onLibrary: () => _select(2),
       ),
-      SodaHomePage(store: widget.store, player: widget.player),
       LibraryPage(store: widget.store, player: widget.player),
       SettingsPage(store: widget.store, player: widget.player),
+      SearchPage(
+        store: widget.store,
+        player: widget.player,
+        isActive: tab == 4,
+        searchFocusNode: _searchFocus,
+      ),
     ];
     return AnimatedBuilder(
       animation: widget.player,
@@ -5338,7 +5338,7 @@ class _ShellState extends State<Shell> {
           // Plain keys are left alone so text fields keep working.
           bindings: {
             const SingleActivator(LogicalKeyboardKey.keyK, control: true): () {
-              _select(0);
+              _select(4);
               WidgetsBinding.instance.addPostFrameCallback((_) {
                 if (mounted) _searchFocus.requestFocus();
               });
@@ -5391,8 +5391,8 @@ class _ShellState extends State<Shell> {
           child: Focus(
             autofocus: true,
             child: PopScope(
-              // Android back: leave the queue / return to search first,
-              // only exit the app from the search tab.
+              // Android back: leave the queue / return home first,
+              // only exit the app from the home tab.
               canPop: tab == 0 && !queueOpen,
               onPopInvokedWithResult: (didPop, _) {
                 if (didPop) return;
@@ -5747,7 +5747,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                         onTap: open,
                         semanticLabel: '打开播放页：${song.name}',
                         child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                          crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
                             Cover(url: song.cover, size: 34, radius: 10),
                             const SizedBox(width: SodaLayout.sm),
@@ -5791,8 +5791,6 @@ class _MiniPlayerState extends State<MiniPlayer> {
                     ),
                   ),
                   const SizedBox(width: SodaLayout.xs),
-                  control(CupertinoIcons.backward_fill, 15, player.previous,
-                      color: scheme.onSurfaceVariant, label: '上一首'),
                   control(
                     player.buffering
                         ? CupertinoIcons.hourglass

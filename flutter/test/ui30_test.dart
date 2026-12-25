@@ -55,10 +55,10 @@ void main() {
       expect(widths.first, SodaLayout.contentMaxWidth);
     });
 
-    test('five destinations in Soda 5.0 order', () {
+    test('five destinations in build 189 order', () {
       expect(
         sodaNavDestinations.map((d) => d.label).toList(),
-        ['搜索', '漫游', 'Soda', '资料库', '设置'],
+        ['主页', '漫游', '资料库', '设置', '搜索'],
       );
     });
 
@@ -297,7 +297,7 @@ void main() {
     expect(find.byType(SodaSideNav), findsNothing);
     expect(find.text('漫游'), findsWidgets);
     // Bottom capsule carries all five destinations.
-    for (final label in ['搜索', '漫游', 'Soda', '资料库', '设置']) {
+    for (final label in ['主页', '漫游', '资料库', '设置', '搜索']) {
       expect(find.text(label), findsWidgets, reason: label);
     }
     expect(
@@ -330,18 +330,19 @@ void main() {
         .first
         .index!;
 
-    // Ctrl+3 is the Soda home tab, Ctrl+4 the library, Ctrl+5 mine.
+    // Ctrl+1 home, Ctrl+2 roam, Ctrl+3 library, Ctrl+4 settings,
+    // Ctrl+5 search (build 189 order).
     await ctrlDigit(LogicalKeyboardKey.digit3);
     expect(shellIndex(), 2);
-    expect(find.text('快速开始'), findsOneWidget);
+    expect(find.text('我喜欢的音乐'), findsWidgets);
     await ctrlDigit(LogicalKeyboardKey.digit4);
     expect(shellIndex(), 3);
-    expect(find.text('我喜欢的音乐'), findsWidgets);
+    expect(find.text('音质、播放、外观和数据都在这里。'), findsWidgets);
     await ctrlDigit(LogicalKeyboardKey.digit5);
     expect(shellIndex(), 4);
-    expect(find.text('音质、播放、外观和数据都在这里。'), findsWidgets);
     await ctrlDigit(LogicalKeyboardKey.digit1);
     expect(shellIndex(), 0);
+    expect(find.text('专属精选推荐'), findsOneWidget);
     await ctrlDigit(LogicalKeyboardKey.digit2);
     expect(shellIndex(), 1);
   });

@@ -66,7 +66,7 @@ void main() {
           DateTime(2026, 12, 21).millisecondsSinceEpoch);
     });
 
-    testWidgets('reminder sends the user to the 我的 tab (index 4)',
+    testWidgets('reminder sends the user to the 设置 tab (index 3)',
         (tester) async {
       store.liked.add(song('1'));
       await tester

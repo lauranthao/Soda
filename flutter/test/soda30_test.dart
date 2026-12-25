@@ -400,7 +400,7 @@ void main() {
       player.dispose();
     });
 
-    testWidgets('Soda home reuses entry section and remaining pages',
+    testWidgets('Soda home is showcase shelves plus tool rows',
         (tester) async {
       final store = Store();
       final player = PlayerCtl(store);
@@ -409,9 +409,11 @@ void main() {
             home: Scaffold(body: SodaHomePage(store: store, player: player))),
       );
       await tester.pump();
-      expect(find.text('发现属于你的音乐'), findsOneWidget);
-      expect(find.byType(Soda30EntrySection), findsOneWidget);
-      expect(find.text('快速开始'), findsOneWidget);
+      expect(find.text('主页'), findsOneWidget);
+      expect(find.text('专属精选推荐'), findsOneWidget);
+      expect(find.text('快速开始'), findsNothing);
+      await tester.scrollUntilVisible(find.text('Soda Now'), 200,
+          scrollable: find.byType(Scrollable).first);
       expect(find.text('Soda Now'), findsOneWidget);
       expect(find.text('智能发现'), findsOneWidget);
       await tester.scrollUntilVisible(find.text('备份增强'), 200,

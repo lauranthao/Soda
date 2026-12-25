@@ -2054,9 +2054,9 @@ class SodaEntryGrid extends StatelessWidget {
   }
 }
 
-/// Soda 5.0 home tab: its own page in the shell, reusing the
-/// entry section for the four main entries and the shared entry
-/// grid for the rest, so nothing is stacked twice.
+/// Home tab aligned with iOS build 189: showcase layout with
+/// featured large cards and cover shelves; secondary tools are
+/// plain rows at the bottom, no quick-action button cards.
 class SodaHomePage extends StatelessWidget {
   const SodaHomePage({super.key, required this.store, required this.player});
   final Store store;
@@ -2064,34 +2064,348 @@ class SodaHomePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.only(top: SodaLayout.sm, bottom: 24),
-      children: [
-        const PageHeader(
-          eyebrow: 'SODA · YOUR MUSIC SPACE',
-          title: '发现属于你的音乐',
-          subtitle: '从最近播放开始，也可以探索新的声音与灵感。',
-        ),
-        const SizedBox(height: SodaLayout.xl),
-        Soda30EntrySection(store: store, player: player, title: '快速开始'),
-        const SizedBox(height: SodaLayout.xxl),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: SodaLayout.inset),
-          child: SectionHeader(
-            title: '发现与洞察',
-            subtitle: '按你的真实听歌记录整理，不编数据',
-          ),
-        ),
-        const SizedBox(height: SodaLayout.md),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
-          // The first four entries already sit in the entry
-          // section above; the grid carries the remaining pages.
-          child: SodaEntryGrid(
-              entries: sodaEntries(store, player).skip(4).toList()),
-        ),
-        const SizedBox(height: SodaLayout.xxl),
-      ],
+    return AnimatedBuilder(
+      animation: Listenable.merge([store, player]),
+      builder: (context, _) {
+        final scheme = Theme.of(context).colorScheme;
+        void open(Widget page) => Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => page));
+
+        Widget sectionTitle(String title) => Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+              child: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.55,
+                  color: scheme.onSurface,
+                ),
+              ),
+            );
+
+        Widget coverCard({
+          required String? cover,
+          required String title,
+          required String subtitle,
+          required VoidCallback onTap,
+          bool circular = false,
+        }) =>
+            SodaPressable(
+              radius: 12,
+              onTap: onTap,
+              semanticLabel: title,
+              child: SizedBox(
+                width: 140,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ClipRRect(
+                      borderRadius:
+                          BorderRadius.circular(circular ? 999 : 12),
+                      child: Cover(url: cover, size: 140, radius: 12),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 2),
+                    Text(subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onSurfaceVariant)),
+                  ],
+                ),
+              ),
+            );
+
+        Widget shelf(String title, List<Widget> cards) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                sectionTitle(title),
+                const SizedBox(height: SodaLayout.md),
+                SizedBox(
+                  height: 196,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: SodaLayout.inset),
+                    itemCount: cards.length,
+                    separatorBuilder: (_, __) =>
+                        const SizedBox(width: SodaLayout.md),
+                    itemBuilder: (_, i) => cards[i],
+                  ),
+                ),
+              ],
+            );
+
+        Widget songShelf(String title, List<Song> songs) => shelf(title, [
+              for (var i = 0; i < songs.length && i < 20; i++)
+                coverCard(
+                  cover: songs[i].cover,
+                  title: songs[i].name,
+                  subtitle: songs[i].artist,
+                  onTap: () => player.playQueue(songs, i),
+                ),
+            ]);
+
+        // Featured large cards, same sources as iOS build 189:
+        // continue listening, first playlist, liked, favourite album.
+        final featured = <Widget>[];
+        void featuredCard({
+          required String eyebrow,
+          required String title,
+          required String subtitle,
+          required String? cover,
+          required VoidCallback onTap,
+        }) {
+          featured.add(SodaPressable(
+            radius: 18,
+            onTap: onTap,
+            semanticLabel: title,
+            child: SizedBox(
+              width: 260,
+              height: 332,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Cover(url: cover, size: 332, radius: 18),
+                  ),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(18),
+                      gradient: LinearGradient(
+                        begin: Alignment.center,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: 0.72),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 18,
+                    right: 18,
+                    bottom: 18,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(eyebrow,
+                            style: TextStyle(
+                                fontSize: 15,
+                                color: Colors.white.withValues(alpha: 0.75))),
+                        const SizedBox(height: 3),
+                        Text(title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 20,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white)),
+                        const SizedBox(height: 3),
+                        Text(subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                fontSize: 15,
+                                color: Colors.white.withValues(alpha: 0.85))),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ));
+        }
+
+        if (store.recent.isNotEmpty) {
+          final song = store.recent.first;
+          featuredCard(
+            eyebrow: '接着听',
+            title: song.name,
+            subtitle: song.artist,
+            cover: song.cover,
+            onTap: () => player.playQueue(store.recent, 0),
+          );
+        }
+        final firstPlaylist =
+            store.playlists.where((p) => p.songs.isNotEmpty).firstOrNull;
+        if (firstPlaylist != null) {
+          featuredCard(
+            eyebrow: '我的歌单',
+            title: firstPlaylist.name,
+            subtitle: '${firstPlaylist.songs.length} 首歌曲',
+            cover: firstPlaylist.songs.first.cover,
+            onTap: () => player.playQueue(firstPlaylist.songs, 0),
+          );
+        }
+        if (store.liked.isNotEmpty) {
+          final song = store.liked.first;
+          featuredCard(
+            eyebrow: '我喜欢的音乐',
+            title: song.name,
+            subtitle: song.artist,
+            cover: song.cover,
+            onTap: () => player.playQueue(store.liked, 0),
+          );
+        }
+        if (store.favoriteAlbums.isNotEmpty) {
+          final album = store.favoriteAlbums.first;
+          featuredCard(
+            eyebrow: '收藏专辑',
+            title: album.name,
+            subtitle: album.artist,
+            cover: album.cover,
+            onTap: () => open(SodaDetailPage.album(
+                store: store, player: player, album: album)),
+          );
+        }
+
+        final entries = sodaEntries(store, player);
+        return ListView(
+          padding: const EdgeInsets.only(top: SodaLayout.sm, bottom: 120),
+          children: [
+            const PageHeader(
+              eyebrow: 'SODA · YOUR MUSIC SPACE',
+              title: '主页',
+              subtitle: '从最近播放开始，也可以探索新的声音与灵感。',
+            ),
+            const SizedBox(height: SodaLayout.xl),
+            sectionTitle('专属精选推荐'),
+            const SizedBox(height: SodaLayout.md),
+            if (featured.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: SodaLayout.inset),
+                child: Text('播一首歌，这里就会有你的精选推荐。',
+                    style: TextStyle(
+                        fontSize: 15, color: scheme.onSurfaceVariant)),
+              )
+            else
+              SizedBox(
+                height: 332,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: SodaLayout.inset),
+                  itemCount: featured.length,
+                  separatorBuilder: (_, __) =>
+                      const SizedBox(width: SodaLayout.md),
+                  itemBuilder: (_, i) => featured[i],
+                ),
+              ),
+            if (store.recent.isNotEmpty) ...[
+              const SizedBox(height: SodaLayout.xl),
+              songShelf('最近播放', store.recent),
+            ],
+            if (store.liked.isNotEmpty) ...[
+              const SizedBox(height: SodaLayout.xl),
+              songShelf('我喜欢的音乐', store.liked),
+            ],
+            if (store.playlists.any((p) => p.songs.isNotEmpty)) ...[
+              const SizedBox(height: SodaLayout.xl),
+              shelf('我的歌单', [
+                for (final playlist
+                    in store.playlists.where((p) => p.songs.isNotEmpty))
+                  coverCard(
+                    cover: playlist.songs.first.cover,
+                    title: playlist.name,
+                    subtitle: '${playlist.songs.length} 首歌曲',
+                    onTap: () => open(SongListPage(
+                      title: playlist.name,
+                      songs: playlist.songs,
+                      store: store,
+                      player: player,
+                      playlist: playlist,
+                    )),
+                  ),
+              ]),
+            ],
+            if (store.favoriteAlbums.isNotEmpty) ...[
+              const SizedBox(height: SodaLayout.xl),
+              shelf('收藏专辑', [
+                for (final album in store.favoriteAlbums)
+                  coverCard(
+                    cover: album.cover,
+                    title: album.name,
+                    subtitle: album.artist,
+                    onTap: () => open(SodaDetailPage.album(
+                        store: store, player: player, album: album)),
+                  ),
+              ]),
+            ],
+            if (store.favoriteArtists.isNotEmpty) ...[
+              const SizedBox(height: SodaLayout.xl),
+              shelf('收藏歌手', [
+                for (final artist in store.favoriteArtists)
+                  coverCard(
+                    cover: artist.cover,
+                    title: artist.name,
+                    subtitle: '歌手',
+                    circular: true,
+                    onTap: () => open(SodaDetailPage.artist(
+                        store: store, player: player, artist: artist)),
+                  ),
+              ]),
+            ],
+            const SizedBox(height: SodaLayout.xl),
+            sectionTitle('更多'),
+            const SizedBox(height: SodaLayout.md),
+            Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: SodaLayout.inset),
+              child: Glass(
+                radius: 18,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  children: [
+                    for (var i = 0; i < entries.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                            height: 0.5,
+                            color: scheme.outlineVariant
+                                .withValues(alpha: 0.5)),
+                      SodaPressable(
+                        radius: 12,
+                        onTap: () => open(entries[i].$4),
+                        semanticLabel: entries[i].$1,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 28,
+                                child: Icon(entries[i].$3,
+                                    size: 20, color: context.sodaAccent),
+                              ),
+                              Expanded(
+                                child: Text(entries[i].$1,
+                                    style: const TextStyle(fontSize: 16)),
+                              ),
+                              Icon(CupertinoIcons.chevron_right,
+                                  size: 13,
+                                  color: scheme.onSurfaceVariant),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

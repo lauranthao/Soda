@@ -1851,6 +1851,18 @@ class _CarPageState extends State<CarPage> {
   Store get store => widget.store;
   PlayerCtl get player => widget.player;
 
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
+
+  @override
+  void dispose() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    super.dispose();
+  }
+
   void _showQueue(BuildContext context) {
     showModalBottomSheet<void>(
       context: context,
