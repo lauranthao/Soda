@@ -1365,7 +1365,81 @@ extension SearchService {
                 type.isEmpty ? nil : type)
     }
 
+    /// Comments come from the line the song belongs to when that
+    /// line serves them anonymously; anything else (or an empty
+    /// answer) falls back to the line-one match below, so a song
+    /// never shows another recording's comments.
     static func comments(for song: Song) async -> [SongComment] {
+        switch song.platform {
+        case .qq:
+            let rows = await qqComments(song)
+            if !rows.isEmpty { return rows }
+        case .kuwo, .bodian:
+            // Both share one catalog id space, so one reader
+            // serves the two lines.
+            let rows = await kuwoComments(song)
+            if !rows.isEmpty { return rows }
+        default:
+            break
+        }
+        return await neteaseComments(for: song)
+    }
+
+    private static func qqComments(_ song: Song) async -> [SongComment] {
+        let topid = (song.numericID ?? "").trimmingCharacters(in: .whitespaces)
+        guard !topid.isEmpty, topid.allSatisfy(\.isNumber) else { return [] }
+        let url = Net.url(NativeSourceConfig.current.endpoint("txComments", "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg"),
+                          [("g_tk", "5381"), ("loginUin", "0"), ("hostUin", "0"),
+                           ("format", "json"), ("inCharset", "utf8"),
+                           ("outCharset", "utf-8"), ("notice", "0"),
+                           ("platform", "yqq.json"), ("needNewCode", "0"),
+                           ("cid", "205360772"), ("reqtype", "2"),
+                           ("biztype", "1"), ("topid", topid), ("cmd", "8"),
+                           ("needmusiccrit", "0"), ("pagenum", "0"),
+                           ("pagesize", "30"), ("domain", "qq.com"),
+                           ("ct", "24"), ("cv", "10101010")])
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("tx")) else { return [] }
+        let hot = Net.list(Net.dict(json["hot_comment"])["commentlist"])
+        let all = hot + Net.list(Net.dict(json["comment"])["commentlist"])
+        var seen = Set<String>()
+        return all.compactMap { item in
+            let cid = Net.str(item["commentid"])
+            guard seen.insert(cid).inserted else { return nil }
+            let avatar = Net.str(item["avatarurl"])
+            return SongComment(id: cid, nickname: Net.str(item["nick"]),
+                               avatar: avatar.isEmpty ? nil : avatar,
+                               content: Net.str(item["rootcommentcontent"]),
+                               liked: Net.int(item["praisenum"]),
+                               timeMS: Net.int(item["time"]) * 1000)
+        }.filter { !$0.content.isEmpty }
+    }
+
+    private static func kuwoComments(_ song: Song) async -> [SongComment] {
+        let sid = song.handle.trimmingCharacters(in: .whitespaces)
+        guard !sid.isEmpty, sid.allSatisfy(\.isNumber) else { return [] }
+        let url = Net.url(NativeSourceConfig.current.endpoint("kwComments", "https://comment.kuwo.cn/com.s"),
+                          [("type", "get_rec_comment"), ("f", "web"),
+                           ("uid", "0"), ("digest", "15"), ("page", "1"),
+                           ("rows", "30"), ("sid", sid),
+                           ("prod", "newWeb"), ("httpsStatus", "1")])
+        guard let json = try? await Net.json(url, headers: NativeSourceConfig.current.mergedHeaders("kw")) else { return [] }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        var seen = Set<String>()
+        return Net.list(json["rows"]).compactMap { item in
+            let cid = Net.str(item["id"])
+            guard seen.insert(cid).inserted else { return nil }
+            let avatar = Net.str(item["u_pic"])
+            let stamp = formatter.date(from: Net.str(item["time"]))
+            return SongComment(id: cid, nickname: Net.str(item["u_name"]),
+                               avatar: avatar.isEmpty ? nil : avatar,
+                               content: Net.str(item["msg"]),
+                               liked: Net.int(item["like_num"]),
+                               timeMS: stamp.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0)
+        }.filter { !$0.content.isEmpty }
+    }
+
+    private static func neteaseComments(for song: Song) async -> [SongComment] {
         var id = song.platform == .netease ? song.handle : ""
         if id.isEmpty {
             // Cross-platform: only a strict title+artist match counts;

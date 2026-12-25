@@ -784,10 +784,15 @@ class ApiExtra {
 
   // ------------------------------ comments ------------------------------
 
-  /// Line-one comments. Songs from other lines are matched to the same
-  /// song on line one first (tight name / artist / duration match).
+  /// Comments come from the line the song belongs to when that
+  /// line serves them anonymously; anything else (or an empty
+  /// answer) falls back to the line-one match below.
   static Future<List<SongComment>> comments(Song song) async {
     try {
+      if (song.line == Line.two) {
+        final rows = await _txCommentRows(song);
+        if (rows.isNotEmpty) return rows;
+      }
       final id =
           song.line == Line.one ? song.handle : await _matchLineOneId(song);
       if (id == null || id.isEmpty) return const [];
@@ -802,6 +807,69 @@ class ApiExtra {
         );
       }
       return rows;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<List<SongComment>> _txCommentRows(Song song) async {
+    try {
+      final topid = (song.numericID ?? '').trim();
+      if (topid.isEmpty || int.tryParse(topid) == null) return const [];
+      final base = Api.ep('txComments',
+          'https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg');
+      final url = Uri.parse(base).replace(queryParameters: {
+        'g_tk': '5381',
+        'loginUin': '0',
+        'hostUin': '0',
+        'format': 'json',
+        'inCharset': 'utf8',
+        'outCharset': 'utf-8',
+        'notice': '0',
+        'platform': 'yqq.json',
+        'needNewCode': '0',
+        'cid': '205360772',
+        'reqtype': '2',
+        'biztype': '1',
+        'topid': topid,
+        'cmd': '8',
+        'needmusiccrit': '0',
+        'pagenum': '0',
+        'pagesize': '30',
+        'domain': 'qq.com',
+        'ct': '24',
+        'cv': '10101010',
+      });
+      final json = Api._m(
+        await Api._json(
+          url,
+          headers: Api._txHeaders,
+          timeout: const Duration(seconds: 8),
+        ),
+      );
+      final seen = <String>{};
+      final out = <SongComment>[];
+      for (final raw in [
+        ...Api._l(Api._m(json['hot_comment'])['commentlist']),
+        ...Api._l(Api._m(json['comment'])['commentlist']),
+      ]) {
+        final item = Api._m(raw);
+        final content = Api._s(item['rootcommentcontent']).trim();
+        if (content.isEmpty) continue;
+        if (!seen.add(Api._s(item['commentid']))) continue;
+        final avatar = Api._s(item['avatarurl']);
+        final nick = Api._s(item['nick']);
+        out.add(
+          SongComment(
+            user: nick.isEmpty ? '听众' : nick,
+            content: content,
+            timeText: _timeText({'time': Api._i(item['time']) * 1000}),
+            likedCount: Api._i(item['praisenum']),
+            avatar: avatar.isEmpty ? null : avatar,
+          ),
+        );
+      }
+      return out;
     } catch (_) {
       return const [];
     }

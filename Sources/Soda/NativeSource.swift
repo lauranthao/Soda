@@ -161,6 +161,8 @@ struct NativeSourceConfig: Codable, Sendable {
         "wyArtist": "https://music.163.com/api/artist/{id}",
         "wyAlbum": "https://music.163.com/api/album/{id}",
         "wyComments": "https://music.163.com/api/v1/resource/comments/R_SO_4_{id}",
+        "txComments": "https://c.y.qq.com/base/fcgi-bin/fcg_global_comment_h5.fcg",
+        "kwComments": "https://comment.kuwo.cn/com.s",
         "wySimilar": "https://music.163.com/api/discovery/simiSong",
         "qqCover": "https://y.gtimg.cn/music/photo_new/T002R500x500M000{mid}.jpg",
     ]
