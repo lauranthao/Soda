@@ -194,7 +194,7 @@ h2{font-size:32px}
 <section id="download">
 <div class="dl">
 <p class="kicker" style="color:var(--cyan)">拿包</p>
-<h2>最新版三端<br>下下来装上</h2>
+<h2>各平台最新版<br>下下来装上</h2>
 <p class="lede">Soda 不上应用商店，安装包放在 GitHub Releases。iOS 版 TrollStore 直接装或自签后装，安卓版直接装 APK，Windows 版解压就能运行。</p>
 <div class="btns">
 <a class="btn" data-dl="primary" href="https://github.com/lauranthao/Soda/releases/latest">iOS 版下载</a>
@@ -203,7 +203,7 @@ h2{font-size:32px}
 <a class="btn ghost" data-dl="backup" href="https://github.com/lauranthao/Soda/releases/latest">iOS 备用加速</a>
 <a class="btn ghost" href="https://github.com/lauranthao/Soda/releases">GitHub 全部版本</a>
 </div>
-<p class="meta">Soda <span class="js-version">最新版</span> · 更新时直接覆盖安装，收藏、歌单与下载内容会保留</p>
+<p class="meta">iOS <span data-ver="ios">最新版</span> · 安卓 <span data-ver="android">最新版</span> · Windows <span data-ver="windows">最新版</span> · 更新时直接覆盖安装，收藏、歌单与下载内容会保留</p>
 </div>
 </section>
 
@@ -259,17 +259,25 @@ h2{font-size:32px}
 <p><a href="https://github.com/lauranthao/Soda">GitHub 仓库</a> · <a href="https://github.com/lauranthao/Soda/releases">下载</a> · AGPL-3.0 开源许可</p>
 </footer>
 <script>
-fetch('https://api.github.com/repos/lauranthao/Soda/releases/latest',{headers:{'Accept':'application/vnd.github+json'}})
+fetch('https://api.github.com/repos/lauranthao/Soda/releases?per_page=30',{headers:{'Accept':'application/vnd.github+json'}})
 .then(function(r){if(!r.ok)throw 0;return r.json();})
-.then(function(rel){
-  function pick(re){var a=(rel.assets||[]).filter(function(x){return re.test(x.name);})[0];return a&&a.browser_download_url;}
-  var url=pick(/\.ipa$/i),apk=pick(/\.apk$/i),win=pick(/windows.*\.zip$/i);
-  if(url){document.querySelectorAll('[data-dl="primary"]').forEach(function(a){a.href='https://gh-proxy.com/'+url;});
-  document.querySelectorAll('[data-dl="backup"]').forEach(function(a){a.href='https://gh.llkk.cc/'+url;});}
-  if(apk)document.querySelectorAll('[data-dl="android"]').forEach(function(a){a.href='https://gh-proxy.com/'+apk;});
-  if(win)document.querySelectorAll('[data-dl="windows"]').forEach(function(a){a.href='https://gh-proxy.com/'+win;});
-  var tag=(rel.tag_name||'').replace(/-build(\d+)$/,' build $1');
-  if(tag)document.querySelectorAll('.js-version').forEach(function(el){el.textContent=tag;});
+.then(function(rels){
+  function find(re){
+    for(var i=0;i<rels.length;i++){
+      var rel=rels[i];
+      if(rel.draft||rel.prerelease)continue;
+      var a=(rel.assets||[]).filter(function(x){return re.test(x.name);})[0];
+      if(a)return{url:a.browser_download_url,tag:(rel.tag_name||'').replace(/-build(\d+)$/,' build $1')};
+    }
+    return null;
+  }
+  function setDl(name,url){document.querySelectorAll('[data-dl="'+name+'"]').forEach(function(a){a.href=url;});}
+  function setVer(name,tag){document.querySelectorAll('[data-ver="'+name+'"]').forEach(function(el){el.textContent=tag;});}
+  var ios=find(/\.ipa$/i),apk=find(/\.apk$/i),win=find(/windows.*\.zip$/i);
+  if(ios){setDl('primary','https://gh-proxy.com/'+ios.url);setDl('backup','https://gh.llkk.cc/'+ios.url);setVer('ios',ios.tag);
+    document.querySelectorAll('.js-version').forEach(function(el){el.textContent=ios.tag;});}
+  if(apk){setDl('android','https://gh-proxy.com/'+apk.url);setVer('android',apk.tag);}
+  if(win){setDl('windows','https://gh-proxy.com/'+win.url);setVer('windows',win.tag);}
 })
 .catch(function(){});
 </script>
