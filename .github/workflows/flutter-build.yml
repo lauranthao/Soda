@@ -100,3 +100,30 @@ jobs:
           name: Soda-windows-zip
           path: flutter/Soda-windows.zip
           if-no-files-found: error
+
+  release-assets:
+    name: 补安卓 Windows 到发行页
+    if: contains(github.event.head_commit.message, '[release-assets]')
+    needs: [android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Soda-android-apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: Soda-windows-zip
+      - name: Verify and upload to existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          ls -l
+          mv app-release.apk Soda-0.1.1-build189.apk
+          mv Soda-windows.zip Soda-0.1.1-build189-windows.zip
+          unzip -t Soda-0.1.1-build189.apk > /dev/null
+          unzip -l Soda-0.1.1-build189-windows.zip | head -20
+          sha256sum Soda-0.1.1-build189.apk Soda-0.1.1-build189-windows.zip
+          gh release upload v0.1.1-build189 Soda-0.1.1-build189.apk Soda-0.1.1-build189-windows.zip --repo lauranthao/Soda --clobber
