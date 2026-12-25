@@ -848,8 +848,20 @@ enum SearchService {
         return final
     }
 
+    private static let regexCacheLock = NSLock()
+    private static var regexCache: [String: NSRegularExpression] = [:]
+    static func cachedRegex(_ pattern: String) -> NSRegularExpression? {
+        regexCacheLock.lock()
+        defer { regexCacheLock.unlock() }
+        if let hit = regexCache[pattern] { return hit }
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        if regexCache.count > 64 { regexCache.removeAll() }
+        regexCache[pattern] = re
+        return re
+    }
+
     static func firstMatch(_ text: String, pattern: String) -> String? {
-        guard let re = try? NSRegularExpression(pattern: pattern),
+        guard let re = cachedRegex(pattern),
               let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               m.numberOfRanges > 1, let r = Range(m.range(at: 1), in: text) else { return nil }
         return String(text[r])
@@ -1362,9 +1374,10 @@ extension SearchService {
             let wantName = normalize(song.name)
             let wantArtist = normalize(song.artist)
             let match = !wantArtist.isEmpty ? candidates.first { candidate in
-                normalize(candidate.name) == wantName &&
-                !normalize(candidate.artist).isEmpty &&
-                (normalize(candidate.artist).contains(wantArtist) || wantArtist.contains(normalize(candidate.artist))) &&
+                let candArtist = normalize(candidate.artist)
+                return normalize(candidate.name) == wantName &&
+                !candArtist.isEmpty &&
+                (candArtist.contains(wantArtist) || wantArtist.contains(candArtist)) &&
                 (song.durationMS == 0 || candidate.durationMS == 0 ||
                  abs(song.durationMS - candidate.durationMS) <= 5000)
             } : nil
@@ -1586,7 +1599,7 @@ enum AppleArtistArtwork {
 
     private static func matches(_ pattern: String,
                                 in text: String) -> [String] {
-        guard let regex = try? NSRegularExpression(pattern: pattern)
+        guard let regex = cachedRegex(pattern)
         else { return [] }
         let range = NSRange(text.startIndex..., in: text)
         return regex.matches(in: text, range: range).compactMap {

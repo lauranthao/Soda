@@ -174,14 +174,19 @@ final class LineHealthStore: @unchecked Sendable {
     /// Stable sort by health, keeping the configured order as
     /// the tie-breaker.
     func ordered(_ lines: [String]) -> [String] {
-        lines.enumerated()
+        // Score once per line; the comparator used to recompute
+        // both scores (and take the lock) on every comparison.
+        let scored = lines.enumerated().map {
+            (offset: $0.offset, line: $0.element, score: score(line: $0.element))
+        }
+        return scored
             .sorted { lhs, rhs in
-                let left = score(line: lhs.element)
-                let right = score(line: rhs.element)
-                if abs(left - right) > 0.01 { return left > right }
+                if abs(lhs.score - rhs.score) > 0.01 {
+                    return lhs.score > rhs.score
+                }
                 return lhs.offset < rhs.offset
             }
-            .map(\.element)
+            .map(\.line)
     }
 
     func reset() {

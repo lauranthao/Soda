@@ -11,7 +11,7 @@ No sign-in. Open it, search, play, and save your favorites.
 [中文](README.md) · [Website](https://lauranthao.github.io/Soda/en/) · [Download latest](https://github.com/lauranthao/Soda/releases) · [Features](#features) · [Install](#install)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.1%20build%20189-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.1%20build%20190-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -128,7 +128,7 @@ Soda also ships Android and Windows versions with the same features, interface, 
 
 | Platform | Package | Install |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build189.ipa` | TrollStore, or sign with a self-signing tool |
+| iOS | `Soda-0.1.1-build190.ipa` | TrollStore, or sign with a self-signing tool |
 | Android | `Soda-android.apk` | Install the APK directly |
 | Windows | `Soda-windows.zip` | Unzip and run the app inside |
 
