@@ -187,12 +187,13 @@ void main() {
         onToggleQueue: () => queueToggles++,
       ),
     )));
-    // Brand mark also reads Soda; the destination is last.
-    await tester.tap(find.text('Soda').last);
-    expect(tab, 2);
+    await tester.tap(find.text('主页'));
+    expect(tab, 0);
     await tester.tap(find.text('资料库'));
-    expect(tab, 3);
+    expect(tab, 2);
     await tester.tap(find.text('设置'));
+    expect(tab, 3);
+    await tester.tap(find.text('搜索'));
     expect(tab, 4);
     expect(find.textContaining('Ctrl 1–5'), findsOneWidget);
     await tester.tap(find.text('播放队列'));

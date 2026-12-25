@@ -461,10 +461,10 @@ void main() {
         ),
       ));
       await tester.pump();
-      await tester.fling(find.text('歌a'), const Offset(-320, 0), 1200);
+      await tester.drag(find.text('歌a'), const Offset(-160, 0));
       await tester.pump(const Duration(milliseconds: 600));
       expect(player.current!.handle, 'b');
-      await tester.fling(find.text('歌b'), const Offset(320, 0), 1200);
+      await tester.drag(find.text('歌b'), const Offset(160, 0));
       await tester.pump(const Duration(milliseconds: 600));
       expect(player.current!.handle, 'a');
       await finish(tester);
