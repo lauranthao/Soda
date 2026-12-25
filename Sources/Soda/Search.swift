@@ -1599,7 +1599,7 @@ enum AppleArtistArtwork {
 
     private static func matches(_ pattern: String,
                                 in text: String) -> [String] {
-        guard let regex = cachedRegex(pattern)
+        guard let regex = SearchService.cachedRegex(pattern)
         else { return [] }
         let range = NSRange(text.startIndex..., in: text)
         return regex.matches(in: text, range: range).compactMap {
