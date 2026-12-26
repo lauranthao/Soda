@@ -144,6 +144,7 @@ struct DetailCardShelf<Cards: View>: View {
 }
 
 struct DetailCoverCard: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let cover: String?
     let title: String
     let subtitle: String
@@ -158,12 +159,12 @@ struct DetailCoverCard: View {
                     .clipped()
                     .clipShape(Circle())
                     .overlay(Circle().strokeBorder(
-                        Color.primary.opacity(0.08), lineWidth: 0.5))
+                        sodaPalette.text.opacity(0.08), lineWidth: 0.5))
                     .shadow(color: .black.opacity(0.14),
                             radius: 12, y: 6)
                 Text(title)
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(sodaPalette.text)
                     .lineLimit(1)
                     .frame(width: 100)
             }
@@ -182,14 +183,14 @@ struct DetailCoverCard: View {
                         RoundedRectangle(
                             cornerRadius: SodaLayout.coverRadius,
                             style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08),
+                            .strokeBorder(sodaPalette.text.opacity(0.08),
                                           lineWidth: SodaElevation.hairline)
                     }
                     .shadow(color: .black.opacity(0.14),
                             radius: 12, y: 6)
                 Text(title)
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(sodaPalette.text)
                     .lineLimit(2)
                     // Reserve two lines so subtitles align
                     // across the shelf whether a title wraps
@@ -198,7 +199,7 @@ struct DetailCoverCard: View {
                            alignment: .topLeading)
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(sodaPalette.secondary)
                     .lineLimit(1)
                     .frame(width: 152, alignment: .leading)
             }
@@ -253,7 +254,7 @@ struct ArtistView: View {
                         }
                         SodaLoadingState(text: "加载歌曲")
                     }
-                    .padding(.bottom, 110)
+                    .padding(.bottom, SodaLayout.bottomClearance)
                 }
                 .ignoresSafeArea(edges: .top)
                 .floatingDetailBar(isDark: sodaPalette.isDark)
@@ -269,10 +270,9 @@ struct ArtistView: View {
                                    motionURL: heroArtwork?.videoURL) {
                             EmptyView()
                         }
-                        if let latestAlbumCard { latestAlbumCard }
                         trailingSections
                     }
-                    .padding(.bottom, 110)
+                    .padding(.bottom, SodaLayout.bottomClearance)
                 }
                 .ignoresSafeArea(edges: .top)
                 .floatingDetailBar(isDark: sodaPalette.isDark)
@@ -289,18 +289,17 @@ struct ArtistView: View {
                                     ? "已收藏歌手" : "收藏歌手",
                                 toggle: { library.toggleFavouriteArtist(artist) }),
                              // Artist page order: portrait hero,
-                             // latest-album card, song ranking
-                             // (the full catalogue opens from
-                             // its header / closing row), then
-                             // albums and EP & singles.
-                             featuredTitle: "歌曲排行",
+                             // hot singles (the full catalogue
+                             // opens from its header / closing
+                             // row), then albums (latest-release
+                             // card first) and EP & singles.
+                             featuredTitle: "热门单曲",
                              featuredSongs: DetailCatalog.hotSingles(songs),
                              intro: introText,
                              sharePayload: .artist(artist, cover: heroArtwork?.imageURL ?? artist.cover),
                              trailing: albumSections,
                              featuredExpandsToAll: true,
                              artistStyle: true,
-                             preFeatured: latestAlbumCard,
                              heroMotionURL: heroArtwork?.videoURL,
                              infoGenre: heroArtwork?.genre,
                              infoBio: heroArtwork?.bio)
@@ -335,8 +334,8 @@ struct ArtistView: View {
         }
     }
 
-    /// Latest release as one wide glass card under the
-    /// hero: cover, date, title, track count, and a plus
+    /// Latest release as one wide glass card at the head of
+    /// the album area: cover, date, title, track count, and a plus
     /// that favourites the album. Only from real album
     /// search results with a publish date — grouped
     /// fallbacks have neither a date nor a full count.
@@ -360,11 +359,11 @@ struct ArtistView: View {
                                 .releaseDateText(album) {
                                 Text(date)
                                     .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(sodaPalette.secondary)
                             }
                             Text(album.name)
                                 .font(.headline)
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(sodaPalette.text)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.leading)
                             if let count = DetailCatalog
@@ -372,7 +371,7 @@ struct ArtistView: View {
                                count > 0 {
                                 Text("\(count) 首歌曲")
                                     .font(.subheadline)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(sodaPalette.secondary)
                             }
                         }
                         Spacer(minLength: 0)
@@ -386,9 +385,9 @@ struct ArtistView: View {
                     Image(systemName: isFavourite
                           ? "checkmark" : "plus")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(sodaPalette.text)
                         .frame(width: 44, height: 44)
-                        .background(Color.primary.opacity(0.08),
+                        .background(sodaPalette.text.opacity(0.08),
                                     in: Circle())
                         .contentShape(Circle())
                 }
@@ -403,15 +402,14 @@ struct ArtistView: View {
                                              style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: SodaRadius.card,
                                       style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08),
+                .strokeBorder(sodaPalette.text.opacity(0.08),
                               lineWidth: SodaElevation.hairline))
             .padding(.horizontal, SodaLayout.inset)
             .accessibilityElement(children: .contain)
         )
     }
 
-    /// Albums + EP & singles, shown under the ranking
-    /// singles. Album search settled empty means the shelves
+    /// Albums + EP & singles, shown under the hot singles. Album search settled empty means the shelves
     /// group out of the loaded songs instead; while the
     /// search is still running nothing shows, so a grouped
     /// guess never swaps out under the reader.
@@ -423,6 +421,7 @@ struct ArtistView: View {
         guard !full.isEmpty || !ep.isEmpty else { return nil }
         return AnyView(
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
+                if let latestAlbumCard { latestAlbumCard }
                 if !full.isEmpty {
                     DetailCardShelf(title: "专辑",
                                     subtitle: "共 \(full.count) 张") {
@@ -503,7 +502,7 @@ struct AlbumView: View {
                         Color.clear.frame(height: 80)
                     }
                     SodaLoadingState(text: "加载专辑歌曲")
-                }.padding(.bottom, 110) }
+                }.padding(.bottom, SodaLayout.bottomClearance) }
                 .ignoresSafeArea(edges: .top)
                 .floatingDetailBar(isDark: sodaPalette.isDark)
             }
@@ -679,7 +678,7 @@ struct PlaylistHitView: View {
                         Color.clear.frame(height: 80)
                     }
                     SodaLoadingState(text: "加载歌单歌曲")
-                }.padding(.bottom, 110) }
+                }.padding(.bottom, SodaLayout.bottomClearance) }
                 .ignoresSafeArea(edges: .top)
                 .floatingDetailBar(isDark: sodaPalette.isDark)
             }
@@ -753,12 +752,25 @@ struct CommentsView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if loading { SodaLoadingState(text: "加载评论").frame(maxHeight: .infinity) }
-                else if comments.isEmpty { SodaEmptyState(title: "暂无评论", icon: "text.bubble", message: "这首歌还没有评论。").frame(maxHeight: .infinity) }
+                if loading || comments.isEmpty {
+                    VStack(alignment: .leading, spacing: SodaSpacing.lg) {
+                        SodaPageHeader(title: song.name, subtitle: song.artist)
+                        if loading {
+                            SodaLoadingState(text: "加载评论")
+                                .frame(maxHeight: .infinity)
+                        } else {
+                            SodaEmptyState(title: "暂无评论", icon: "text.bubble",
+                                           message: "这首歌还没有评论，换首歌再看看。")
+                                .frame(maxHeight: .infinity)
+                        }
+                    }
+                    .padding(.horizontal, SodaLayout.inset)
+                    .padding(.top, SodaSpacing.sm)
+                }
                 else {
                     List {
                         Section {
-                            SodaPageHeader(eyebrow: "Soda · Comments", title: song.name, subtitle: song.artist)
+                            SodaPageHeader(title: song.name, subtitle: song.artist)
                                 .listRowSeparator(.hidden)
                         }.listRowBackground(Color.clear)
                         ForEach(comments) { comment in
@@ -770,25 +782,25 @@ struct CommentsView: View {
                                     Text(comment.nickname).font(.subheadline.weight(.semibold)).lineLimit(1)
                                     Spacer()
                                     Label("\(comment.liked)", systemImage: "hand.thumbsup")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundStyle(sodaPalette.secondary)
                                 }
                                 Text(comment.content).font(.body)
-                                Text(comment.timeText).font(.caption).foregroundStyle(.secondary)
+                                Text(comment.timeText).font(.caption).foregroundStyle(sodaPalette.secondary)
                             }
                         }
                         .padding(SodaSpacing.md)
-                        .background(Color.primary.opacity(0.035),
+                        .background(sodaPalette.text.opacity(0.035),
                                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                         }
-                        Color.clear.frame(height: 90).listRowSeparator(.hidden).listRowBackground(Color.clear)
+                        Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden).listRowBackground(Color.clear)
                     }.listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
             }
             .themeBackground()
-            .navigationTitle("评论")
+            .floatingDetailBar(isDark: sodaPalette.isDark)
             .toolbar { Button("关闭") { dismiss() } }
             .task(id: song.id) {
                 guard fixtureComments == nil else { return }
@@ -831,17 +843,16 @@ struct ReportView: View {
                 if !library.topSongs.isEmpty { songsSection }
                 if library.totalPlays == 0 { emptyCard }
                 Text("数据只保存在这台手机上")
-                    .font(.caption).foregroundStyle(.tertiary)
+                    .font(.caption).foregroundStyle(sodaPalette.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 4)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, 8)
-            .padding(.bottom, 110)
+            .padding(.bottom, SodaLayout.bottomClearance)
         }
         .themeBackground()
-        .navigationTitle("听歌报告")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if let shareURL {
@@ -878,8 +889,8 @@ struct ReportView: View {
                 Text("正在生成分享图片").font(.subheadline.weight(.semibold))
             }
             .frame(maxWidth: .infinity).frame(height: 54)
-            .foregroundStyle(.secondary)
-            .background(Color.primary.opacity(0.05), in: Capsule())
+            .foregroundStyle(sodaPalette.secondary)
+            .background(sodaPalette.text.opacity(0.05), in: Capsule())
         }
     }
 
@@ -904,7 +915,7 @@ struct ReportView: View {
             }
             if let saveMessage {
                 Text(saveMessage).font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(sodaPalette.secondary)
             }
         }
     }
@@ -983,13 +994,13 @@ struct ReportView: View {
     private var statGrid: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
                             GridItem(.flexible(), spacing: 12)], spacing: 12) {
-            statCard(icon: "play.circle.fill", color: sodaColor,
+            statCard(icon: "play.circle.fill", color: sodaAccentText,
                      value: library.todayCount, unit: "首", label: "今日播放")
             statCard(icon: "heart.fill", color: .pink,
                      value: library.liked.count, unit: "首", label: "我喜欢的音乐")
-            statCard(icon: "arrow.down.circle.fill", color: .blue,
+            statCard(icon: "arrow.down.circle.fill", color: sodaAccentText,
                      value: library.downloads.count, unit: "首", label: "已下载 / 本地")
-            statCard(icon: "music.note.list", color: .orange,
+            statCard(icon: "music.note.list", color: sodaAccentText,
                      value: library.playlists.count, unit: "个", label: "我的歌单")
         }
     }
@@ -997,22 +1008,21 @@ struct ReportView: View {
     private func statCard(icon: String, color: Color, value: Int, unit: String, label: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Image(systemName: icon)
-                .font(.title3.weight(.semibold)).foregroundStyle(.white)
+                .font(.title3.weight(.semibold)).foregroundStyle(color)
                 .frame(width: 40, height: 40)
-                .background(color, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .shadow(color: color.opacity(0.35), radius: 8, y: 4)
+                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text("\(value)").font(.title.bold()).monospacedDigit()
-                Text(unit).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                Text(unit).font(.footnote.weight(.semibold)).foregroundStyle(sodaPalette.secondary)
             }
-            Text(label).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            Text(label).font(.footnote).foregroundStyle(sodaPalette.secondary).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Color.primary.opacity(0.045),
+        .background(sodaPalette.card,
                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+            .strokeBorder(sodaPalette.separator, lineWidth: 0.5))
     }
 
     private var artistsSection: some View {
@@ -1026,11 +1036,11 @@ struct ReportView: View {
                             Text(item.0).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
                             Spacer()
                             Text("\(item.1) 次").font(.footnote.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(sodaPalette.secondary)
                         }
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Color.primary.opacity(0.07))
+                                Capsule().fill(sodaPalette.text.opacity(0.07))
                                 Capsule().fill(sodaGradient)
                                     .frame(width: max(10, geo.size.width * CGFloat(item.1) / CGFloat(max(maxArtistCount, 1))))
                             }
@@ -1041,10 +1051,10 @@ struct ReportView: View {
                 }
             }
             .padding(18)
-            .background(Color.primary.opacity(0.045),
+            .background(sodaPalette.text.opacity(0.045),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+                .strokeBorder(sodaPalette.text.opacity(0.07), lineWidth: 0.5))
         }
     }
 
@@ -1062,12 +1072,12 @@ struct ReportView: View {
                                 .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(stat.song.name).font(.body.weight(.semibold)).tracking(-0.2)
-                                    .foregroundStyle(player.current?.id == stat.song.id ? sodaColor : .primary)
+                                    .foregroundStyle(player.current?.id == stat.song.id ? sodaAccentText : sodaPalette.text)
                                     .lineLimit(1)
-                                Text(stat.song.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                                Text(stat.song.artist).font(.footnote).foregroundStyle(sodaPalette.secondary).lineLimit(1)
                                 GeometryReader { geo in
                                     ZStack(alignment: .leading) {
-                                        Capsule().fill(Color.primary.opacity(0.07))
+                                        Capsule().fill(sodaPalette.text.opacity(0.07))
                                         Capsule().fill(sodaGradient)
                                             .frame(width: max(8, geo.size.width * CGFloat(stat.count) / CGFloat(max(maxSongCount, 1))))
                                     }
@@ -1082,7 +1092,7 @@ struct ReportView: View {
                                 }
                                 Text("\(stat.count) 次")
                                     .font(.footnote.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(sodaPalette.secondary)
                             }
                         }
                         .padding(.vertical, 10)
@@ -1095,23 +1105,30 @@ struct ReportView: View {
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
-            .background(Color.primary.opacity(0.045),
+            .background(sodaPalette.text.opacity(0.045),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+                .strokeBorder(sodaPalette.text.opacity(0.07), lineWidth: 0.5))
         }
     }
 
     private func rankBadge(_ index: Int) -> some View {
+        // Top three step down the accent; the rest sit on a
+        // quiet disc. No fixed medal colours fighting the theme.
         Text("\(index + 1)")
             .font(.footnote.weight(.bold).monospacedDigit())
-            .foregroundStyle(index < 3 ? .white : .secondary)
+            .foregroundStyle(index == 0 ? sodaOnAccent
+                             : index < 3 ? sodaAccentText
+                             : sodaPalette.secondary)
             .frame(width: 28, height: 28)
             .background {
-                if index == 0 { Circle().fill(Color.orange) }
-                else if index == 1 { Circle().fill(Color.gray) }
-                else if index == 2 { Circle().fill(Color.brown) }
-                else { Circle().fill(Color.primary.opacity(0.07)) }
+                if index == 0 { Circle().fill(sodaColor) }
+                else if index == 1 { Circle().fill(sodaPalette.selected) }
+                else if index == 2 {
+                    Circle().fill(sodaPalette.selected.opacity(0.55))
+                } else {
+                    Circle().fill(sodaPalette.text.opacity(0.07))
+                }
             }
     }
 
@@ -1124,15 +1141,15 @@ struct ReportView: View {
                 .shadow(color: sodaColor.opacity(0.35), radius: 14, y: 6)
             Text("还没有听歌记录").font(.headline)
             Text("去搜索一首喜欢的歌，报告会自动生成")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(sodaPalette.secondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 30).padding(.horizontal, 20)
-        .background(Color.primary.opacity(0.045),
+        .background(sodaPalette.text.opacity(0.045),
                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+            .strokeBorder(sodaPalette.text.opacity(0.07), lineWidth: 0.5))
     }
 }
 
@@ -1291,7 +1308,7 @@ struct ReportPosterView: View {
 
 // MARK: - 存储空间
 
-/// Same shape as the HAoMusic storage page: device capacity bar,
+/// Device capacity bar,
 /// app total, then one row per category with its size and a
 /// trailing clear button. Downloads clear separately and never
 /// ride along with the one-tap cache clear; liked songs and
@@ -1324,19 +1341,24 @@ struct StorageSpaceView: View {
     var body: some View {
         Form {
             Section {
+                PageTitleHeader(title: "存储空间")
+                    .listRowSeparator(.hidden)
+            }
+            .listRowBackground(Color.clear)
+            Section {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone")
                             .font(.headline)
                         Spacer()
                         Text("已用 \(format(deviceUsed))，共 \(format(deviceTotal))")
-                            .font(.subheadline).foregroundStyle(.secondary).monospacedDigit()
+                            .font(.subheadline).foregroundStyle(sodaPalette.secondary).monospacedDigit()
                     }
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.secondary.opacity(0.2))
+                            Capsule().fill(sodaPalette.secondary.opacity(0.2))
                             if deviceTotal > 0 {
-                                Capsule().fill(Color.accentColor)
+                                Capsule().fill(sodaColor)
                                     .frame(width: geo.size.width * CGFloat(min(1, Double(deviceUsed) / Double(deviceTotal))))
                             }
                         }
@@ -1354,12 +1376,12 @@ struct StorageSpaceView: View {
                         Label(category.title, systemImage: category.icon)
                         Spacer()
                         Text(format(sizes[category.key] ?? 0))
-                            .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
+                            .font(.subheadline).monospacedDigit().foregroundStyle(sodaPalette.secondary)
                         if category.key != "appdata" {
                             Button("清除") { pendingClear = category.key }
                                 .buttonStyle(SodaPressButtonStyle())
                                 .font(.subheadline)
-                                .foregroundStyle(.red)
+                                .foregroundStyle(sodaPalette.danger)
                                 .disabled(clearing || (sizes[category.key] ?? 0) == 0)
                         }
                     }
@@ -1368,17 +1390,14 @@ struct StorageSpaceView: View {
                     Text("清理全部缓存")
                 }
                 .disabled(clearing || cacheBytes == 0)
-            } header: {
-                Text("存储空间")
             } footer: {
                 Text("清理全部缓存只删封面、动态封面和其他缓存，已下载的歌曲、我喜欢的音乐和歌单不受影响。已下载单独清除。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(sodaPalette.secondary)
             }
             .themeCardRow()
         }
         .themeBackground()
-        .navigationTitle("存储空间")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .task { await reload() }
         .alert("清除？", isPresented: Binding(get: { pendingClear != nil }, set: { if !$0 { pendingClear = nil } })) {
             Button("清除", role: .destructive) {

@@ -11,20 +11,20 @@ enum PlayerStyle { classic, fullscreen, poster, turntable, glass, vinyl }
 extension PlayerStyleName on PlayerStyle {
   String get label => switch (this) {
         PlayerStyle.classic => '经典',
-        PlayerStyle.fullscreen => '全屏卡拉OK',
+        PlayerStyle.fullscreen => '全屏封面',
         PlayerStyle.poster => '海报',
-        PlayerStyle.turntable => '唱机',
-        PlayerStyle.glass => '毛玻璃',
-        PlayerStyle.vinyl => '黑胶',
+        PlayerStyle.turntable => '唱机俯视',
+        PlayerStyle.glass => '毛玻璃卡片',
+        PlayerStyle.vinyl => '黑胶唱片',
       };
 
   String get detail => switch (this) {
-        PlayerStyle.classic => '左对齐大字，当前行柔光底衬',
-        PlayerStyle.fullscreen => '居中舞台大字，带进度条和下一句提示',
-        PlayerStyle.poster => '衬线大字，非当前行缩进，当前行带时间标记',
-        PlayerStyle.turntable => '衬线字，左侧金色时间轴节点',
-        PlayerStyle.glass => '每行一张毛玻璃卡片，当前行最亮',
-        PlayerStyle.vinyl => '衬线字，轨道编号、唱片环与分隔线',
+        PlayerStyle.classic => '左对齐大字，当前行圆点标记',
+        PlayerStyle.fullscreen => '居中舞台大字，逐字点亮带进度',
+        PlayerStyle.poster => '衬线海报字，当前行带时间标记',
+        PlayerStyle.turntable => '金色时间轴节点，紧凑衬线字',
+        PlayerStyle.glass => '每行毛玻璃卡片，当前行最亮',
+        PlayerStyle.vinyl => '轨道编号与唱片环，分隔线排版',
       };
 
   /// Where the active line sits in the viewport, as a fraction of height.
@@ -516,7 +516,7 @@ class _LyricsViewState extends State<LyricsView> {
     );
   }
 
-  /// 全屏卡拉OK: centred stage, 正在演唱 / 下一句 cue, 160x4 progress.
+  /// 全屏封面: centred stage, 正在演唱 / 下一句 cue, 160x4 progress.
   Widget _karaokeLine(
     BuildContext context,
     int i,
@@ -613,7 +613,7 @@ class _LyricsViewState extends State<LyricsView> {
     );
   }
 
-  /// 唱机: gold timeline node (10 active in an 18 ring, 6 idle), 1pt rail.
+  /// 唱机俯视: gold timeline node (10 active in an 18 ring, 6 idle), 1pt rail.
   Widget _turntableLine(
     BuildContext context,
     LyricLine line, {
@@ -684,7 +684,7 @@ class _LyricsViewState extends State<LyricsView> {
     );
   }
 
-  /// 毛玻璃: every line on a layered glass card, radius 22. The page
+  /// 毛玻璃卡片: every line on a layered glass card, radius 22. The page
   /// wash behind is already blurred, so lines use a gradient fill rather
   /// than a backdrop filter each — same look, far cheaper to scroll.
   Widget _glassLine(
@@ -740,7 +740,7 @@ class _LyricsViewState extends State<LyricsView> {
     );
   }
 
-  /// 黑胶: amber groove ring, TRACK number, time, hairline divider.
+  /// 黑胶唱片: amber groove ring, TRACK number, time, hairline divider.
   Widget _vinylLine(
     BuildContext context,
     int i,

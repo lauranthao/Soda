@@ -8,6 +8,7 @@ import SwiftUI
 
 /// Feedback menu attached to recommendation rows.
 struct Soda30FeedbackMenu: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let song: Song
     var onFeedback: () -> Void = {}
     @ObservedObject private var store = SodaFeedbackStore.shared
@@ -29,8 +30,8 @@ struct Soda30FeedbackMenu: View {
         } label: {
             Image(systemName: "ellipsis.circle")
                 .font(.body)
-                .foregroundStyle(.secondary)
-                .frame(width: 36, height: 36)
+                .foregroundStyle(sodaPalette.secondary)
+                .frame(width: SodaLayout.touchTarget, height: SodaLayout.touchTarget)
                 .contentShape(Rectangle())
         }
         .accessibilityLabel("对 \(song.name) 的反馈")
@@ -39,6 +40,7 @@ struct Soda30FeedbackMenu: View {
 
 /// A titled song section with play-all and optional reasons.
 struct Soda30SongSection: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     var subtitle: String? = nil
     let items: [RoamItem]
@@ -64,7 +66,7 @@ struct Soda30SongSection: View {
                                     recommendationSource: "recommendation")
                                 if !item.reason.isEmpty {
                                     Text(item.reason).font(.caption2)
-                                        .foregroundStyle(.tertiary).lineLimit(1)
+                                        .foregroundStyle(sodaPalette.secondary).lineLimit(1)
                                         .padding(.leading, SodaLayout.trackArtwork + 22)
                                         .padding(.bottom, 4)
                                 }
@@ -74,7 +76,7 @@ struct Soda30SongSection: View {
                             }
                         }
                         .padding(.horizontal, SodaSpacing.xs)
-                        .background(Color.primary.opacity(0.025),
+                        .background(sodaPalette.text.opacity(0.025),
                                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                     }
                 }
@@ -86,6 +88,7 @@ struct Soda30SongSection: View {
 // MARK: - Smart Discovery
 
 struct SodaDiscoveryView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @ObservedObject private var feedbackStore = SodaFeedbackStore.shared
@@ -122,11 +125,11 @@ struct SodaDiscoveryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "智能发现",
+                SodaPageHeader(title: "智能发现",
                                subtitle: "推荐原因都写在歌下面，不喜欢就点右边的菜单告诉 Soda。")
                 if fromCache {
                     Text("先显示今天缓存的推荐，正在后台刷新。")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(sodaPalette.secondary)
                 }
                 if failed && roamItems.isEmpty && dailyItems.isEmpty
                     && newItems.isEmpty {
@@ -178,14 +181,13 @@ struct SodaDiscoveryView: View {
                         load()
                     }
                 }
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle("智能发现")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { batch += 1; load() } label: {
@@ -476,6 +478,7 @@ struct SodaDiscoveryView: View {
 // MARK: - Soda Radio
 
 struct SodaRadioView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @ObservedObject private var feedbackStore = SodaFeedbackStore.shared
@@ -510,12 +513,12 @@ struct SodaRadioView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "Soda 电台",
+                SodaPageHeader(title: "Soda 电台",
                                subtitle: "选一个电台，一直播下去；退出会恢复原来的队列。")
                 if network.isOffline {
                     Label("现在离线，电台会先播队列里的歌，联网后自动补歌。",
                           systemImage: "wifi.slash")
-                        .font(.subheadline).foregroundStyle(.secondary)
+                        .font(.subheadline).foregroundStyle(sodaPalette.secondary)
                 }
                 if let stationName {
                     activeSection(stationName)
@@ -525,16 +528,15 @@ struct SodaRadioView: View {
                 moodSection
                 historySection
                 if let message {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                    Text(message).font(.footnote).foregroundStyle(sodaPalette.secondary)
                 }
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle("Soda 电台")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .onChange(of: player.current?.id) { _ in refillIfNeeded() }
         .onChange(of: network.isOffline) { offline in
             // Network came back mid-station: top the queue up
@@ -557,7 +559,7 @@ struct SodaRadioView: View {
             SodaSectionHeader(title: "电台历史", subtitle: "最近开过的电台")
             if historyStore.entries.isEmpty {
                 Text("还没有开过电台。")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(sodaPalette.secondary)
             } else {
                 VStack(spacing: 10) {
                     ForEach(historyStore.entries.prefix(8)) { entry in
@@ -568,12 +570,12 @@ struct SodaRadioView: View {
                                         Double(entry.startedAtMS) / 1000)
                                 .formatted(date: .abbreviated,
                                            time: .shortened))
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(.footnote).foregroundStyle(sodaPalette.secondary)
                         }
                     }
                 }
                 .padding(SodaSpacing.lg)
-                .background(Color.primary.opacity(0.04),
+                .background(sodaPalette.text.opacity(0.04),
                             in: RoundedRectangle(cornerRadius: SodaRadius.card,
                                                  style: .continuous))
                 SodaButton(title: "清空电台历史", icon: "trash",
@@ -591,19 +593,19 @@ struct SodaRadioView: View {
                         CoverView(song: current, size: 64)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(current.name).font(.headline).lineLimit(1)
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(sodaPalette.text)
                             Text(current.artist).font(.subheadline)
-                                .foregroundStyle(.secondary).lineLimit(1)
+                                .foregroundStyle(sodaPalette.secondary).lineLimit(1)
                             Text("点开进播放页看详情和歌词")
-                                .font(.caption).foregroundStyle(.tertiary)
+                                .font(.caption).foregroundStyle(sodaPalette.secondary)
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(sodaPalette.secondary)
                     }
                     .padding(SodaSpacing.lg)
-                    .background(Color.primary.opacity(0.04),
+                    .background(sodaPalette.text.opacity(0.04),
                                 in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                     .contentShape(Rectangle())
                 }
@@ -953,6 +955,7 @@ struct SodaRadioView: View {
 // MARK: - Mood
 
 struct SodaMoodView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @ObservedObject private var prefsStore = SodaMoodPrefsStore.shared
@@ -982,7 +985,7 @@ struct SodaMoodView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "心情",
+                SodaPageHeader(title: "心情",
                                subtitle: "选一个现在的心情，Soda 从你的资料库和搜索里配歌。")
                 if !favouriteMoods.isEmpty {
                     moodRowSection(title: "收藏的心情", moods: favouriteMoods)
@@ -1016,16 +1019,15 @@ struct SodaMoodView: View {
                 customSection
                 if let moodMessage {
                     Text(moodMessage).font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(sodaPalette.secondary)
                 }
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle("心情")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .navigationDestination(isPresented: Binding(
             get: { route != nil },
             set: { if !$0 { route = nil } }
@@ -1080,9 +1082,9 @@ struct SodaMoodView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(mood.name).font(.headline)
-                                .foregroundStyle(.primary).lineLimit(1)
+                                .foregroundStyle(sodaPalette.text).lineLimit(1)
                             Text("关键词：\(mood.keyword)")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(sodaPalette.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -1094,7 +1096,7 @@ struct SodaMoodView: View {
                     .accessibilityLabel("删除 \(mood.name)")
                 }
                 .padding(SodaSpacing.lg)
-                .background(Color.primary.opacity(0.04),
+                .background(sodaPalette.text.opacity(0.04),
                             in: RoundedRectangle(cornerRadius: SodaRadius.card,
                                                  style: .continuous))
             }
@@ -1120,6 +1122,7 @@ struct SodaMoodView: View {
 }
 
 struct SodaMoodDetailView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let mood: SodaMood
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
@@ -1137,7 +1140,7 @@ struct SodaMoodDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "心情", title: activeMood.title,
+                SodaPageHeader(title: activeMood.title,
                                subtitle: activeMood.detail)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: SodaSpacing.sm) {
@@ -1174,14 +1177,13 @@ struct SodaMoodDetailView: View {
                                       items: items, showFeedback: true,
                                       onFeedback: { applyFeedback() })
                 }
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle(activeMood.title)
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { batch += 1; load() } label: {

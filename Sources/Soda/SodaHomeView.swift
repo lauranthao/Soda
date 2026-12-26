@@ -19,8 +19,7 @@ struct SodaHomeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: SodaSpacing.xl) {
-                    SodaPageHeader(eyebrow: "SODA · YOUR MUSIC SPACE",
-                                   title: "主页",
+                    SodaPageHeader(title: "主页",
                                    subtitle: "从最近播放开始，也可以探索新的声音与灵感。")
                         .padding(.horizontal, SodaLayout.inset)
                     featuredSection
@@ -30,13 +29,12 @@ struct SodaHomeView: View {
                     albumShelf
                     artistShelf
                     toolsSection
-                    Color.clear.frame(height: 120)
+                    Color.clear.frame(height: SodaLayout.bottomClearance)
                 }
                 .padding(.top, SodaSpacing.sm)
             }
             .themeBackground()
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
+            .floatingDetailBar(isDark: sodaPalette.isDark)
         }
         .fullScreenCover(item: $cover) { _ in
             SodaVisualizerView()
@@ -149,8 +147,7 @@ struct SodaHomeView: View {
     // MARK: Shelves
 
     private func sectionTitle(_ title: String) -> some View {
-        Text(title).font(.title2.bold()).tracking(-0.55)
-            .foregroundStyle(sodaPalette.text)
+        SodaSectionHeader(title: title)
             .padding(.horizontal, SodaLayout.inset)
     }
 
@@ -286,18 +283,10 @@ struct SodaHomeView: View {
                 toolRow("听歌洞察", "chart.bar.fill") { SodaIntelligenceView() }
                 toolRow("听歌报告", "chart.bar.doc.horizontal.fill") { ReportView() }
                 toolRow("音乐回忆", "clock.arrow.circlepath") { SodaMemoriesView() }
-                toolRow("均衡器", "slider.horizontal.3") { SodaAudioLabView() }
                 toolRow("智能资料库", "music.note.list") { SodaSmartLibraryView() }
-                toolRow("备份", "externaldrive.fill") { SodaBackupView() }
-                HStack {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .foregroundStyle(sodaColor).frame(width: 28)
-                    Text("AutoMix").foregroundStyle(sodaPalette.text)
-                    Spacer()
-                    Toggle("AutoMix", isOn: $player.autoMix)
-                        .labelsHidden().controlSize(.small)
-                }
-                .padding(.vertical, 12)
+                // Equaliser, backup and the AutoMix switch live
+                // in Settings only; listing them here too made
+                // two places to change the same thing.
             }
             .padding(.horizontal, SodaSpacing.lg)
             .background(sodaPalette.card,

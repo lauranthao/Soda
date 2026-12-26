@@ -17,7 +17,7 @@ enum SodaError: LocalizedError, Equatable {
         case .message(let m): return m
         case .offline: return "网络不可用，检查连接后重试"
         case .timeout: return "请求超时，稍后重试"
-        case .server(let code): return "服务暂时不可用（\(code)）"
+        case .server: return "服务暂时不可用，稍后再试"
         case .invalidData: return "数据无法识别"
         }
     }
@@ -492,20 +492,20 @@ enum SearchService {
         }
         if trimmed.contains("music.163.com") || trimmed.contains("163cn.tv") {
             guard let id = firstMatch(trimmed, pattern: #"(?<![A-Za-z])id=(\d+)"#) ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
-            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            else { throw SodaError.message("链接里没找到歌单，换个链接试试") }
             return try await neteasePlaylist(id)
         }
         if trimmed.contains("y.qq.com") || trimmed.contains("qq.com") {
             guard let id = firstMatch(trimmed, pattern: #"(?<![A-Za-z])id=(\d+)"#) ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
                     ?? firstMatch(trimmed, pattern: #"disstid=(\d+)"#)
-            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            else { throw SodaError.message("链接里没找到歌单，换个链接试试") }
             return try await qqPlaylist(id)
         }
         if trimmed.contains("kugou.com") {
             guard let id = firstMatch(trimmed, pattern: #"special/single/(\d+)"#)
                     ?? firstMatch(trimmed, pattern: #"plist/list/(\d+)"#)
                     ?? firstMatch(trimmed, pattern: #"specialid=(\d+)"#)
-            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            else { throw SodaError.message("链接里没找到歌单，换个链接试试") }
             return try await kugouPlaylist(id)
         }
         if trimmed.contains("kuwo.cn") || trimmed.contains("bodian") {
@@ -513,12 +513,12 @@ enum SearchService {
                     ?? firstMatch(trimmed, pattern: #"playlist_detail/(\d+)"#)
                     ?? firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
                     ?? firstMatch(trimmed, pattern: #"(?<![A-Za-z])id=(\d+)"#)
-            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            else { throw SodaError.message("链接里没找到歌单，换个链接试试") }
             return try await kuwoPlaylist(id, bodian: trimmed.contains("bodian"))
         }
         if trimmed.contains("douyin.com/qishui") || trimmed.contains("qishui") {
             guard let id = firstMatch(trimmed, pattern: #"playlist/(\d+)"#)
-            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            else { throw SodaError.message("链接里没找到歌单，换个链接试试") }
             return try await qishuiPlaylist(id)
         }
         if trimmed.contains("migu.cn") {
@@ -530,27 +530,202 @@ enum SearchService {
         }
         if trimmed.contains("spotify.com") || trimmed.contains("spotify:") {
             guard let id = firstMatch(trimmed, pattern: #"playlist[/:]([A-Za-z0-9]+)"#)
-            else { throw SodaError.message("没找到歌单 ID，换个链接试试") }
+            else { throw SodaError.message("链接里没找到歌单，换个链接试试") }
             return try await spotifyPlaylist(id)
         }
         if trimmed.contains("youtube.com") || trimmed.contains("youtu.be") {
             guard let id = firstMatch(trimmed, pattern: #"(?<![A-Za-z])list=([A-Za-z0-9_-]+)"#)
-            else { throw SodaError.message("没找到歌单 ID，链接里要有 list=") }
+            else { throw SodaError.message("链接里没找到歌单，换个完整链接试试") }
             return try await youtubePlaylist(id)
         }
         if trimmed.contains("http://") || trimmed.contains("https://") {
             throw SodaError.message("这个链接暂时认不出来，换一个歌单链接试试")
         }
-        // Text lines: "歌名 - 歌手" per line, unified search match.
+        // Text lines: "歌名 - 歌手" per line. A search result is
+        // only accepted after the strict same-song check below;
+        // the first hit is never taken on trust, and a line that
+        // verifies against nothing is dropped as unmatched
+        // (counted in importDropped) instead of importing a
+        // different recording.
         let lines = trimmed.split(separator: "\n").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard !lines.isEmpty else { throw SodaError.message("先粘贴链接或歌曲文本") }
-        var songs: [Song] = []
-        for line in lines.prefix(100) {
-            let results = await searchAll(line)
-            if let first = results.first { songs.append(first) }
+        let wanted = Array(lines.prefix(100))
+        var matched: [Int: Song] = [:]
+        // A few lines at a time, order preserved: searching a
+        // hundred lines one by one left the import spinning.
+        for batchStart in stride(from: 0, to: wanted.count, by: 4) {
+            if Task.isCancelled { throw CancellationError() }
+            let batch = Array(wanted[batchStart..<min(batchStart + 4, wanted.count)])
+            await withTaskGroup(of: (Int, Song?).self) { group in
+                for (offset, line) in batch.enumerated() {
+                    group.addTask {
+                        let parsed = parseImportLine(line)
+                        let keyword = parsed.first.map { reading in
+                            reading.artist.map {
+                                "\(reading.title) \($0)"
+                            } ?? reading.title
+                        } ?? line
+                        let results = await searchAll(keyword)
+                        return (batchStart + offset,
+                                strictImportMatch(line: line, candidates: results))
+                    }
+                }
+                for await (index, song) in group {
+                    if let song { matched[index] = song }
+                }
+            }
         }
-        guard !songs.isEmpty else { throw SodaError.message("没有匹配到歌曲") }
+        let songs = wanted.indices.compactMap { matched[$0] }
+        guard !songs.isEmpty else { throw SodaError.message("没有匹配到歌曲，检查一下歌名和歌手再试") }
         return Playlist(name: "导入歌单", songs: songs, importDropped: max(lines.count - songs.count, 0))
+    }
+
+    /// One reading of an imported text line. A line usually
+    /// carries no length, so durationMS is nil unless the line
+    /// itself states one ("歌名 - 歌手 3:45"); when it does, the
+    /// strict check enforces it like playback does.
+    private struct ImportLineReading {
+        var title: String
+        var artist: String?
+        var durationMS: Int?
+    }
+
+    private static func parseImportLine(_ raw: String) -> [ImportLineReading] {
+        var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        line = line.replacingOccurrences(
+            of: "^\\s*(?:\\[\\d+\\]|\\(\\d+\\)|\\d+\\s*[.、)）:：])\\s*",
+            with: "", options: .regularExpression)
+        var durationMS: Int?
+        if let regex = try? NSRegularExpression(
+            pattern: #"(?:^|[\s\-–—|])[\(\[（【]?(\d{1,3}):([0-5]\d)[\)\]）】]?\s*$"#),
+           let match = regex.firstMatch(
+               in: line, range: NSRange(line.startIndex..., in: line)),
+           let minutesRange = Range(match.range(at: 1), in: line),
+           let secondsRange = Range(match.range(at: 2), in: line),
+           let wholeRange = Range(match.range, in: line) {
+            durationMS = ((Int(line[minutesRange]) ?? 0) * 60
+                + (Int(line[secondsRange]) ?? 0)) * 1000
+            line = String(line[..<wholeRange.lowerBound])
+                .trimmingCharacters(
+                    in: CharacterSet(charactersIn: " \t-–—|·"))
+        }
+        for separator in [" - ", " – ", " — ", "_-_", " | ", "\t"] {
+            guard let range = line.range(of: separator) else { continue }
+            let head = String(line[..<range.lowerBound])
+                .trimmingCharacters(in: .whitespaces)
+            let tail = String(line[range.upperBound...])
+                .trimmingCharacters(in: .whitespaces)
+            guard !head.isEmpty, !tail.isEmpty else { continue }
+            // "歌名 - 歌手" is the documented order; the swapped
+            // reading is only tried when the first verifies
+            // against nothing, and it must pass the same check.
+            return [ImportLineReading(title: head, artist: tail,
+                                      durationMS: durationMS),
+                    ImportLineReading(title: tail, artist: head,
+                                      durationMS: durationMS)]
+        }
+        return [ImportLineReading(title: line, artist: nil,
+                                  durationMS: durationMS)]
+    }
+
+    /// Lead-artist agreement with the same rule playback uses:
+    /// the primary name must be credited on both sides, a
+    /// featured singer never stands in for the lead.
+    private static func primaryArtistAgrees(
+        wantArtist: String, candidateArtist: String
+    ) -> Bool {
+        let wantNames = NativeSourceProvider.splitArtists(wantArtist)
+            .map(NativeSourceProvider.normalizedIdentityTitle)
+            .filter { !$0.isEmpty }
+        guard let lead = NativeSourceProvider
+                .splitArtists(wantArtist).first else { return false }
+        return NativeSourceProvider.primaryArtistMatches(
+            wantPrimary: [NativeSourceProvider
+                .normalizedIdentityTitle(lead)],
+            wantAll: wantNames,
+            candidateNames: [candidateArtist])
+    }
+
+    /// The strict same-song verdict shared by text import,
+    /// lyrics / metadata backfill and cross-line comments:
+    /// cleaned title equal with distinguishing brackets kept,
+    /// version words equal on the raw titles, lead artist
+    /// agreeing, and a known length within the playback tier.
+    /// Returns the length difference, or nil for a different
+    /// recording. A nil wantDurationMS only occurs for text
+    /// lines that state no length; every caller that knows a
+    /// length passes it and an unknown candidate length fails.
+    private static func strictSameSongDiff(
+        candidate: Song, title: String, artist: String?,
+        wantDurationMS: Int?, toleranceMS: Int
+    ) -> Int? {
+        guard NativeSourceProvider.sameRecordingTitle(
+                candidate: candidate.name, want: title,
+                artist: artist ?? ""),
+              NativeSourceProvider.versionMarkerSet(candidate.name)
+                == NativeSourceProvider.versionMarkerSet(title)
+        else { return nil }
+        if let artist {
+            guard primaryArtistAgrees(
+                wantArtist: artist,
+                candidateArtist: candidate.artist) else { return nil }
+        }
+        guard let wantDurationMS else { return 0 }
+        guard wantDurationMS > 0, candidate.durationMS > 0 else {
+            return nil
+        }
+        let diff = abs(candidate.durationMS - wantDurationMS)
+        return diff <= toleranceMS ? diff : nil
+    }
+
+    /// Pick the verified candidate for one text line, or nil
+    /// when nothing verifies. With a stated length the closest
+    /// length wins; without one the candidate nearest the
+    /// verified set's median length wins, so an outlier cut
+    /// does not beat the common recording on search order. A
+    /// title-only line whose verified candidates span several
+    /// lead artists is ambiguous and stays unmatched.
+    private static func strictImportMatch(
+        line: String, candidates: [Song]
+    ) -> Song? {
+        let toleranceMS = NativeSourceConfig.current
+            .matchTier3Seconds * 1000
+        for reading in parseImportLine(line) {
+            let verified = candidates.enumerated().compactMap {
+                entry -> (index: Int, song: Song, diff: Int)? in
+                guard let diff = strictSameSongDiff(
+                    candidate: entry.element, title: reading.title,
+                    artist: reading.artist,
+                    wantDurationMS: reading.durationMS,
+                    toleranceMS: toleranceMS) else { return nil }
+                return (entry.offset, entry.element, diff)
+            }
+            guard !verified.isEmpty else { continue }
+            if reading.artist == nil {
+                let leads = Set(verified.map {
+                    NativeSourceProvider.normalizedIdentityTitle(
+                        NativeSourceProvider
+                            .splitArtists($0.song.artist).first ?? "")
+                }.filter { !$0.isEmpty })
+                guard leads.count == 1 else { return nil }
+            }
+            let lengths = verified.map { $0.song.durationMS }
+                .filter { $0 > 0 }.sorted()
+            let median = lengths.isEmpty ? 0 : lengths[lengths.count / 2]
+            return verified.min { lhs, rhs in
+                func rank(_ entry: (index: Int, song: Song, diff: Int))
+                    -> (Int, Int) {
+                    if reading.durationMS != nil {
+                        return (entry.diff, entry.index)
+                    }
+                    let closeness = entry.song.durationMS > 0 && median > 0
+                        ? abs(entry.song.durationMS - median) : Int.max / 2
+                    return (closeness, entry.index)
+                }
+                return rank(lhs) < rank(rhs)
+            }?.song
+        }
+        return nil
     }
 
     static func neteasePlaylist(_ id: String) async throws -> Playlist {
@@ -881,12 +1056,21 @@ enum SearchService {
             if !embedded.isEmpty { return embedded }
         }
         var failed = false
-        if song.platform == .netease, NativeSourceConfig.current.isEnabled("lyricsWy") {
-            let loaded = await neteaseLyrics(id: song.handle)
+        // A handle only means something on its own line: a
+        // numeric id for line one, a mid for line two. Anything
+        // else (empty, an import placeholder) goes through the
+        // strict match instead of being sent to the wrong line.
+        let handle = song.handle.trimmingCharacters(in: .whitespaces)
+        if song.platform == .netease, !handle.isEmpty,
+           handle.allSatisfy(\.isNumber),
+           NativeSourceConfig.current.isEnabled("lyricsWy") {
+            let loaded = await neteaseLyrics(id: handle)
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
             failed = loaded.loadFailed
-        } else if song.platform == .qq, NativeSourceConfig.current.isEnabled("lyricsTx") {
-            let loaded = await qqLyrics(mid: song.handle)
+        } else if song.platform == .qq, !handle.isEmpty,
+                  !handle.hasPrefix("import:"),
+                  NativeSourceConfig.current.isEnabled("lyricsTx") {
+            let loaded = await qqLyrics(mid: handle)
             if !loaded.isEmpty || loaded.isInstrumental { return loaded }
             failed = loaded.loadFailed
         }
@@ -897,10 +1081,24 @@ enum SearchService {
             out.loadFailed = failed
             return out
         }
+        // Dispatch on the match's own line. The old code fell
+        // through from an empty line-two answer to sending that
+        // line's mid to line one as if it were a numeric id.
         if match.platform == .qq {
             let loaded = await qqLyrics(mid: match.handle)
-            if !loaded.isEmpty { return loaded }
+            if !loaded.isEmpty || loaded.isInstrumental { return loaded }
             failed = failed || loaded.loadFailed
+            guard let fallback = await onlineMatch(
+                for: song, platforms: [.netease]) else {
+                var out = SodaLyrics()
+                out.loadFailed = failed
+                return out
+            }
+            var loaded = await neteaseLyrics(id: fallback.handle)
+            if loaded.isEmpty, !loaded.isInstrumental {
+                loaded.loadFailed = loaded.loadFailed || failed
+            }
+            return loaded
         }
         var loaded = await neteaseLyrics(id: match.handle)
         if loaded.isEmpty, !loaded.isInstrumental {
@@ -909,10 +1107,10 @@ enum SearchService {
         return loaded
     }
 
-    /// Title with file-name decoration stripped: track numbers,
-    /// bracket segments, feat. tails and quality tags. A local
-    /// file named "01. 歌名 (Live) [FLAC]" must still match the
-    /// catalog entry "歌名".
+    /// Title with file-name decoration stripped, for building
+    /// search keywords only. The same-song verdict never uses
+    /// this: stripping brackets there would erase the words
+    /// that tell one recording from another.
     private static func cleanTitle(_ raw: String) -> String {
         var text = NativeSourceProvider.simplified(raw)
         text = text.replacingOccurrences(
@@ -933,34 +1131,59 @@ enum SearchService {
     /// two candidate parts; empty when there is no separator.
     private static func nameParts(_ raw: String) -> [String] {
         for separator in [" - ", " – ", " — ", "_-_", " | "] {
-            let parts = raw.components(separatedBy: separator)
-                .map { cleanTitle($0) }
+            var parts = raw.components(separatedBy: separator)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
-            if parts.count == 2 { return parts }
+            if parts.count == 2 {
+                // Brackets stay: "(Live)" in a file name is part
+                // of which recording this is. Only a leading
+                // track number is decoration.
+                parts[0] = parts[0].replacingOccurrences(
+                    of: "^\\s*\\d{1,3}[.、_\\-\\s]+", with: "",
+                    options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
+                if parts.allSatisfy({ !$0.isEmpty }) { return parts }
+            }
         }
         return []
     }
 
-    /// Scored same-song match for a local / handle-less song.
-    /// Both catalogs are searched with several keyword shapes
-    /// (clean title, title + artist, each half of a split file
-    /// name); the best score wins. Title equality is required
-    /// in some shape, artist overlap and length closeness only
-    /// raise the score, so a missing artist never blocks the
-    /// match and a wrong recording does not slip in on length.
+    /// Strict same-song match for lyrics and metadata
+    /// backfill, with the playback rules: cleaned title equal
+    /// with distinguishing brackets kept, version words equal
+    /// on the raw titles, lead artist agreeing, and a known
+    /// length within the widest playback tier. Wrong lyrics or
+    /// a wrong cover are worse than none, so an unknown length
+    /// or an unknown artist earns no match at all; the closest
+    /// length wins among the candidates that verify.
     static func onlineMatch(for song: Song) async -> Song? {
+        await onlineMatch(for: song, platforms: [.netease, .qq])
+    }
+
+    private static func onlineMatch(
+        for song: Song, platforms: Set<Platform>
+    ) async -> Song? {
+        guard song.durationMS > 0 else { return nil }
         let artistMissing = song.artist.isEmpty || song.artist == "本地"
-        let title = cleanTitle(song.name)
-        let parts = nameParts(song.name)
-        var keywords: [String] = []
-        if !artistMissing { keywords.append(title + " " + song.artist) }
-        keywords.append(title)
-        if parts.count == 2 {
-            keywords.append(parts[0] + " " + parts[1])
-            keywords.append(parts[1])
-            keywords.append(parts[0])
+        // Readings of (title, artist): the song's own fields, or
+        // both halves of a split file name when the artist field
+        // carries nothing. No reading, no match.
+        var readings: [(title: String, artist: String)] = []
+        if !artistMissing {
+            readings.append((song.name, song.artist))
+        } else {
+            let parts = nameParts(song.name)
+            if parts.count == 2 {
+                readings.append((parts[1], parts[0]))
+                readings.append((parts[0], parts[1]))
+            }
         }
-        if song.name != title { keywords.append(song.name) }
+        guard !readings.isEmpty else { return nil }
+        var keywords: [String] = []
+        for reading in readings {
+            keywords.append(cleanTitle(reading.title) + " " + reading.artist)
+            keywords.append(cleanTitle(reading.title))
+        }
         var seen = Set<String>()
         keywords = keywords.filter {
             !$0.trimmingCharacters(in: .whitespaces).isEmpty
@@ -968,42 +1191,33 @@ enum SearchService {
         }
         var candidates: [Song] = []
         for keyword in keywords.prefix(3) {
-            candidates += (try? await netease(keyword)) ?? []
-            candidates += (try? await qq(keyword)) ?? []
+            if platforms.contains(.netease) {
+                candidates += (try? await netease(keyword)) ?? []
+            }
+            if platforms.contains(.qq) {
+                candidates += (try? await qq(keyword)) ?? []
+            }
             if candidates.count >= 40 { break }
         }
-        let wantTitles = Set(([title] + parts).map {
-            normalize(NativeSourceProvider.simplified($0))
-        }.filter { !$0.isEmpty })
-        let wantArtists = Set(
-            ([artistMissing ? "" : song.artist] + parts).map {
-                normalize(NativeSourceProvider.simplified($0))
-            }.filter { !$0.isEmpty })
-        var best: (song: Song, score: Int)?
-        for candidate in candidates {
-            let candTitle = normalize(
-                NativeSourceProvider.simplified(cleanTitle(candidate.name)))
-            guard wantTitles.contains(candTitle) else { continue }
-            var score = 100
-            let candArtist = normalize(
-                NativeSourceProvider.simplified(candidate.artist))
-            if !candArtist.isEmpty,
-               wantArtists.contains(where: {
-                   $0.contains(candArtist) || candArtist.contains($0)
-               }) {
-                score += 40
-            }
-            if song.durationMS > 0, candidate.durationMS > 0 {
-                let diff = abs(song.durationMS - candidate.durationMS)
-                if diff <= 5000 { score += 30 }
-                else if diff <= 10000 { score += 20 }
-                else if diff <= 20000 { score += 5 }
-                else if diff > 45000 { continue }
-            }
-            if candidate.cover != nil { score += 2 }
-            if best == nil || score > best!.score {
-                best = (candidate, score)
-            }
+        let toleranceMS = NativeSourceConfig.current
+            .matchTier3Seconds * 1000
+        var best: (song: Song, diff: Int, index: Int)?
+        for (index, candidate) in candidates.enumerated() {
+            let diff = readings.compactMap { reading in
+                strictSameSongDiff(
+                    candidate: candidate, title: reading.title,
+                    artist: reading.artist,
+                    wantDurationMS: song.durationMS,
+                    toleranceMS: toleranceMS)
+            }.min()
+            guard let diff else { continue }
+            let better = best.map { current in
+                diff < current.diff
+                    || (diff == current.diff
+                        && candidate.cover != nil
+                        && current.song.cover == nil)
+            } ?? true
+            if better { best = (candidate, diff, index) }
         }
         return best?.song
     }
@@ -1032,14 +1246,13 @@ enum SearchService {
         if artistMissing, !match.artist.isEmpty { out.artist = match.artist }
         // A split file name ("歌手 - 歌名") becomes the real title.
         let parts = nameParts(song.name)
-        if parts.count == 2 {
-            let matchTitle = normalize(
-                NativeSourceProvider.simplified(cleanTitle(match.name)))
-            if let titlePart = parts.first(where: {
-                normalize(NativeSourceProvider.simplified($0)) == matchTitle
-            }) {
-                out.name = titlePart
-            }
+        if parts.count == 2,
+           let titlePart = parts.first(where: {
+               NativeSourceProvider.sameRecordingTitle(
+                   candidate: match.name, want: $0,
+                   artist: match.artist)
+           }) {
+            out.name = titlePart
         }
         if out.durationMS == 0 { out.durationMS = match.durationMS }
         return out
@@ -1440,22 +1653,34 @@ extension SearchService {
     }
 
     private static func neteaseComments(for song: Song) async -> [SongComment] {
-        var id = song.platform == .netease ? song.handle : ""
+        // The song's own line-one id only when it really is one;
+        // any other handle goes through the strict match below.
+        let ownHandle = song.handle.trimmingCharacters(in: .whitespaces)
+        var id = song.platform == .netease && !ownHandle.isEmpty
+            && ownHandle.allSatisfy(\.isNumber) ? ownHandle : ""
         if id.isEmpty {
-            // Cross-platform: only a strict title+artist match counts;
-            // otherwise show no comments rather than the wrong song's.
-            let candidates = (try? await netease(song.name + " " + song.artist)) ?? []
-            let wantName = normalize(song.name)
-            let wantArtist = normalize(song.artist)
-            let match = !wantArtist.isEmpty ? candidates.first { candidate in
-                let candArtist = normalize(candidate.artist)
-                return normalize(candidate.name) == wantName &&
-                !candArtist.isEmpty &&
-                (candArtist.contains(wantArtist) || wantArtist.contains(candArtist)) &&
-                (song.durationMS == 0 || candidate.durationMS == 0 ||
-                 abs(song.durationMS - candidate.durationMS) <= 5000)
-            } : nil
-            id = match?.handle ?? ""
+            // Cross-line: the strict same-song verdict (title
+            // with distinguishing brackets kept, version words
+            // equal, lead artist agreeing, both lengths known
+            // and close), closest length first. The first loose
+            // hit used to win, and an unknown length passed.
+            guard !song.artist.isEmpty, song.durationMS > 0 else {
+                return []
+            }
+            let candidates = (try? await netease(
+                song.name + " " + song.artist)) ?? []
+            let toleranceMS = NativeSourceConfig.current
+                .matchTier2Seconds * 1000
+            let match = candidates.enumerated().compactMap {
+                entry -> (index: Int, song: Song, diff: Int)? in
+                guard let diff = strictSameSongDiff(
+                    candidate: entry.element, title: song.name,
+                    artist: song.artist,
+                    wantDurationMS: song.durationMS,
+                    toleranceMS: toleranceMS) else { return nil }
+                return (entry.offset, entry.element, diff)
+            }.min { ($0.diff, $0.index) < ($1.diff, $1.index) }
+            id = match?.song.handle ?? ""
         }
         guard !id.isEmpty else { return [] }
         let url = Net.url(NativeSourceConfig.current.endpoint("wyComments", "https://music.163.com/api/v1/resource/comments/R_SO_4_{id}").replacingOccurrences(of: "{id}", with: id),

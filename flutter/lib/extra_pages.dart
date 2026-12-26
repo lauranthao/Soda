@@ -1353,7 +1353,14 @@ class _DownloadsPageState extends State<DownloadsPage> {
     if (path == null) return '';
     final file = File(path);
     if (!file.existsSync()) return '文件缺失';
-    return _extraFormatBytes(file.lengthSync());
+    final size = _extraFormatBytes(file.lengthSync());
+    // Actual tier recorded at download time; older records
+    // and imported files show size only, never a guessed
+    // tier.
+    final quality = Quality.values
+        .where((q) => q.name == song.downloadedQuality)
+        .firstOrNull;
+    return quality == null ? size : '${quality.label} · $size';
   }
 
   Future<void> _delete(Song song) async {
@@ -2523,6 +2530,12 @@ class _CarPageState extends State<CarPage> {
 String _extraDesensitize(String text) {
   var out = text;
   out = out.replaceAll(RegExp(r'https?://\S+'), '[链接]');
+  out = out.replaceAll(
+      RegExp(
+          r'(token|cookie|password|passwd|secret|api[_-]?key|authorization)'
+          r'\s*[:=]\s*\S+',
+          caseSensitive: false),
+      r'$1=[已隐藏]');
   out = out.replaceAll(RegExp(r'[\w.+-]+@[\w-]+\.[\w.]+'), '[邮箱]');
   out = out.replaceAll(
     RegExp(r'(?:[A-Za-z]:\\|/)(?:[^\s/\\]+[\\/])+[^\s]*'),
@@ -3041,6 +3054,35 @@ class HelpPage extends StatelessWidget {
               '反馈问题',
               '还是不行的话，去「反馈与诊断」复制一份脱敏记录发给我们，'
                   '里面不含你的隐私，能帮我们更快定位问题。',
+            ),
+          ]),
+          _extraSection(context, '权限说明', [
+            _row(
+              context,
+              CupertinoIcons.wifi,
+              '网络',
+              '搜索、播放、歌词和线路配置更新需要联网。'
+                  '离线模式开启时只播放已下载和本地歌曲。',
+            ),
+            _row(
+              context,
+              CupertinoIcons.bell_fill,
+              '通知与后台播放',
+              '安卓上播放时会在通知栏显示播放控制，锁屏和切到后台也能继续听。'
+                  '不想要通知可以在系统设置里关掉 Soda 的通知，播放不受影响。',
+            ),
+            _row(
+              context,
+              CupertinoIcons.folder_fill,
+              '文件',
+              '下载的歌曲保存在应用自己的空间里；导入本地音频时只读取你选中的文件，'
+                  '导出备份时只写入你选择的位置。Soda 不会扫描你的相册或其它文件。',
+            ),
+            _row(
+              context,
+              CupertinoIcons.headphones,
+              '耳机与中断',
+              '拔掉耳机或来电中断时会自动暂停，回来点播放即可继续，不会自己出声。',
             ),
           ]),
           _extraSection(context, '隐私', [

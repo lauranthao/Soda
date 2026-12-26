@@ -831,7 +831,7 @@ struct SodaCustomMoodDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "自定义心情", title: mood.name,
+                SodaPageHeader(title: mood.name,
                                subtitle: "按关键词「\(mood.keyword)」配歌")
                 if loading && items.isEmpty {
                     SodaLoadingState(text: "正在配歌")

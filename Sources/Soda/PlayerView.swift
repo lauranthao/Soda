@@ -461,7 +461,7 @@ struct PlayerView: View {
                            height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
                 // Backdrop fills the whole screen edge to
                 // edge, status bar and home indicator
-                // included, like Apple Music: no black
+                // included: no black
                 // band top or bottom. It is centred on
                 // the page and only grows past the safe
                 // area; shifting it by the insets (the
@@ -1436,7 +1436,7 @@ struct PlayerView: View {
         .shadow(color: .black.opacity(expanded ? (player.isPlaying ? 0.34 : 0.18) : 0),
                 radius: expanded ? (player.isPlaying ? 26 : 14) : 0,
                 y: expanded ? (player.isPlaying ? 15 : 8) : 0)
-        // Apple Music: the cover settles back while paused.
+        // The cover settles back while paused.
         // Paused shrink lives in sharedArtwork's frame inset
         // (0.74); a second 0.8 here shrank the cover twice.
         .scaleEffect(expanded ? bounceScale : 1)
@@ -2155,7 +2155,7 @@ struct PlayerView: View {
                     Image(systemName: icon)
                         .font(.system(size: 20 * s, weight: .medium))
                 }
-                .frame(height: glassCircle ? 46 * s : 30 * s)
+                .frame(minHeight: max(SodaLayout.touchTarget, glassCircle ? 46 * s : 30 * s))
                 if !label.isEmpty {
                     Text(label).font(.system(size: 11 * s))
                 }
@@ -2177,9 +2177,9 @@ struct PlayerView: View {
                         .frame(width: 56 * s, height: 56 * s)
                         .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 0.5))
                 }
-                RoutePicker().frame(width: 36, height: 36)
+                RoutePicker().frame(width: SodaLayout.touchTarget, height: SodaLayout.touchTarget)
             }
-            .frame(height: glassCircle ? 46 * s : 30 * s)
+            .frame(minHeight: max(SodaLayout.touchTarget, glassCircle ? 46 * s : 30 * s))
             if !label.isEmpty {
                 Text(label).font(.system(size: 11 * s))
             }
@@ -3152,6 +3152,7 @@ struct PlayerView: View {
             }
         }
         .padding(.vertical, 5)
+        .frame(minHeight: SodaLayout.touchTarget)
         .contentShape(Rectangle())
         Group {
             if names.count > 1 {
@@ -3284,7 +3285,7 @@ struct PlayerView: View {
                             library.addDownload(try await player.download(song))
                             artistMessage = "已下载"
                         } catch {
-                            artistMessage = error.localizedDescription
+                            artistMessage = sodaHumanMessage(error, fallback: "下载失败，检查网络后重试。")
                         }
                     }
                 } label: { Label("下载", systemImage: "arrow.down.circle") }

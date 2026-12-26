@@ -750,11 +750,15 @@ class SodaNavDestination {
 
 /// Tab order aligned with iOS build 189, shared by the bottom
 /// capsule and the side nav: home, roam, library, settings, search.
+// Outline glyphs, same set as the iOS tab bar (house /
+// dot.radiowaves / rectangle.stack / gearshape /
+// magnifyingglass); selection is shown by colour and wash,
+// not by swapping to a filled glyph.
 const sodaNavDestinations = <SodaNavDestination>[
-  SodaNavDestination(CupertinoIcons.house_fill, '主页'),
+  SodaNavDestination(CupertinoIcons.house, '主页'),
   SodaNavDestination(CupertinoIcons.dot_radiowaves_left_right, '漫游'),
   SodaNavDestination(CupertinoIcons.rectangle_stack, '资料库'),
-  SodaNavDestination(CupertinoIcons.gear, '设置'),
+  SodaNavDestination(CupertinoIcons.gear_alt, '设置'),
   SodaNavDestination(CupertinoIcons.search, '搜索'),
 ];
 

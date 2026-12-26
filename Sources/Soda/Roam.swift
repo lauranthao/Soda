@@ -144,7 +144,7 @@ enum RoamService {
         }
 
         // Aggregate by song across lanes: a song several seeds point
-        // to ranks higher. Prefer the QQ copy when platforms repeat
+        // to ranks higher. Prefer the earlier line when lines repeat
         // the same song, matching search order.
         var scored: [String: (song: Song, reason: String, score: Double)] = [:]
         func platformRank(_ song: Song) -> Int {
@@ -238,14 +238,13 @@ struct RoamView: View {
                     if let continueSong { continueCard(continueSong) }
                     if !library.recent.isEmpty { recentSection }
                     recommendationSection
-                    Color.clear.frame(height: 96)
+                    Color.clear.frame(height: SodaLayout.bottomClearance)
                 }
                 .padding(.horizontal, SodaLayout.inset)
                 .padding(.top, SodaSpacing.sm)
             }
             .themeBackground()
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
+            .floatingDetailBar(isDark: sodaPalette.isDark)
             .overlay(alignment: .topTrailing) {
                 Button { batch += 1; load() } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
@@ -282,7 +281,7 @@ struct RoamView: View {
     }
 
     private var header: some View {
-        SodaPageHeader(eyebrow: "Soda · Roam", title: greeting,
+        SodaPageHeader(title: greeting,
                        subtitle: hasHistory ? "从你常听的歌出发，继续往下听。" : "先播几首，Soda 会逐渐整理你的漫游。")
     }
 
@@ -291,16 +290,16 @@ struct RoamView: View {
             HStack(spacing: SodaSpacing.md) {
                 Image(systemName: "magnifyingglass").font(.headline.weight(.semibold)).foregroundStyle(sodaColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("想听什么？").font(.headline).foregroundStyle(.primary)
-                    Text("歌曲、歌手、专辑、歌单").font(.caption).foregroundStyle(.secondary)
+                    Text("想听什么？").font(.headline).foregroundStyle(sodaPalette.text)
+                    Text("歌曲、歌手、专辑、歌单").font(.caption).foregroundStyle(sodaPalette.secondary)
                 }
                 Spacer()
-                Image(systemName: "arrow.up.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+                Image(systemName: "arrow.up.right").font(.caption.weight(.bold)).foregroundStyle(sodaPalette.secondary)
             }
             .padding(SodaSpacing.lg)
             .background(sodaPalette.card, in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+                .strokeBorder(sodaPalette.text.opacity(0.07), lineWidth: 0.5))
         }
         .buttonStyle(SodaPressButtonStyle())
         .accessibilityHint("打开搜索")
@@ -313,9 +312,9 @@ struct RoamView: View {
                 CoverView(song: song, size: 76)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(song.name).font(.title3.weight(.bold)).tracking(-0.3).lineLimit(2)
-                    Text(song.artist).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(song.artist).font(.subheadline).foregroundStyle(sodaPalette.secondary).lineLimit(1)
                     if !song.album.isEmpty {
-                        Text(song.album).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                        Text(song.album).font(.caption).foregroundStyle(sodaPalette.secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
@@ -330,7 +329,7 @@ struct RoamView: View {
             .padding(SodaSpacing.lg)
             .background(sodaPalette.card, in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+                .strokeBorder(sodaPalette.text.opacity(0.07), lineWidth: 0.5))
         }
     }
 
@@ -345,8 +344,8 @@ struct RoamView: View {
                             VStack(alignment: .leading, spacing: SodaSpacing.sm) {
                                 SodaArtwork(cover: song.cover, size: 118,
                                             isPlaying: player.current?.id == song.id && player.isPlaying)
-                                Text(song.name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
-                                Text(song.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(song.name).font(.subheadline.weight(.semibold)).foregroundStyle(sodaPalette.text).lineLimit(1)
+                                Text(song.artist).font(.caption).foregroundStyle(sodaPalette.secondary).lineLimit(1)
                             }
                             .frame(width: 118, alignment: .leading)
                         }
@@ -385,14 +384,14 @@ struct RoamView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             SongRow(song: item.song, list: songs,
                                     recommendationSource: "roam")
-                            Text(item.reason).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                            Text(item.reason).font(.caption2).foregroundStyle(sodaPalette.secondary).lineLimit(1)
                                 .padding(.leading, SodaLayout.trackArtwork + 22).padding(.bottom, 4)
                         }
                         .padding(.horizontal, SodaSpacing.xs)
-                        .background(Color.primary.opacity(0.025),
+                        .background(sodaPalette.text.opacity(0.025),
                                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.05),
+                            .strokeBorder(sodaPalette.text.opacity(0.05),
                                           lineWidth: SodaElevation.hairline))
                     }
                 }

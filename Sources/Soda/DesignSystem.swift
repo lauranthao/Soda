@@ -64,6 +64,11 @@ enum SodaLayout {
     static let coverRadius: CGFloat = 12
     static let touchTarget: CGFloat = 44
     static let sectionSpacing: CGFloat = 24
+    /// Scroll-end clearance so the last row can always be
+    /// scrolled clear of the mini player and tab bar. One
+    /// token for every page; pages used to hard-code 90,
+    /// 96, 110 or 120 and the short ones hid their tail.
+    static let bottomClearance: CGFloat = 120
 }
 
 private struct AdaptiveContentModifier: ViewModifier {
@@ -496,11 +501,11 @@ struct PlayShuffleActions: View {
             } label: {
                 Image(systemName: "shuffle")
                     .font(.title2.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(sodaPalette.text)
                     .frame(width: 56, height: 56)
                     .background(SodaMaterial.floating, in: Circle())
                     .overlay(Circle().strokeBorder(
-                        Color.primary.opacity(0.10),
+                        sodaPalette.text.opacity(0.10),
                         lineWidth: SodaElevation.hairline))
                     .shadow(color: .black.opacity(0.10),
                             radius: 10, y: 4)
@@ -524,7 +529,7 @@ struct PlayShuffleActions: View {
                     .foregroundStyle(sodaPalette.background)
                     .background(sodaPalette.text, in: Capsule())
                     .overlay(Capsule().strokeBorder(
-                        Color.primary.opacity(0.08),
+                        sodaPalette.text.opacity(0.08),
                         lineWidth: SodaElevation.hairline))
                     .shadow(color: .black.opacity(0.18),
                             radius: 14, y: 6)
@@ -614,6 +619,7 @@ struct SodaCard<Content: View>: View {
 /// width. Empty, loading and error pages all land the same
 /// way instead of each inventing its own spacing.
 private struct SodaStateDisc<Content: View>: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @Environment(\.colorScheme) private var scheme
     @ViewBuilder var content: () -> Content
     var body: some View {
@@ -623,7 +629,7 @@ private struct SodaStateDisc<Content: View>: View {
                 .opacity(scheme == .dark ? 0.26 : 0.8),
                 in: Circle())
             .overlay(Circle().strokeBorder(
-                Color.primary.opacity(0.05),
+                sodaPalette.text.opacity(0.05),
                 lineWidth: SodaElevation.hairline))
     }
 }
@@ -642,7 +648,7 @@ struct SodaEmptyState: View {
                 .multilineTextAlignment(.center)
             if let message {
                 Text(message)
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(sodaPalette.secondary)
                     .multilineTextAlignment(.center)
                     .lineSpacing(3)
                     .frame(maxWidth: 320)
@@ -664,7 +670,7 @@ struct SodaLoadingState: View {
             }
             Text(text)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(sodaPalette.secondary)
         }
         .padding(.horizontal, SodaSpacing.xxl)
         .padding(.vertical, SodaSpacing.xxxl)
@@ -684,7 +690,7 @@ struct SodaErrorState: View {
                     .foregroundStyle(sodaAccentText)
             }
             Text(message)
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(sodaPalette.secondary)
                 .multilineTextAlignment(.center)
                 .lineSpacing(3)
                 .frame(maxWidth: 320)
@@ -703,7 +709,10 @@ struct SodaErrorState: View {
 // MARK: - UI 2.0 page components
 struct SodaPageHeader: View {
     @Environment(\.sodaPalette) private var sodaPalette
-    let eyebrow: String
+    /// Optional small line above the title. Pages no longer
+    /// pass one: the English eyebrow repeated the title in
+    /// smaller type and said nothing the title did not.
+    var eyebrow: String? = nil
     let title: String
     var subtitle: String? = nil
     /// Explicit inks for pages on a fixed ground (the cream
@@ -715,10 +724,12 @@ struct SodaPageHeader: View {
     var eyebrowInk: Color? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: SodaSpacing.sm) {
-            Text(eyebrow)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(eyebrowInk ?? sodaPalette.secondary)
-                .lineLimit(1)
+            if let eyebrow {
+                Text(eyebrow)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(eyebrowInk ?? sodaPalette.secondary)
+                    .lineLimit(1)
+            }
             Text(title)
                 .font(SodaTypography.pageTitle)
                 .tracking(-0.6)
@@ -772,29 +783,29 @@ struct SodaQuickAction: View {
                     Text("\(count)")
                         .font(.caption.weight(.bold).monospacedDigit())
                         .foregroundStyle(emphasized
-                            ? sodaOnAccent.opacity(0.88) : Color.secondary)
+                            ? sodaOnAccent.opacity(0.88) : sodaPalette.secondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(
                             emphasized ? Color.white.opacity(0.14)
-                                : Color.primary.opacity(0.045),
+                                : sodaPalette.text.opacity(0.045),
                             in: Capsule())
                 }
                 Image(systemName: "arrow.up.right")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(emphasized
-                        ? sodaOnAccent.opacity(0.72) : Color.secondary.opacity(0.65))
+                        ? sodaOnAccent.opacity(0.72) : sodaPalette.secondary)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.headline.weight(.semibold))
                     .tracking(-0.2)
-                    .foregroundStyle(emphasized ? sodaOnAccent : Color.primary)
+                    .foregroundStyle(emphasized ? sodaOnAccent : sodaPalette.text)
                     .lineLimit(1)
                 Text(detail)
                     .font(.caption)
                     .foregroundStyle(emphasized
-                        ? sodaOnAccent.opacity(0.78) : Color.secondary)
+                        ? sodaOnAccent.opacity(0.78) : sodaPalette.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -836,7 +847,7 @@ struct SodaChip: View {
             if let icon { Image(systemName: icon).font(.caption.weight(.semibold)) }
             Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
         }
-        .foregroundStyle(selected ? sodaOnAccent : .primary)
+        .foregroundStyle(selected ? sodaOnAccent : sodaPalette.text)
         .padding(.horizontal, 14).frame(minHeight: SodaLayout.touchTarget)
         .background(selected ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaThemeTokens.card(scheme).opacity(0.9)), in: Capsule())
         .overlay(Capsule().strokeBorder(selected ? Color.clear : SodaThemeTokens.separator(scheme), lineWidth: 0.5))
@@ -856,13 +867,13 @@ struct SodaResultCard: View {
             SodaArtwork(cover: cover, size: 58, circular: circular)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.body.weight(.semibold)).tracking(-0.2).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(subtitle).font(.caption).foregroundStyle(sodaPalette.secondary).lineLimit(1)
             }
             Spacer(minLength: 4)
             if let badge {
                 SodaBadge(title: badge)
             }
-            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.tertiary)
+            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(sodaPalette.secondary)
         }
         .padding(14)
         .background(SodaThemeTokens.card(scheme).opacity(0.88),
@@ -1062,18 +1073,18 @@ struct SodaButton: View {
     private var foreground: Color {
         switch kind {
         case .primary: return sodaOnAccent
-        case .destructive: return .white
-        case .secondary: return sodaColor
-        case .ghost: return .primary
+        case .destructive: return sodaPalette.onDanger
+        case .secondary: return sodaAccentText
+        case .ghost: return sodaPalette.text
         }
     }
     private var background: AnyShapeStyle {
         switch kind {
         case .primary: return AnyShapeStyle(sodaGradient)
-        case .destructive: return AnyShapeStyle(Color.red.opacity(0.88))
+        case .destructive: return AnyShapeStyle(sodaPalette.danger)
         case .secondary:
             return AnyShapeStyle(SodaThemeTokens.card(scheme).opacity(0.92))
-        case .ghost: return AnyShapeStyle(Color.primary.opacity(0.05))
+        case .ghost: return AnyShapeStyle(sodaPalette.text.opacity(0.05))
         }
     }
     private var border: Color {
@@ -1098,8 +1109,8 @@ struct SodaIconButton: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.body.weight(.semibold))
-                .foregroundStyle(isActive ? sodaColor
-                                 : filled ? sodaOnAccent : .secondary)
+                .foregroundStyle(isActive ? sodaAccentText
+                                 : filled ? sodaOnAccent : sodaPalette.secondary)
                 .frame(width: diameter, height: diameter)
                 .background {
                     if filled {
@@ -1140,7 +1151,7 @@ struct SodaArtwork: View {
                     style: .continuous)))
             .overlay {
                 if circular {
-                    Circle().strokeBorder(Color.primary.opacity(0.08),
+                    Circle().strokeBorder(sodaPalette.text.opacity(0.08),
                                           lineWidth: SodaElevation.hairline)
                 } else {
                     RoundedRectangle(
@@ -1149,7 +1160,7 @@ struct SodaArtwork: View {
                         .strokeBorder(
                             LinearGradient(
                                 colors: [.white.opacity(0.28),
-                                         Color.primary.opacity(0.06)],
+                                         sodaPalette.text.opacity(0.06)],
                                 startPoint: .top, endPoint: .bottom),
                             lineWidth: SodaElevation.hairline)
                 }
@@ -1211,7 +1222,7 @@ struct SodaProgressBar: View {
         GeometryReader { geo in
             let value = Self.clamped(fraction)
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(trackOpacity))
+                Capsule().fill(sodaPalette.text.opacity(trackOpacity))
                 Capsule().fill(tint)
                     .frame(width: max(geo.size.width * value,
                                       value > 0 ? height : 0))
@@ -1247,7 +1258,7 @@ struct SodaSearchField: View {
             HStack(spacing: SodaSpacing.sm) {
                 Image(systemName: "magnifyingglass")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(focused ? sodaColor : .secondary)
+                    .foregroundStyle(focused ? sodaAccentText : sodaPalette.secondary)
                 TextField(prompt, text: $text)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
@@ -1263,7 +1274,7 @@ struct SodaSearchField: View {
                         text = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(sodaPalette.secondary)
                             .frame(width: SodaLayout.touchTarget,
                                height: SodaLayout.touchTarget)
                             .contentShape(Rectangle())
@@ -1335,7 +1346,7 @@ struct SodaSegmentedControl: View {
                     Text(title)
                         .font(.subheadline.weight(selected ? .bold : .medium))
                         .lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(selected ? sodaOnAccent : .primary)
+                        .foregroundStyle(selected ? sodaOnAccent : sodaPalette.text)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: SodaLayout.touchTarget)
                         .background {
@@ -1368,7 +1379,7 @@ struct SodaSettingsRow: View {
     let title: String
     var value: String? = nil
     var icon: String? = nil
-    var valueColor: Color = .secondary
+    var valueColor: Color? = nil
     var body: some View {
         HStack(spacing: SodaSpacing.md) {
             if let icon {
@@ -1383,10 +1394,10 @@ struct SodaSettingsRow: View {
                             style: .continuous))
                     .accessibilityHidden(true)
             }
-            Text(title).foregroundStyle(.primary).lineLimit(1)
+            Text(title).foregroundStyle(sodaPalette.text).lineLimit(1)
             Spacer(minLength: SodaSpacing.sm)
             if let value {
-                Text(value).foregroundStyle(valueColor)
+                Text(value).foregroundStyle(valueColor ?? sodaPalette.secondary)
                     .monospacedDigit().lineLimit(1)
                     .multilineTextAlignment(.trailing)
             }
@@ -1516,7 +1527,7 @@ extension View {
     /// Full-screen covers sit on a black presentation
     /// layer by default: dragging the player down showed
     /// that black layer instead of the page underneath,
-    /// unlike Apple Music where the page itself shows.
+    /// unlike a plain page where the page itself shows.
     /// Clear it so the drag reveals the app.
     @ViewBuilder
     func sodaClearPresentationBackground() -> some View {
@@ -1526,4 +1537,21 @@ extension View {
             self
         }
     }
+}
+
+/// Plain-language error text for alerts and banners. Only a
+/// short, already-human Chinese message from our own error
+/// types passes through; system errors, status codes, URLs
+/// and credential-shaped text collapse to the caller's
+/// fallback, which says what happened and what to do next.
+func sodaHumanMessage(_ error: Error, fallback: String) -> String {
+    guard let raw = (error as? LocalizedError)?.errorDescription,
+          raw.count <= 60,
+          raw.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }),
+          !raw.lowercased().contains("http"),
+          !raw.lowercased().contains("error"),
+          !raw.lowercased().contains("token"),
+          !raw.lowercased().contains("cookie")
+    else { return fallback }
+    return raw
 }

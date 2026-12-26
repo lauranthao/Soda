@@ -26,6 +26,9 @@ struct OnboardingView: View {
         Page(icon: "arrow.down.circle.fill",
              title: "下载后断网也能播",
              detail: "把常听的歌下载到本机，打开离线模式，没网也能继续听。歌单也可以一键导入。"),
+        Page(icon: "hand.raised.fill",
+             title: "权限只在用到时问",
+             detail: "通知只用来发听歌周报，相册只用来存你生成的报告图片，文件只用来导入你选的音频和备份，剪贴板只用来识别 Soda 分享口令。不用到的权限不会问。"),
     ]
 
     var body: some View {
@@ -50,7 +53,7 @@ struct OnboardingView: View {
                             .font(.title2.weight(.bold))
                         Text(item.detail)
                             .font(.body)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(sodaPalette.secondary)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }

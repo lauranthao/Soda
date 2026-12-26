@@ -18,12 +18,96 @@ enum StreamCache {
         return dir
     }
 
-    /// Cache identity is the song plus the requested tier: the
-    /// remote address itself is signed and changes per resolve,
-    /// so it cannot be the key.
+    /// Bump when the same-song matching rules tighten or
+    /// otherwise change what a resolved stream may be: cached
+    /// bytes gathered under older rules are then no longer
+    /// trusted for direct playback and are re-resolved under
+    /// the current rules instead of replayed as-is.
+    static let matchRuleVersion = 1
+
+    /// Who a cache entry claims to be. A complete file is only
+    /// played straight from disk when every field still matches
+    /// the song being asked for: the identity fingerprint of
+    /// that exact catalog entry, the matching-rule version and
+    /// line-configuration version it was resolved under, and
+    /// the tier that actually arrived (never the tier that was
+    /// requested). `kbps` is recorded only when the route
+    /// measured it; nil means unknown, never estimated here.
+    struct Identity: Codable, Equatable {
+        var fingerprint: String
+        var matchVersion: Int
+        var configVersion: Int
+        var actualTier: String
+        var kbps: Int? = nil
+
+        /// Same entry, same rules, same actual tier. Bitrate is
+        /// evidence about the bytes, not part of the identity a
+        /// caller can know before resolving, so it is excluded.
+        func matches(_ other: Identity) -> Bool {
+            fingerprint == other.fingerprint
+                && matchVersion == other.matchVersion
+                && configVersion == other.configVersion
+                && actualTier == other.actualTier
+        }
+
+        var isWellFormed: Bool {
+            !fingerprint.isEmpty && matchVersion > 0
+                && configVersion > 0 && !actualTier.isEmpty
+                && (kbps == nil || (kbps ?? 0) > 0)
+        }
+    }
+
+    /// Stable fingerprint of one catalog entry: platform,
+    /// handles, title, artist and catalog length. Two entries
+    /// that share an id shape but differ in artist or length
+    /// (a corrected import, a different version under one
+    /// handle) fingerprint differently and never share bytes.
+    static func fingerprint(platform: String, handle: String,
+                            mediaMid: String?, numericID: String?,
+                            contentID: String?, name: String,
+                            artist: String, durationMS: Int) -> String {
+        func norm(_ value: String?) -> String {
+            (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+        }
+        let parts = [norm(platform), norm(handle), norm(mediaMid),
+                     norm(numericID), norm(contentID), norm(name),
+                     norm(artist), String(max(durationMS, 0))]
+        // Length-prefixed fields: a title or artist containing
+        // the separator can never shift a field boundary and
+        // collide with a different entry.
+        let joined = parts.map { "\($0.utf8.count):\($0)" }
+            .joined(separator: "|")
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in joined.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(hash, radix: 16)
+    }
+
+    /// Cache identity is the song plus the tier: the remote
+    /// address itself is signed and changes per resolve, so it
+    /// cannot be the key. The fingerprint rides in the key so
+    /// a re-identified entry lands in a different file instead
+    /// of inheriting the previous entry's bytes. Files written
+    /// before fingerprints existed keep their old names; they
+    /// are simply never matched again (and age out through
+    /// pruning) rather than being deleted on upgrade, so an
+    /// update cannot wipe anything the listener kept.
     static func key(songID: String, tier: String) -> String {
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in (songID + "|" + tier).utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return String(hash, radix: 16)
+    }
+
+    static func key(songID: String, tier: String,
+                    fingerprint: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in (songID + "|" + tier + "|" + fingerprint).utf8 {
             hash ^= UInt64(byte)
             hash = hash &* 0x100000001b3
         }
@@ -34,17 +118,54 @@ enum StreamCache {
         directory.appendingPathComponent("\(key(songID: songID, tier: tier)).\(ext)")
     }
 
+    static func fileURL(songID: String, tier: String, ext: String,
+                        fingerprint: String) -> URL {
+        directory.appendingPathComponent(
+            "\(key(songID: songID, tier: tier, fingerprint: fingerprint)).\(ext)")
+    }
+
+    static func fileName(songID: String, tier: String, ext: String,
+                         fingerprint: String) -> String {
+        "\(key(songID: songID, tier: tier, fingerprint: fingerprint)).\(ext)"
+    }
+
     static func metaURL(for file: URL) -> URL {
         file.appendingPathExtension("meta")
     }
 
-    /// A fully cached file for this song and tier, if one exists.
-    /// The recorded ranges alone are not proof: the file itself
-    /// must still hold at least the recorded total. A truncated
-    /// file whose metadata says complete used to be handed to
-    /// the player and die at the truncation point every time.
+    /// A fully cached file that may play straight from disk:
+    /// complete on disk and its recorded identity still
+    /// matches the entry, matching rules, configuration and
+    /// actual tier being asked for. Anything older or
+    /// unidentified returns nil and the caller re-resolves
+    /// under current rules; the stale file is left in place
+    /// for pruning, never deleted here, so a failed migration
+    /// or a downgrade cannot lose data.
+    static func completeFile(songID: String, tier: String,
+                             identity: Identity) -> URL? {
+        guard identity.isWellFormed, identity.actualTier == tier else {
+            return nil
+        }
+        let prefix = key(songID: songID, tier: tier,
+                         fingerprint: identity.fingerprint) + "."
+        return completeFile(prefix: prefix) { meta in
+            guard let recorded = meta.identity else { return false }
+            return recorded.matches(identity)
+        }
+    }
+
+    /// Legacy lookup kept so old call sites compile. Without
+    /// an identity there is no way to prove a file on disk is
+    /// this entry under current rules, so it returns nil
+    /// rather than risk handing unverified (or another
+    /// entry's) bytes to a player. Use the identity form.
     static func completeFile(songID: String, tier: String) -> URL? {
-        let prefix = key(songID: songID, tier: tier) + "."
+        _ = (songID, tier)
+        return nil
+    }
+
+    private static func completeFile(
+        prefix: String, identityOK: (Meta) -> Bool) -> URL? {
         let fm = FileManager.default
         let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
         // Newest first: a stale encode under another extension
@@ -62,6 +183,7 @@ enum StreamCache {
             let file = directory.appendingPathComponent(name)
             let bytes = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
             if let meta = Meta.load(from: metaURL(for: file)),
+               identityOK(meta),
                isComplete(meta: meta, fileBytes: bytes) {
                 return file
             }
@@ -81,11 +203,24 @@ enum StreamCache {
     /// song staged before the seam) as a complete cache entry,
     /// so replaying it later needs no network either. A hard
     /// link keeps this free of a second copy.
+    /// Legacy form without an identity: the bytes cannot be
+    /// verified as this entry under current rules, so nothing
+    /// is registered as a complete cache entry. Kept so old
+    /// call sites compile; playback uses the identity form.
     static func adopt(file: URL, songID: String, tier: String) {
+        _ = (file, songID, tier)
+    }
+
+    static func adopt(file: URL, songID: String, tier: String,
+                      identity: Identity) {
+        guard identity.isWellFormed, identity.actualTier == tier else {
+            return
+        }
         let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
         var ext = file.pathExtension.lowercased()
         if !allowed.contains(ext) { ext = "mp3" }
-        let dest = fileURL(songID: songID, tier: tier, ext: ext)
+        let dest = fileURL(songID: songID, tier: tier, ext: ext,
+                           fingerprint: identity.fingerprint)
         guard dest.path != file.path else { return }
         // Never replace a file a live loader is writing or
         // serving from; the staged deck plays from its own
@@ -94,6 +229,24 @@ enum StreamCache {
         let fm = FileManager.default
         let bytes = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.int64Value ?? 0
         guard bytes > 0 else { return }
+        // Compare before deleting: if the destination changed
+        // since it was checked (a newer write landed), leave
+        // the newer bytes alone instead of replacing them.
+        let destBefore = try? fm.attributesOfItem(atPath: dest.path)
+        let destBytesBefore = (destBefore?[.size] as? NSNumber)?.int64Value
+        let destModifiedBefore = destBefore?[.modificationDate] as? Date
+        if let destBytesBefore, destBytesBefore == bytes,
+           let existing = Meta.load(from: metaURL(for: dest)),
+           let recorded = existing.identity, recorded.matches(identity),
+           isComplete(meta: existing, fileBytes: destBytesBefore) {
+            return
+        }
+        let destNow = try? fm.attributesOfItem(atPath: dest.path)
+        let destBytesNow = (destNow?[.size] as? NSNumber)?.int64Value
+        let destModifiedNow = destNow?[.modificationDate] as? Date
+        guard destBytesNow == destBytesBefore,
+              destModifiedNow == destModifiedBefore,
+              !isInUse(dest.lastPathComponent) else { return }
         try? fm.removeItem(at: dest)
         do {
             try fm.linkItem(at: file, to: dest)
@@ -110,6 +263,7 @@ enum StreamCache {
         var meta = Meta()
         meta.total = bytes
         meta.ranges = [[0, bytes]]
+        meta.identity = identity
         meta.save(to: metaURL(for: dest))
     }
 
@@ -201,12 +355,26 @@ enum StreamCache {
             let modified = (attrs?[.modificationDate] as? Date) ?? .distantPast
             entries.append(PruneEntry(name: name, bytes: bytes, modified: modified))
         }
+        let listed = Dictionary(uniqueKeysWithValues:
+            entries.map { ($0.name, $0) })
         for name in pruneSelection(entries: entries,
                                    limitBytes: limitBytes,
                                    keep: protected) {
             // Re-check at removal time: a loader may have
-            // pinned the file since the listing was taken.
+            // pinned the file since the listing was taken, and
+            // a file rewritten since the listing (new bytes
+            // under the same name) is not the stale entry that
+            // was selected, so it stays.
             guard !isInUse(name), !keep.contains(name) else { continue }
+            if let entry = listed[name] {
+                let path = directory.appendingPathComponent(name).path
+                let attrs = try? fm.attributesOfItem(atPath: path)
+                let bytesNow = (attrs?[.size] as? NSNumber)?.int64Value ?? -1
+                let modifiedNow = (attrs?[.modificationDate] as? Date)
+                    ?? .distantPast
+                guard bytesNow == entry.bytes,
+                      modifiedNow == entry.modified else { continue }
+            }
             let file = directory.appendingPathComponent(name)
             try? fm.removeItem(at: file)
             try? fm.removeItem(at: metaURL(for: file))
@@ -258,6 +426,11 @@ enum StreamCache {
     struct Meta: Codable, Equatable {
         var total: Int64 = 0
         var contentType: String?
+        /// Who these bytes were resolved for. Absent in
+        /// metadata written before identities existed; such
+        /// entries decode fine (migration never crashes) but
+        /// are never trusted for direct playback.
+        var identity: Identity? = nil
         /// Half-open byte ranges present in the file, sorted.
         var ranges: [[Int64]] = []
 
@@ -282,6 +455,9 @@ enum StreamCache {
                contentType.isEmpty
                 || contentType.contains(where: { $0.isWhitespace }) {
                 self.contentType = nil
+            }
+            if let identity, !identity.isWellFormed {
+                self.identity = nil
             }
             var ceiling = Int64.max
             if total > 0 { ceiling = min(ceiling, total) }
@@ -442,10 +618,28 @@ enum StreamCache {
     static func retryDecision(attempts: Int,
                               progressedBytes: Int64)
         -> (attempts: Int, shouldRetry: Bool) {
+        retryDecision(attempts: attempts,
+                      progressedBytes: progressedBytes,
+                      totalAttempts: attempts)
+    }
+
+    /// Hard ceiling across one loading request, on top of the
+    /// per-stall budget above: progress used to forgive the
+    /// budget forever, so a stream dropping every few hundred
+    /// kilobytes retried without limit and never reached the
+    /// player as a failure it could recover from.
+    static let maxTotalFetchAttempts = 24
+
+    static func retryDecision(attempts: Int,
+                              progressedBytes: Int64,
+                              totalAttempts: Int)
+        -> (attempts: Int, shouldRetry: Bool) {
         var attempts = attempts
         if progressedBytes >= 256 * 1024 { attempts = 0 }
         attempts += 1
-        return (attempts, attempts <= 6)
+        return (attempts,
+                attempts <= 6
+                    && totalAttempts < maxTotalFetchAttempts)
     }
 }
 
@@ -454,6 +648,11 @@ enum StreamCache {
 final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDataDelegate {
     private let remoteURL: URL
     private let fileURL: URL
+    /// Identity the bytes fetched here are recorded under.
+    /// Nil only for legacy callers; their entries are never
+    /// trusted as complete and existing unverified bytes are
+    /// not served.
+    private let identity: StreamCache.Identity?
     private let queue = DispatchQueue(label: "soda.stream-cache")
     private var meta: StreamCache.Meta
     private var session: URLSession?
@@ -480,6 +679,9 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         /// process suspension behind it).
         var fetchStart: Int64
         var attempts = 0
+        /// Every fetch try for this request, progress or not:
+        /// the hard ceiling in retryDecision reads this.
+        var totalAttempts = 0
         var awaitingRetry = false
         /// 403 header variant: 0 = standard headers + Range,
         /// 1 = different UA + origin Referer, 2 = no Range.
@@ -509,12 +711,27 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
     private var pinned = true
     private static let queueKey = DispatchSpecificKey<UInt8>()
 
-    init(remoteURL: URL, songID: String, tier: String, discardExisting: Bool = false) {
+    convenience init(remoteURL: URL, songID: String, tier: String, discardExisting: Bool = false) {
+        self.init(remoteURL: remoteURL, songID: songID, tier: tier,
+                  identity: nil, discardExisting: discardExisting)
+    }
+
+    init(remoteURL: URL, songID: String, tier: String,
+         identity: StreamCache.Identity?,
+         discardExisting: Bool = false) {
         self.remoteURL = remoteURL.httpsUpgraded
+        self.identity = identity
         let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
         var ext = remoteURL.pathExtension.lowercased()
         if !allowed.contains(ext) { ext = "mp3" }
-        self.fileURL = StreamCache.fileURL(songID: songID, tier: tier, ext: ext)
+        if let identity {
+            self.fileURL = StreamCache.fileURL(
+                songID: songID, tier: tier, ext: ext,
+                fingerprint: identity.fingerprint)
+        } else {
+            self.fileURL = StreamCache.fileURL(
+                songID: songID, tier: tier, ext: ext)
+        }
         self.meta = StreamCache.Meta()
         super.init()
         queue.setSpecific(key: Self.queueKey, value: 1)
@@ -558,6 +775,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             try? fm.removeItem(at: fileURL)
             try? fm.removeItem(at: metaURL)
             meta = StreamCache.Meta()
+            meta.identity = identity
             fm.createFile(atPath: fileURL.path, contents: nil)
             return
         }
@@ -565,6 +783,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             fm.createFile(atPath: fileURL.path, contents: nil)
             try? fm.removeItem(at: metaURL)
             meta = StreamCache.Meta()
+            meta.identity = identity
             return
         }
         let fileBytes = (try? fm.attributesOfItem(atPath: fileURL.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -576,11 +795,37 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             }
             try? fm.removeItem(at: metaURL)
             meta = StreamCache.Meta()
+            meta.identity = identity
             return
         }
+        // Bytes recorded for another entry, under older
+        // matching/configuration rules, or with no identity at
+        // all are not served as this song: a partial cache is
+        // the same wrong-version risk as a complete one. The
+        // file starts over under the current identity. A file
+        // another live loader shares is left alone; that
+        // loader owns it and this one only reads the stream
+        // it was handed.
+        if !shared {
+            let recorded = loaded.identity
+            let trusted = identity != nil && recorded != nil
+                && recorded!.matches(identity!)
+            if !trusted {
+                if fileBytes > 0,
+                   let handle = try? FileHandle(forWritingTo: fileURL) {
+                    try? handle.truncate(atOffset: 0)
+                    try? handle.close()
+                }
+                try? fm.removeItem(at: metaURL)
+                meta = StreamCache.Meta()
+                meta.identity = identity
+                return
+            }
+        }
         meta = loaded.validated(fileBytes: fileBytes)
+        if meta.identity == nil { meta.identity = identity }
         if meta != loaded {
-            meta.save(to: metaURL)
+            saveMeta()
         }
         // A tail past the recorded total is stale bytes from an
         // earlier encode; leaving it made the file longer than
@@ -593,6 +838,20 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
     }
 
     var cacheFileName: String { fileURL.lastPathComponent }
+
+    /// Persist metadata only while this loader is the file's
+    /// sole owner. With a successor loader already pinned on
+    /// the same file, an older loader saving its stale ranges
+    /// (or an identity-less record) over the successor's is
+    /// exactly how a fresh entry got clobbered back into an
+    /// unverified one. Deterministic order: last owner wins,
+    /// earlier owners stop writing.
+    private func saveMeta() {
+        guard StreamCache.inUseCount(fileURL.lastPathComponent) <= 1
+        else { return }
+        if meta.identity == nil { meta.identity = identity }
+        meta.save(to: StreamCache.metaURL(for: fileURL))
+    }
 
     func makeAsset() -> AVURLAsset {
         var components = URLComponents(url: remoteURL, resolvingAgainstBaseURL: false)
@@ -614,7 +873,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             pending.removeAll()
             session?.invalidateAndCancel()
             session = nil
-            meta.save(to: StreamCache.metaURL(for: fileURL))
+            saveMeta()
             releasePin()
         }
         if DispatchQueue.getSpecific(key: Self.queueKey) != nil {
@@ -723,6 +982,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
     // MARK: Network fetch
 
     private func startFetch(_ entry: Pending) {
+        entry.totalAttempts += 1
         entry.awaitingRetry = false
         entry.sawResponse = false
         entry.rangeEnd = nil
@@ -819,6 +1079,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
                 // retry with variants before failing the item
                 // into a whole-song re-resolve.
                 if http.statusCode == 403, entry.headerVariant < 2,
+                   entry.totalAttempts < StreamCache.maxTotalFetchAttempts,
                    entry.delivered == 0 {
                     entry.headerVariant += 1
                     entry.fetchStart = entry.wantedStart
@@ -851,6 +1112,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
                         return
                     }
                     meta = StreamCache.Meta()
+                    meta.identity = identity
                     if let handle = try? FileHandle(forWritingTo: fileURL) {
                         try? handle.truncate(atOffset: 0)
                         try? handle.close()
@@ -866,7 +1128,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
                 entry.skip = skip
                 entry.rangeEnd = rangeEnd
                 entry.metaSavedAtOffset = writeOffset
-                meta.save(to: StreamCache.metaURL(for: fileURL))
+                saveMeta()
                 fillContentInfo(entry.request)
                 completionHandler(.allow)
             }
@@ -909,7 +1171,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
             entry.writeOffset += Int64(chunk.count)
             if entry.writeOffset - entry.metaSavedAtOffset >= 1024 * 1024 {
                 entry.metaSavedAtOffset = entry.writeOffset
-                meta.save(to: StreamCache.metaURL(for: fileURL))
+                saveMeta()
             }
 
             var deliverable = chunk
@@ -943,7 +1205,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         queue.async { [weak self] in
             guard let self, let entry = entry(for: task) else { return }
-            meta.save(to: StreamCache.metaURL(for: fileURL))
+            saveMeta()
             if let error, (error as? URLError)?.code == .cancelled {
                 // Cancelling a bad response to retry it also
                 // lands here; that entry is still alive and its
@@ -982,7 +1244,8 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
         guard pending[ObjectIdentifier(entry.request)] === entry else { return }
         let decision = StreamCache.retryDecision(
             attempts: entry.attempts,
-            progressedBytes: entry.delivered - entry.deliveredAtAttemptStart)
+            progressedBytes: entry.delivered - entry.deliveredAtAttemptStart,
+            totalAttempts: entry.totalAttempts)
         entry.attempts = decision.attempts
         guard decision.shouldRetry else {
             finish(entry, error: error)
@@ -1005,7 +1268,7 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
 
     private func finish(_ entry: Pending, error: Error?) {
         pending.removeValue(forKey: ObjectIdentifier(entry.request))
-        meta.save(to: StreamCache.metaURL(for: fileURL))
+        saveMeta()
         if let error {
             entry.request.finishLoading(with: error)
         } else {

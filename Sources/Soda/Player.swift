@@ -247,11 +247,80 @@ final class Player: ObservableObject {
     /// tier stays the ceiling in `quality`; a fallback start
     /// records its lower tier here so cache names stay honest.
     @Published private(set) var activeQuality: Quality = .master
+    /// Tier of the stream that actually arrived for the
+    /// current start, nil while it is still resolving (or
+    /// after a failure). The badge reads this, so a resolving
+    /// song never wears the requested tier as if it had
+    /// already been delivered at that tier.
+    @Published private(set) var resolvedQuality: Quality?
+    /// Measured bitrate of the arrived stream when the route
+    /// reported one; nil means unknown and no number is shown.
+    @Published private(set) var actualKbps: Int?
     /// Badge text: the tier that actually arrived, never the
     /// picked ceiling. A local file has no stream tier, so it
     /// says so instead of borrowing the picked label.
     var actualQualityLabel: String {
-        current?.localFile != nil ? "本地文件" : activeQuality.name
+        if current?.hasLocalFile == true { return "本地文件" }
+        if let resolvedQuality { return resolvedQuality.name }
+        return isLoading || starting ? "解析中" : "音质未知"
+    }
+    /// Badge detail with a bitrate only when one was measured.
+    var actualQualityDetailLabel: String {
+        guard let actualKbps, actualKbps > 0,
+              current?.hasLocalFile != true, resolvedQuality != nil
+        else { return actualQualityLabel }
+        return "\(actualQualityLabel) · \(actualKbps) kbps"
+    }
+
+    /// Identity a stream/cache entry for this song must carry:
+    /// exact catalog entry, current matching rules, current
+    /// line configuration, and the tier that actually arrives.
+    static func cacheIdentity(for song: Song, actualTier: Quality,
+                              kbps: Int? = nil) -> StreamCache.Identity {
+        StreamCache.Identity(
+            fingerprint: StreamCache.fingerprint(
+                platform: song.platform.rawValue, handle: song.handle,
+                mediaMid: song.mediaMid, numericID: song.numericID,
+                contentID: song.contentID, name: song.name,
+                artist: song.artist, durationMS: song.durationMS),
+            matchVersion: StreamCache.matchRuleVersion,
+            configVersion: NativeSourceConfig.current.version,
+            actualTier: actualTier.rawValue,
+            kbps: (kbps ?? 0) > 0 ? kbps : nil)
+    }
+
+    /// Strict identity key for play statistics: same exact
+    /// entry fingerprint the cache uses, so two entries that
+    /// merely share an id shape never merge into one record.
+    static func statsIdentityKey(for song: Song) -> String {
+        cacheIdentity(for: song, actualTier: .standard).fingerprint
+    }
+
+    /// Offline means the listener's offline switch or no
+    /// network path at all. Either way resolving is refused;
+    /// local files, downloads and verified complete cache
+    /// entries keep playing.
+    var offlineModeOn: Bool {
+        UserDefaults.standard.bool(forKey: "offlineMode")
+    }
+    var networkOffline: Bool { NetworkMonitor.shared.isOffline }
+    var resolveBlockedOffline: Bool { offlineModeOn || networkOffline }
+
+    /// Live playhead for a source switch: the player's own
+    /// clock while it is bound to the current song, otherwise
+    /// a seek the listener already asked for during resolving,
+    /// otherwise the published position. A switch must resume
+    /// where listening actually is, not where a stale publish
+    /// left it.
+    func currentPlaybackPosition() -> Double {
+        if let pendingSeek, pendingSeek.generation == startGeneration {
+            return pendingSeek.seconds
+        }
+        if !starting, let live = av?.currentTime().seconds,
+           live.isFinite, live >= 0 {
+            return live
+        }
+        return position
     }
     func applyVolume() { av?.volume = effectiveVolume }
     // Sleep timer: either a deadline or stop after this song.
@@ -322,13 +391,16 @@ final class Player: ObservableObject {
         quality = new
         clearPreparedNext()
         guard let song = current, song.localFile == nil else { return }
-        let now = av?.currentTime().seconds ?? position
-        let resume = now.isFinite && now > 0 ? now : position
-        let wasPlaying = isPlaying
+        let resume = currentPlaybackPosition()
+        // Intent, not instantaneous rate: a buffering song the
+        // listener never paused must keep playing at the new
+        // tier, and a pause during resolving must win (the
+        // install re-reads wantsPlay).
+        let wasPlaying = wantsPlay
         // The old item keeps sounding while the new tier
         // resolves; pausing first left a silent gap (and a
         // background kill) on every quality switch.
-        Task { await start(song, resumeAt: resume, autoplay: wasPlaying, countPlay: false) }
+        launchStart(song, resumeAt: resume, autoplay: wasPlaying, countPlay: false)
     }
     var onPlay: ((Song) -> Void)?
 
@@ -345,6 +417,12 @@ final class Player: ObservableObject {
     /// every time-observer tick.
     private var mixAttemptedFromID: String?
     private var mixGeneration = 0
+    /// Incoming song/quality/file of a mix in flight, so a
+    /// cancelled mix can hand its deck back to the prepared
+    /// slot instead of throwing the staged song away.
+    private var mixNextSong: Song?
+    private var mixNextQuality: Quality?
+    private var mixStagedFileURL: URL?
     /// Incoming deck prepared well ahead of the tail:
     /// resolve and stage the next song
     /// while this one still has time left, so the handover
@@ -412,7 +490,22 @@ final class Player: ObservableObject {
     /// (the new item dies during its lyric load) used to be
     /// dropped by the recovering guard, leaving the song dead
     /// with no event left to revive it. Queue it instead.
-    private var pendingRecoveryCross: Bool?
+    /// Failure queued while a recovery runs, with the song it
+    /// belongs to. The old cross-only flag was dropped when
+    /// the listener had meanwhile switched songs, leaving the
+    /// new song dead with nobody left to revive it.
+    private var pendingRecovery: (songID: String, cross: Bool)?
+    /// Ownership token for the running recovery. A start that
+    /// is not the recovery's own (the listener switched songs,
+    /// replayed, changed tier) supersedes it: the token moves
+    /// and the old recovery task can no longer clear state,
+    /// reset baselines, or revive a song over the new one.
+    private var recoveryGeneration = 0
+    /// Recovery deferred because the network is gone: attempts
+    /// are not burned offline, and the watchdog revives the
+    /// song when a path returns instead of skipping through
+    /// the queue into silence.
+    private var offlineRecovery: (songID: String, cross: Bool)?
     /// Where the last recovery resumed. Attempts are forgiven
     /// once playback has moved well past that point, so a few
     /// network hiccups early in a song cannot spend the whole
@@ -429,6 +522,14 @@ final class Player: ObservableObject {
     /// buffering uses isLoading for the spinner instead, so the
     /// watchdog keeps ticking through a stall.
     private var starting = false
+    /// Seek asked for while the current start is still
+    /// resolving. The start installs at this position instead
+    /// of its own resume point overwriting the listener's seek.
+    private var pendingSeek: (generation: Int, seconds: Double)?
+    /// The listener-facing start task, so a newer tap cancels
+    /// the superseded resolve instead of letting it run to
+    /// completion behind the generation guard.
+    private var startTask: Task<Void, Never>?
     private let resolver = NativeSourceProvider()
     private var artworkCache: [String: MPMediaItemArtwork] = [:]
     /// Now Playing session bound to the playing AVPlayer: the
@@ -829,6 +930,7 @@ final class Player: ObservableObject {
             Task { @MainActor in
                 guard let self, let song = self.current, self.av != nil else { return }
                 let resume = self.position, wasPlaying = self.wantsPlay
+                self.startTask?.cancel()
                 self.av = nil
                 await self.start(song, resumeAt: resume, autoplay: wasPlaying, countPlay: false, loadLyrics: false, fresh: true)
             }
@@ -838,11 +940,15 @@ final class Player: ObservableObject {
                   AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
             Task { @MainActor in
                 guard let self, self.wantsPlay else { return }
+                // Unplugging is a pause intent. If a start is
+                // still resolving it installs paused (install
+                // re-reads wantsPlay); the spinner belongs to
+                // that start until it lands.
                 self.wantsPlay = false
                 self.cancelMix(advanceIfEnded: false)
                 self.av?.pause()
                 self.isPlaying = false
-                self.isLoading = false
+                if !self.starting { self.isLoading = false }
                 self.savePlaybackPosition(force: true)
                 self.updateNowPlaying()
             }
@@ -881,7 +987,7 @@ final class Player: ObservableObject {
         // entries and host cooldowns from an old outage must
         // not refuse a line that has recovered.
         resolver.clearFailureMemory()
-        Task { await start(song) }
+        launchStart(song)
     }
 
     /// Insert right after the current track.
@@ -944,11 +1050,11 @@ final class Player: ObservableObject {
         guard let song = target ?? current, song.localFile == nil else { return }
         if let list, !list.isEmpty { queue = list }
         let sameSong = song.id == current?.id
-        let resume = sameSong ? position : 0
+        let resume = sameSong ? currentPlaybackPosition() : 0
         error = nil
         resolver.clearFailureMemory()
-        Task { await start(song, resumeAt: resume, autoplay: sameSong ? wantsPlay : true,
-                           countPlay: false, loadLyrics: !sameSong, crossOnly: true) }
+        launchStart(song, resumeAt: resume, autoplay: sameSong ? wantsPlay : true,
+                    countPlay: false, loadLyrics: !sameSong, crossOnly: true)
     }
 
     /// Build the item for a resolved address. A remote address
@@ -957,19 +1063,41 @@ final class Player: ObservableObject {
     /// replays from disk once complete, and a network drop
     /// resumes from cached bytes instead of going silent.
     /// The returned loader must be retained by the caller.
-    private func makeItem(url: URL, song: Song, bypassCache: Bool = false, tier: Quality? = nil) -> (item: AVPlayerItem, loader: StreamCacheLoader?) {
+    /// Cache file a loader for this address would own, so the
+    /// caller can stop a previous loader on the same file
+    /// before creating its successor (deterministic order).
+    private func prospectiveCacheFileName(
+        url: URL, song: Song, tier: Quality,
+        identity: StreamCache.Identity) -> String {
+        let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
+        var ext = url.pathExtension.lowercased()
+        if !allowed.contains(ext) { ext = "mp3" }
+        return StreamCache.fileName(
+            songID: song.id, tier: tier.rawValue, ext: ext,
+            fingerprint: identity.fingerprint)
+    }
+
+    private func makeItem(url: URL, song: Song, bypassCache: Bool = false, tier: Quality? = nil, identity: StreamCache.Identity? = nil) -> (item: AVPlayerItem, loader: StreamCacheLoader?) {
         let tier = tier ?? activeQuality
+        let identity = identity
+            ?? Self.cacheIdentity(for: song, actualTier: tier)
         if url.isFileURL {
             return (AVPlayerItem(url: url), nil)
         }
         // Recovery must not be handed the cached file it is
         // recovering from: a truncated stream marked complete
         // replayed and died at the same spot every attempt.
+        // A verified complete entry for this exact identity
+        // plays from disk; anything else streams and rewrites
+        // the entry under the current identity.
         if !bypassCache,
-           let cached = StreamCache.completeFile(songID: song.id, tier: tier.rawValue) {
+           let cached = StreamCache.completeFile(
+               songID: song.id, tier: tier.rawValue,
+               identity: identity) {
             return (AVPlayerItem(url: cached), nil)
         }
         let loader = StreamCacheLoader(remoteURL: url, songID: song.id, tier: tier.rawValue,
+                                       identity: identity,
                                        discardExisting: bypassCache)
         let item = AVPlayerItem(asset: loader.makeAsset())
         if smartAudio {
@@ -1002,9 +1130,54 @@ final class Player: ObservableObject {
         }
     }
 
-    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false, qualityOverride: Quality? = nil, fallbackStep: Int = 0, nativeFallbackDone: Bool = false) async {
+    /// Start through a tracked task: a newer listener action
+    /// cancels the superseded start's resolve instead of
+    /// letting it run behind the generation guard. Internal
+    /// recovery/fallback starts await directly and supersede
+    /// by generation + recovery token instead.
+    private func launchStart(_ song: Song, resumeAt: Double = 0,
+                             autoplay: Bool = true,
+                             countPlay: Bool = true,
+                             loadLyrics: Bool? = nil,
+                             fresh: Bool = false,
+                             crossOnly: Bool = false,
+                             offlineWait: Bool = false) {
+        startTask?.cancel()
+        startTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.start(song, resumeAt: resumeAt,
+                             autoplay: autoplay, countPlay: countPlay,
+                             loadLyrics: loadLyrics, fresh: fresh,
+                             crossOnly: crossOnly,
+                             offlineWait: offlineWait)
+        }
+    }
+
+    private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false, qualityOverride: Quality? = nil, fallbackStep: Int = 0, nativeFallbackDone: Bool = false, recoveryToken: Int? = nil, offlineWait: Bool = false) async {
         let startQuality = qualityOverride ?? quality
         guard !Task.isCancelled else { return }
+        // Snapshot for a same-song start that cannot land
+        // (tier/source switch while offline or failing): the
+        // deck already sounding is the fallback, and its
+        // badge/intent are restored instead of the song being
+        // paused, skipped, or relabelled.
+        let previousSongID = current?.id
+        let previousResolvedQuality = resolvedQuality
+        let previousKbps = actualKbps
+        let previousActiveQuality = activeQuality
+        // A start that is not the running recovery's own
+        // supersedes that recovery outright: the listener's
+        // new song (or replay, tier switch, source switch)
+        // must never be swallowed by, or overwritten by, a
+        // recovery still resolving the previous song.
+        if recovering, recoveryToken != recoveryGeneration {
+            recoveryGeneration += 1
+            recovering = false
+            pendingRecovery = nil
+        }
+        if offlineRecovery?.songID != song.id {
+            offlineRecovery = nil
+        }
         let backgroundAssertion = beginBackgroundAssertion()
         defer { endBackgroundAssertion(backgroundAssertion) }
         cancelMix(advanceIfEnded: false)
@@ -1037,7 +1210,15 @@ final class Player: ObservableObject {
         }
         wantsPlay = autoplay
         starting = true
-        activeQuality = startQuality
+        pendingSeek = nil
+        // Nothing has arrived yet for a new song: the badge
+        // must not wear the requested tier while resolving.
+        // A same-song switch/recovery keeps the tier that
+        // actually arrived last until its replacement lands.
+        if previousSongID != song.id {
+            resolvedQuality = nil
+            actualKbps = nil
+        }
         if countPlay {
             recoveryAttempts = 0; recoveryResumePosition = -1
             shortStreamSeen = nil; shortStreamRecoverySongID = nil
@@ -1054,7 +1235,10 @@ final class Player: ObservableObject {
             if !fresh, !crossOnly, resumeAt == 0, startQuality == quality,
                preparedNextID == song.id, let preparedItem = preparedNextItem,
                let preparedPlayer = preparedNextPlayer, preparedItem.status != .failed {
-                if let preparedQuality { activeQuality = preparedQuality }
+                if let preparedQuality {
+                    activeQuality = preparedQuality
+                    resolvedQuality = preparedQuality
+                }
                 preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
                 preparedQuality = nil
                 plannedNextID = nil
@@ -1066,16 +1250,23 @@ final class Player: ObservableObject {
                 av = preparedPlayer
                 attachSession(to: preparedPlayer)
                 configure(preparedPlayer)
-                if autoplay { playAtRate(); holdStallAssertion() }
-                isPlaying = autoplay; isLoading = preparedItem.status != .readyToPlay; starting = false
+                // Watch before sounding: an item that fails or
+                // ends in its first moments must still report.
+                watch(preparedItem, generation: generation)
+                // Intent at install time wins over the autoplay
+                // captured when this start began: a pause, route
+                // change or interruption during resolving is
+                // never overwritten back into playing.
+                let shouldPlay = wantsPlay && interruptionBeganAt == nil
+                if shouldPlay { playAtRate(); holdStallAssertion() }
+                isPlaying = shouldPlay; isLoading = preparedItem.status != .readyToPlay; starting = false
                 lastAdvancePosition = 0; lastAdvanceAt = Date(); lastStallTickAt = Date()
-                if countPlay { onPlay?(song) }
-                watch(preparedItem)
+                if countPlay, isCurrentStart() { onPlay?(song) }
                 updateNowPlaying()
                 savePlaybackPosition(force: true)
                 if loadLyrics ?? countPlay {
                     let loaded = await SearchService.lyrics(for: song)
-                    guard isCurrentStart() else { return }
+                    guard isCurrentStart(), !Task.isCancelled else { return }
                     lyrics = loaded; lyricsLoading = false
                     refreshActiveLyric(at: position)
                     updateNowPlaying(); publishLyricIfChanged()
@@ -1083,33 +1274,93 @@ final class Player: ObservableObject {
                 return
             }
             // A song already complete in the stream cache plays
-            // straight from disk, no resolve and no network.
-            // Recovery paths (fresh / crossOnly) bypass it: they
-            // exist because the current address or file failed.
+            // straight from disk, no resolve and no network —
+            // but only when its recorded identity still matches
+            // this exact entry under current matching and
+            // configuration rules at this actual tier. Older or
+            // unidentified bytes are re-resolved, never replayed
+            // on trust. Recovery paths (fresh / crossOnly)
+            // bypass it: they exist because the current address
+            // or file failed.
             let url: URL
+            var arrivedTier = startQuality
+            var arrivedKbps: Int?
             let resolveStarted = Date()
+            let wantedIdentity = Self.cacheIdentity(
+                for: song, actualTier: startQuality)
             if !fresh, !crossOnly, song.localFile == nil,
-               let cached = StreamCache.completeFile(songID: song.id, tier: startQuality.rawValue) {
+               let cached = StreamCache.completeFile(
+                   songID: song.id, tier: startQuality.rawValue,
+                   identity: wantedIdentity) {
                 url = cached
+            } else if song.hasLocalFile {
+                // Downloaded/local playback never resolves and
+                // is never blocked offline.
+                let stream = try await resolver.resolveDetailed(
+                    song: song, token: startQuality.rawValue, fresh: fresh)
+                url = stream.url
+            } else if resolveBlockedOffline {
+                // Offline truly blocks resolving (the switch
+                // used to only hide pages while playback kept
+                // using the network). Background advances and
+                // recoveries wait for a path instead of burning
+                // attempts or skipping through the queue; a
+                // direct tap gets a plain explanation.
+                starting = false
+                isLoading = false
+                lyricsLoading = false
+                if previousSongID == song.id, recoveryToken == nil,
+                   let av, av.rate != 0,
+                   av.currentItem?.status != .failed {
+                    // Same song already sounding (tier/source
+                    // switch): keep it playing at the tier it
+                    // has; only the switch is refused offline.
+                    resolvedQuality = previousResolvedQuality
+                    actualKbps = previousKbps
+                    activeQuality = previousActiveQuality
+                    isPlaying = wantsPlay
+                    error = offlineModeOn
+                        ? "离线模式下不能切换，继续播放当前歌曲"
+                        : "当前没有网络，继续播放当前歌曲"
+                    updateNowPlaying()
+                } else if offlineWait || recoveryToken != nil, !offlineModeOn {
+                    offlineRecovery = (song.id, crossOnly)
+                    isLoading = wantsPlay
+                    holdStallAssertion()
+                } else {
+                    av?.pause()
+                    isPlaying = false
+                    wantsPlay = false
+                    error = offlineModeOn
+                        ? "离线模式下只能播放已下载或已缓存的歌曲"
+                        : "当前没有网络，只能播放已下载或已缓存的歌曲"
+                    updateNowPlaying()
+                }
+                return
             } else if crossOnly {
                 let stream = try await resolver.resolveCrossDetailed(
                     song: song, token: startQuality.rawValue)
                 url = stream.url
-                // The badge shows the tier that actually
-                // arrived, never the tier that was asked for.
-                if let actual = Quality(rawValue: stream.actualToken),
-                   actual != startQuality {
-                    activeQuality = actual
+                if let actual = Quality(rawValue: stream.actualToken) {
+                    arrivedTier = actual
                 }
+                arrivedKbps = stream.kbps
             } else {
                 let stream = try await resolver.resolveDetailed(
                     song: song, token: startQuality.rawValue, fresh: fresh)
                 url = stream.url
-                if let actual = Quality(rawValue: stream.actualToken),
-                   actual != startQuality {
-                    activeQuality = actual
+                if let actual = Quality(rawValue: stream.actualToken) {
+                    arrivedTier = actual
                 }
+                arrivedKbps = stream.kbps
             }
+            // A superseded start writes nothing: no badge, no
+            // line-health sample, no statistics. Only the
+            // current start may publish what arrived.
+            guard isCurrentStart(), !Task.isCancelled else { return }
+            activeQuality = arrivedTier
+            resolvedQuality = song.hasLocalFile ? nil : arrivedTier
+            actualKbps = (arrivedKbps ?? 0) > 0 ? arrivedKbps : nil
             if smartAudio, song.localFile == nil {
                 LineHealthStore.shared.record(
                     line: song.platform.rawValue, success: true,
@@ -1121,13 +1372,27 @@ final class Player: ObservableObject {
             // bytes land on disk as they arrive. Waiting for a
             // whole download first made every tap sit silent.
             let playURL = url
+            let identity = Self.cacheIdentity(
+                for: song, actualTier: arrivedTier, kbps: arrivedKbps)
             if fresh || crossOnly {
                 // Stop the old loader before its cache file is
                 // discarded: left running, it would write old
                 // bytes into the new file at old offsets.
                 currentLoader?.invalidate(); currentLoader = nil
+            } else if let currentLoader,
+                      !playURL.isFileURL,
+                      currentLoader.cacheFileName
+                        == prospectiveCacheFileName(
+                            url: playURL, song: song,
+                            tier: arrivedTier, identity: identity) {
+                // Deterministic loader order on one cache file:
+                // the old loader stops before its successor is
+                // created, so two loaders never write or save
+                // metadata over each other in arrival order.
+                currentLoader.invalidate()
+                self.currentLoader = nil
             }
-            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: activeQuality)
+            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: arrivedTier, identity: identity)
             var item = made.item
             await applyEQ(to: item)
             guard isCurrentStart() else { made.loader?.invalidate(); return }
@@ -1143,7 +1408,7 @@ final class Player: ObservableObject {
                 guard isCurrentStart() else { made.loader?.invalidate(); return }
                 if item.status == .failed {
                     made.loader?.invalidate()
-                    made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: activeQuality)
+                    made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: arrivedTier, identity: identity)
                     item = made.item
                     item.audioMix = nil
                 }
@@ -1160,25 +1425,38 @@ final class Player: ObservableObject {
             StreamCache.prune(keep: pruneKeep)
             if let av { av.replaceCurrentItem(with: item) } else { av = AVPlayer(playerItem: item) }
             if let av { attachSession(to: av); configure(av) }
-            if resumeAt > 0, let player = av {
+            // Observers bind to this item/generation before it
+            // can sound, fail, or end — never after.
+            watch(item, generation: generation)
+            // A seek asked for while resolving lands here
+            // instead of the start's own resume point.
+            let effectiveResume = (pendingSeek?.generation == generation)
+                ? pendingSeek!.seconds : resumeAt
+            if effectiveResume > 0, let player = av {
                 let sought = await seekPrecise(player: player, item: item,
-                                               to: resumeAt,
+                                               to: effectiveResume,
                                                generation: generation)
                 guard isCurrentStart(), av === player,
                       player.currentItem === item else { return }
                 if sought {
-                    position = resumeAt
+                    position = effectiveResume
                 } else {
                     let actual = player.currentTime().seconds
                     if actual.isFinite { position = actual }
                 }
             }
-            if autoplay { playAtRate(); holdStallAssertion() }
+            if pendingSeek?.generation == generation {
+                pendingSeek = nil
+            }
+            // Intent at install time, not the autoplay captured
+            // at start: pause / unplug / interruption during
+            // resolving must not be overwritten into playing.
+            let shouldPlay = wantsPlay && interruptionBeganAt == nil
+            if shouldPlay { playAtRate(); holdStallAssertion() }
             consecutiveStartFailures = 0
-            isPlaying = autoplay; isLoading = false; starting = false
-            lastAdvancePosition = resumeAt; lastAdvanceAt = Date(); lastStallTickAt = Date()
-            if countPlay { onPlay?(song) }
-            watch(item)
+            isPlaying = shouldPlay; isLoading = false; starting = false
+            lastAdvancePosition = position; lastAdvanceAt = Date(); lastStallTickAt = Date()
+            if countPlay, isCurrentStart() { onPlay?(song) }
             updateNowPlaying()
             savePlaybackPosition(force: true)
             // Local songs imported before enrichment existed get
@@ -1186,7 +1464,7 @@ final class Player: ObservableObject {
             var effectiveSong = song
             if song.localFile != nil {
                 let enriched = await SearchService.enrichLocal(song)
-                guard isCurrentStart() else { return }
+                guard isCurrentStart(), !Task.isCancelled else { return }
                 if enriched != song {
                     effectiveSong = enriched
                     current = enriched
@@ -1196,13 +1474,28 @@ final class Player: ObservableObject {
             }
             if loadLyrics ?? countPlay {
                 let loaded = await SearchService.lyrics(for: effectiveSong)
-                guard isCurrentStart() else { return }
+                guard isCurrentStart(), !Task.isCancelled else { return }
                 lyrics = loaded; lyricsLoading = false
                 refreshActiveLyric(at: position)
                 updateNowPlaying(); publishLyricIfChanged()
             }
         } catch {
             guard isCurrentStart(), !Task.isCancelled else { return }
+            // The network went away mid-resolve: do not burn
+            // the fallback ladder or skip through the queue.
+            // Wait for a path and revive this song then.
+            if networkOffline, !offlineModeOn, !song.hasLocalFile,
+               wantsPlay {
+                offlineRecovery = (song.id, crossOnly)
+                starting = false
+                isLoading = true
+                holdStallAssertion()
+                return
+            }
+            // A seek asked for during resolving survives a
+            // fallback retry of the same start.
+            let retryResume = (pendingSeek?.generation == generation)
+                ? pendingSeek!.seconds : resumeAt
             if smartAudio, song.localFile == nil {
                 LineHealthStore.shared.record(
                     line: song.platform.rawValue, success: false,
@@ -1219,38 +1512,42 @@ final class Player: ObservableObject {
                 let ladder = SmartAudioEngine.fallbackLadder(from: quality)
                 let nextStep = fresh ? fallbackStep + 1 : fallbackStep
                 if nextStep < ladder.count {
-                    await start(song, resumeAt: resumeAt, autoplay: autoplay,
+                    await start(song, resumeAt: retryResume, autoplay: autoplay,
                                 countPlay: countPlay, loadLyrics: loadLyrics,
                                 fresh: true, crossOnly: crossOnly,
                                 qualityOverride: ladder[nextStep],
                                 fallbackStep: nextStep,
-                                nativeFallbackDone: nativeFallbackDone)
+                                nativeFallbackDone: nativeFallbackDone,
+                                recoveryToken: recoveryToken,
+                                offlineWait: offlineWait)
                     return
                 }
                 // Same-song lines exhausted at the last tier:
                 // one final fresh attempt on the song's own
                 // line before reporting failure.
                 if crossOnly, !nativeFallbackDone, song.localFile == nil {
-                    await start(song, resumeAt: resumeAt, autoplay: autoplay,
+                    await start(song, resumeAt: retryResume, autoplay: autoplay,
                                 countPlay: countPlay, loadLyrics: loadLyrics,
                                 fresh: true, crossOnly: false,
                                 qualityOverride: ladder.last,
                                 fallbackStep: ladder.count - 1,
-                                nativeFallbackDone: true)
+                                nativeFallbackDone: true,
+                                recoveryToken: recoveryToken,
+                                offlineWait: offlineWait)
                     return
                 }
             } else {
                 // One silent fresh retry: a cached address can be dead
                 // on arrival, and that must not read as a dead song.
                 if !fresh, !crossOnly, song.localFile == nil {
-                    await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
+                    await start(song, resumeAt: retryResume, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true, recoveryToken: recoveryToken, offlineWait: offlineWait)
                     return
                 }
                 // A same-song recovery that finds nothing must not
                 // strand the song: fall back to a fresh address on
                 // its own line before reporting failure.
                 if crossOnly, song.localFile == nil {
-                    await start(song, resumeAt: resumeAt, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true)
+                    await start(song, resumeAt: retryResume, autoplay: autoplay, countPlay: countPlay, loadLyrics: loadLyrics, fresh: true, recoveryToken: recoveryToken, offlineWait: offlineWait)
                     return
                 }
             }
@@ -1258,15 +1555,44 @@ final class Player: ObservableObject {
             // A dead song must not strand background playback
             // paused on an error nobody sees: skip it. Only a
             // queue that keeps failing (or nowhere to go) stops.
-            if autoplay, queue.count > 1, !repeatOne,
+            if previousSongID == song.id, recoveryToken == nil,
+               !countPlay, let av, av.rate != 0,
+               av.currentItem?.status != .failed {
+                // Tier/source switch failed but the song itself
+                // is still sounding: keep it, restore its badge,
+                // and say so plainly instead of skipping away.
+                starting = false
+                isLoading = false
+                lyricsLoading = false
+                resolvedQuality = previousResolvedQuality
+                actualKbps = previousKbps
+                activeQuality = previousActiveQuality
+                isPlaying = wantsPlay
+                SodaDiagnostics.shared.record(
+                    category: "播放",
+                    message: "switch failed: \(error.localizedDescription)")
+                self.error = "切换没有成功，继续播放当前歌曲"
+                updateNowPlaying()
+                return
+            }
+            if wantsPlay, countPlay || recoveryToken != nil,
+               queue.count > 1, !repeatOne,
                consecutiveStartFailures < min(queue.count, 5) {
                 starting = false
                 next(auto: true)
                 return
             }
+            av?.pause()
             isLoading = false; isPlaying = false; wantsPlay = false; lyricsLoading = false; starting = false
             endStallAssertion()
-            self.error = "播放失败：\(error.localizedDescription)"
+            // Detail (sanitized) goes to diagnostics only; the
+            // listener gets a plain sentence with no internal
+            // wording, addresses, or parameters.
+            SodaDiagnostics.shared.record(
+                category: "播放",
+                message: "start failed: \(error.localizedDescription)")
+            self.error = "这首歌暂时放不了，换一首试试"
+            updateNowPlaying()
         }
     }
 
@@ -1357,12 +1683,34 @@ final class Player: ObservableObject {
         // audio chain and gaps the sound.
         await AudioEQ.attach(to: item, state: eqState)
     }
-    private func watch(_ item: AVPlayerItem) {
+    /// Bind observers to one item of one start generation.
+    /// Callbacks re-check both identities, so an observer
+    /// left over from a superseded start (or a previous deck)
+    /// can never advance, recover, or publish over the song
+    /// now playing. Generation is nil only for the mix
+    /// handoff, which does not bump the start generation.
+    /// Drop every cached route to this song after its item
+    /// died: resolved addresses and the remembered identity
+    /// entry alike, so recovery cannot be handed the same
+    /// dead address or the same wrong remembered match.
+    private func invalidateResolveCache(song: Song) {
+        resolver.invalidateCache(song: song)
+        Task {
+            await IdentityCache.shared.evict(
+                name: song.name, artist: song.artist,
+                durationMS: song.durationMS, songs: [song])
+        }
+    }
+
+    private func watch(_ item: AVPlayerItem, generation: Int? = nil) {
+        let boundGeneration = generation ?? startGeneration
         if let observer { observerPlayer?.removeTimeObserver(observer) }
         observerPlayer = av
         observer = av?.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600), queue: .main) { [weak self, weak item] time in
             Task { @MainActor in
-                guard let self, !self.starting, let item, self.av?.currentItem === item else { return }
+                guard let self, !self.starting, let item,
+                      boundGeneration == self.startGeneration,
+                      self.av?.currentItem === item else { return }
                 let now = time.seconds.isFinite ? time.seconds : 0
                 // The lyric cursor follows at observer rate; the
                 // published position (and the page it re-renders)
@@ -1432,7 +1780,8 @@ final class Player: ObservableObject {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self, weak item] _ in
             Task { @MainActor in
-                guard let self, let item, self.av?.currentItem === item, !self.starting else { return }
+                guard let self, let item, self.av?.currentItem === item,
+                      boundGeneration == self.startGeneration else { return }
                 // During a mix the handoff owns the advance, but
                 // record the end: an aborted mix must still move
                 // to the next song instead of sitting in silence.
@@ -1463,12 +1812,14 @@ final class Player: ObservableObject {
         failObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self, weak item] note in
             let reason = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
             Task { @MainActor in
-                guard let self, let item, self.av?.currentItem === item, self.mixing != true, !self.starting else { return }
+                guard let self, let item, self.av?.currentItem === item,
+                      boundGeneration == self.startGeneration,
+                      self.mixing != true else { return }
                 // The address died in the player (403 / expired
                 // token): evict it from the resolve cache so
                 // recovery cannot be handed the same corpse.
                 if let song = self.current {
-                    self.resolver.invalidateCache(song: song)
+                    self.invalidateResolveCache(song: song)
                 }
                 // A mid-song drop (expired address, dead CDN node)
                 // re-resolves fresh and resumes at the same spot;
@@ -1479,7 +1830,9 @@ final class Player: ObservableObject {
         if let stallObserver { NotificationCenter.default.removeObserver(stallObserver) }
         stallObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main) { [weak self, weak item] _ in
             Task { @MainActor in
-                guard let self, let item, self.av?.currentItem === item, self.wantsPlay else { return }
+                guard let self, let item, self.av?.currentItem === item,
+                      boundGeneration == self.startGeneration,
+                      self.wantsPlay else { return }
                 self.isLoading = true
                 self.playAtRate()
             }
@@ -1488,7 +1841,11 @@ final class Player: ObservableObject {
         timeControlObservation = av?.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             let status = player.timeControlStatus
             Task { @MainActor in
-                guard let self, self.wantsPlay else { return }
+                // Identity first: a previous deck reporting
+                // "waiting" must not spin the new song.
+                guard let self, self.av === player,
+                      boundGeneration == self.startGeneration,
+                      self.wantsPlay else { return }
                 if status == .waitingToPlayAtSpecifiedRate {
                     self.isLoading = true
                     self.holdStallAssertion()
@@ -1505,9 +1862,11 @@ final class Player: ObservableObject {
             guard observed.status == .failed else { return }
             let reason = observed.error?.localizedDescription
             Task { @MainActor in
-                guard let self, let item, self.av?.currentItem === item, self.mixing != true, !self.starting else { return }
+                guard let self, let item, self.av?.currentItem === item,
+                      boundGeneration == self.startGeneration,
+                      self.mixing != true else { return }
                 if let song = self.current {
-                    self.resolver.invalidateCache(song: song)
+                    self.invalidateResolveCache(song: song)
                 }
                 self.recoverPlayback(reason: reason)
             }
@@ -1522,6 +1881,16 @@ final class Player: ObservableObject {
         stallWatchdogTimer = timer
     }
     private func stallWatchdogTick() {
+        // A song deferred while offline revives as soon as a
+        // network path returns, without burning attempts or
+        // needing the listener to notice and tap again.
+        if let deferred = offlineRecovery, !networkOffline,
+           !offlineModeOn {
+            offlineRecovery = nil
+            if wantsPlay, current?.id == deferred.songID, !recovering {
+                recoverPlayback(reason: nil, cross: deferred.cross)
+            }
+        }
         // The assertion bridges silent gaps only. Renewing it
         // every twenty seconds for a whole song, while audio is
         // already sounding and protecting the process, is the
@@ -1647,7 +2016,31 @@ final class Player: ObservableObject {
             return
         }
         if recovering {
-            pendingRecoveryCross = cross || (pendingRecoveryCross ?? false)
+            // Queue with the song it belongs to. If the
+            // listener switches songs while this recovery runs,
+            // the queued failure transfers to that new song
+            // instead of being dropped with the old one.
+            if let queued = pendingRecovery, queued.songID == song.id {
+                pendingRecovery = (song.id, cross || queued.cross)
+            } else {
+                pendingRecovery = (song.id, cross)
+            }
+            return
+        }
+        // No network: do not burn attempts or skip the queue.
+        // The watchdog revives this song when a path returns;
+        // the listener's offline switch instead stops here
+        // with a plain explanation.
+        if resolveBlockedOffline, !song.hasLocalFile {
+            if offlineModeOn {
+                isLoading = false; isPlaying = false; wantsPlay = false
+                error = "离线模式下只能播放已下载或已缓存的歌曲"
+                updateNowPlaying()
+            } else {
+                offlineRecovery = (song.id, cross)
+                isLoading = true
+                holdStallAssertion()
+            }
             return
         }
         guard recoveryAttempts < 3 else {
@@ -1661,14 +2054,23 @@ final class Player: ObservableObject {
             } else {
                 endStallAssertion()
                 isPlaying = false; wantsPlay = false; isLoading = false
-                error = "播放中断：\(reason ?? "网络或解析服务异常")"
+                if let reason {
+                    SodaDiagnostics.shared.record(
+                        category: "播放",
+                        message: "recovery exhausted: \(reason)")
+                }
+                error = "这首歌暂时放不了，换一首试试"
                 updateNowPlaying()
             }
             return
         }
         recoveryAttempts += 1
         holdStallAssertion()
+        startTask?.cancel()
         recovering = true
+        recoveryGeneration += 1
+        let token = recoveryGeneration
+        let generationAtStart = startGeneration
         isLoading = true
         let live = av?.currentTime().seconds ?? 0
         let resume = live.isFinite && live > position ? live : position
@@ -1687,28 +2089,54 @@ final class Player: ObservableObject {
             defer { self.endBackgroundAssertion(backgroundAssertion) }
             // Small backoff so a flapping network is not hammered.
             try? await Task.sleep(nanoseconds: UInt64(attempt) * 800_000_000)
-            guard self.current?.id == song.id, self.wantsPlay else {
+            // Superseded while waiting (listener switched or
+            // replayed, tier/source changed): this recovery
+            // owns nothing any more and touches nothing. The
+            // superseding start already cleared the flags.
+            guard token == self.recoveryGeneration else { return }
+            guard self.current?.id == song.id,
+                  self.startGeneration == generationAtStart else {
                 self.recovering = false
+                return
+            }
+            guard self.wantsPlay else {
+                // Paused during the backoff: a deliberate pause,
+                // not a dead song. Leave it paused, visibly.
+                self.recovering = false
+                self.isLoading = false
+                self.updateNowPlaying()
                 return
             }
             let recoveryTier = self.smartAudio
                 ? SmartAudioEngine.recoveryQuality(
                     picked: self.quality, attempt: attempt)
                 : self.quality
-            await self.start(song, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: false, fresh: true, crossOnly: useCross, qualityOverride: recoveryTier, fallbackStep: max(attempt - 1, 0))
+            await self.start(song, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: false, fresh: true, crossOnly: useCross, qualityOverride: recoveryTier, fallbackStep: max(attempt - 1, 0), recoveryToken: token, offlineWait: true)
+            // Only the owning recovery clears state and drains
+            // the queue; a superseded one returns silently
+            // because the listener's newer start is in charge.
+            guard token == self.recoveryGeneration else { return }
             self.recovering = false
-            self.lastAdvancePosition = resume; self.lastAdvanceAt = Date(); self.lastStallTickAt = Date()
-            if let pendingCross = self.pendingRecoveryCross {
-                self.pendingRecoveryCross = nil
-                // Only revive the same song: if the recovery
-                // already moved the queue on, the queued failure
-                // belongs to a song that is no longer playing.
-                let catalog = Double(song.durationMS) / 1000
+            if self.current?.id == song.id {
+                self.lastAdvancePosition = self.position
+                self.lastAdvanceAt = Date(); self.lastStallTickAt = Date()
+            }
+            if let queued = self.pendingRecovery {
+                self.pendingRecovery = nil
+                // Transfer, do not drop: the queued failure may
+                // belong to the song the listener switched to
+                // while this recovery was running. Revive it
+                // when it is still current and still broken;
+                // a song already sounding needs no recovery.
+                let catalog = Double(self.current?.durationMS ?? 0) / 1000
                 let endedEarly = catalog > 0 && catalog - self.position > 15
                     && self.duration > 0 && self.position >= self.duration - 2
-                if self.current?.id == song.id, self.wantsPlay,
-                   (self.av?.currentItem?.status == .failed || endedEarly) {
-                    self.recoverPlayback(reason: nil, cross: pendingCross)
+                let itemFailed = self.av?.currentItem?.status == .failed
+                let silent = self.wantsPlay && (self.av?.rate ?? 0) == 0
+                    && self.isLoading && !self.starting
+                if self.current?.id == queued.songID, self.wantsPlay,
+                   itemFailed || endedEarly || silent {
+                    self.recoverPlayback(reason: nil, cross: queued.cross)
                 }
             }
         }
@@ -1735,6 +2163,8 @@ final class Player: ObservableObject {
     /// file. The deck currently playing is never touched.
     private func clearPreparedNext() {
         prepareTask?.cancel(); prepareTask = nil
+        prefetchTask?.cancel(); prefetchTask = nil
+        prefetchedID = nil
         preparedNextID = nil; preparedNextItem = nil; preparedNextPlayer = nil
         preparedLoader?.invalidate(); preparedLoader = nil
         plannedNextID = nil
@@ -1816,7 +2246,8 @@ final class Player: ObservableObject {
     /// metadata only), which is exactly where the seam paused.
     private func maybePrepareNext() {
         let lead = Double(max(NativeSourceConfig.current.preresolveLeadSeconds, 120))
-        guard wantsPlay, isPlaying, !repeatOne, !sleepAfterCurrent, duration > 20,
+        guard !resolveBlockedOffline,
+              wantsPlay, isPlaying, !repeatOne, !sleepAfterCurrent, duration > 20,
               duration - position <= lead,
               duration - position > 9,
               // Staging must not starve the song playing now:
@@ -1838,9 +2269,13 @@ final class Player: ObservableObject {
             guard let self else { return }
             defer { self.prepareTask = nil }
             guard let stream = try? await resolver.resolveDetailed(song: nextSong, token: quality.rawValue) else {
-                if preparedNextID == nextSong.id { preparedNextID = nil }
-                prepareFailedID = nextSong.id
-                prepareFailedAt = Date()
+                // Only the attempt that still owns the slot may
+                // clear it or record the failure throttle.
+                if preparedNextID == nextSong.id {
+                    preparedNextID = nil
+                    prepareFailedID = nextSong.id
+                    prepareFailedAt = Date()
+                }
                 return
             }
             guard !Task.isCancelled, preparedNextID == nextSong.id,
@@ -1862,10 +2297,19 @@ final class Player: ObservableObject {
                 }
                 if let staged {
                     playURL = staged
-                    StreamCache.adopt(file: staged, songID: nextSong.id, tier: actual.rawValue)
+                    StreamCache.adopt(
+                        file: staged, songID: nextSong.id,
+                        tier: actual.rawValue,
+                        identity: Self.cacheIdentity(
+                            for: nextSong, actualTier: actual,
+                            kbps: stream.kbps))
                 }
             }
-            let made = makeItem(url: playURL, song: nextSong, tier: actual)
+            let made = makeItem(
+                url: playURL, song: nextSong, tier: actual,
+                identity: Self.cacheIdentity(
+                    for: nextSong, actualTier: actual,
+                    kbps: stream.kbps))
             let item = made.item
             await applyEQ(to: item)
             guard !Task.isCancelled, preparedNextID == nextSong.id,
@@ -1877,6 +2321,15 @@ final class Player: ObservableObject {
             let deck = AVPlayer(playerItem: item)
             deck.automaticallyWaitsToMinimizeStalling = true
             deck.volume = 0
+            // Replacing a deck releases the old one instead of
+            // leaking its loader pin and staged file.
+            if preparedLoader !== made.loader {
+                preparedLoader?.invalidate()
+            }
+            if let oldStaged = preparedFileURL, oldStaged != staged,
+               oldStaged != activeStagedFileURL {
+                try? FileManager.default.removeItem(at: oldStaged)
+            }
             preparedNextItem = item
             preparedNextPlayer = deck
             preparedQuality = actual
@@ -1884,21 +2337,6 @@ final class Player: ObservableObject {
             preparedFileURL = staged
             cleanupStagedFiles()
         }
-    }
-    /// Abort a mix without ever stranding playback: restore the
-    /// outgoing volume, and if that song already ended (or is
-    /// about to) while the mix owned the advance, start the
-    /// next song through the normal path right away.
-    private func abortMix(fromID: String, nextSong: Song) {
-        mixing = false
-        fadePlayer?.pause()
-        fadePlayer = nil
-        fadeLoader?.invalidate(); fadeLoader = nil
-        let ended = mixOldEnded || duration - position <= 1
-        mixOldEnded = false
-        applyVolume()
-        guard ended, wantsPlay, current?.id == fromID else { return }
-        Task { await start(nextSong) }
     }
     private func maybeBeginMix() {
         guard autoMix, isPlaying, wantsPlay, !repeatOne, !sleepAfterCurrent, !mixing, duration > 20,
@@ -1925,6 +2363,9 @@ final class Player: ObservableObject {
         fadeLoader = preparedLoader; preparedLoader = nil
         let stagedFile = preparedFileURL
         preparedFileURL = nil
+        mixNextSong = nextSong
+        mixNextQuality = preparedQuality
+        mixStagedFileURL = stagedFile
         mixTask = Task { @MainActor [weak self] in
             guard let self else { return }
             incoming.volume = 0
@@ -1949,8 +2390,13 @@ final class Player: ObservableObject {
             cleanupStagedFiles()
             mixing = false
             mixOldEnded = false
+            mixNextSong = nil; mixNextQuality = nil; mixStagedFileURL = nil
             current = nextSong
-            if let preparedQuality { activeQuality = preparedQuality }
+            if let preparedQuality {
+                activeQuality = preparedQuality
+                resolvedQuality = preparedQuality
+                actualKbps = nil
+            }
             preparedQuality = nil
             wantsPlay = true
             isPlaying = true
@@ -1979,6 +2425,9 @@ final class Player: ObservableObject {
         }
     }
     private var prefetchedID: String?
+    private var prefetchTask: Task<Void, Never>?
+    private var prefetchFailedID: String?
+    private var prefetchFailedAt = Date.distantPast
     /// Racing + cache: resolve the next song early (address lands
     /// in the persistent cache) and warm its first bytes, so the
     /// switch is instant.
@@ -2008,26 +2457,60 @@ final class Player: ObservableObject {
                 bufferedAheadSeconds: bufferedAhead(), quality: quality)
             : remaining <= Double(NativeSourceConfig.current.preresolveLeadSeconds)
                 && bufferedAhead() >= 15
-        guard isPlaying, duration > 0, prefetchOK,
-              let nextSong = upcomingSong(), prefetchedID != nextSong.id else { return }
+        // One warm-up per next song, shared with preparation:
+        // a song already being staged (or already warmed) is
+        // never resolved a second time for prefetch, and a
+        // failed warm-up waits before retrying instead of
+        // hammering on every observer tick.
+        guard !resolveBlockedOffline,
+              isPlaying, duration > 0, prefetchOK,
+              let nextSong = upcomingSong(), prefetchedID != nextSong.id,
+              preparedNextID != nextSong.id, prefetchTask == nil,
+              !(prefetchFailedID == nextSong.id
+                && Date().timeIntervalSince(prefetchFailedAt) < 30)
+        else { return }
         prefetchedID = nextSong.id
         let quality = quality
-        Task { [resolver] in
+        prefetchTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.prefetchTask = nil }
             guard let url = try? await resolver.resolve(song: nextSong, token: quality.rawValue),
-                  !url.isFileURL else { return }
+                  !url.isFileURL else {
+                if self.prefetchedID == nextSong.id {
+                    self.prefetchedID = nil
+                    self.prefetchFailedID = nextSong.id
+                    self.prefetchFailedAt = Date()
+                }
+                return
+            }
             var req = URLRequest(url: url, timeoutInterval: 10)
             req.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
             // Hard byte cap while streaming: a server that ignores
             // Range would otherwise send the whole lossless file
             // and starve the song that is actually playing.
-            guard let (bytes, _) = try? await URLSession.shared.bytes(for: req) else { return }
+            guard let (bytes, _) = try? await URLSession.shared.bytes(for: req) else {
+                if self.prefetchedID == nextSong.id {
+                    self.prefetchedID = nil
+                    self.prefetchFailedID = nextSong.id
+                    self.prefetchFailedAt = Date()
+                }
+                return
+            }
             var received = 0
             do {
                 for try await _ in bytes {
+                    if Task.isCancelled { return }
                     received += 1
                     if received >= 262_144 { break }
                 }
-            } catch { return }
+            } catch {
+                if self.prefetchedID == nextSong.id {
+                    self.prefetchedID = nil
+                    self.prefetchFailedID = nextSong.id
+                    self.prefetchFailedAt = Date()
+                }
+                return
+            }
         }
     }
     private func cancelMix(advanceIfEnded: Bool = true) {
@@ -2037,9 +2520,35 @@ final class Player: ObservableObject {
         guard mixing else { return }
         mixTask?.cancel()
         mixTask = nil
-        fadePlayer?.pause()
+        // Hand the incoming deck back to the prepared slot
+        // instead of discarding the staged next song: the
+        // plain seam advance then reuses it. It rewinds first,
+        // because the fade already played its opening.
+        if let incoming = fadePlayer, let nextSong = mixNextSong,
+           nextSong.id != current?.id, preparedNextPlayer == nil,
+           incoming.currentItem?.status != .failed {
+            incoming.pause()
+            incoming.volume = 0
+            incoming.seek(to: .zero)
+            preparedNextID = nextSong.id
+            preparedNextItem = incoming.currentItem
+            preparedNextPlayer = incoming
+            preparedQuality = mixNextQuality
+            preparedLoader = fadeLoader
+            preparedFileURL = mixStagedFileURL
+            plannedNextID = nextSong.id
+        } else {
+            fadePlayer?.pause()
+            fadeLoader?.invalidate()
+            if let staged = mixStagedFileURL,
+               staged != activeStagedFileURL,
+               staged != preparedFileURL {
+                try? FileManager.default.removeItem(at: staged)
+            }
+        }
         fadePlayer = nil
-        fadeLoader?.invalidate(); fadeLoader = nil
+        fadeLoader = nil
+        mixNextSong = nil; mixNextQuality = nil; mixStagedFileURL = nil
         mixing = false
         applyVolume()
         // The outgoing song already finished under the fade and
@@ -2053,21 +2562,34 @@ final class Player: ObservableObject {
     func toggle() {
         seekTask?.cancel(); seekTask = nil
         guard let av else {
-            if let current {
+            if starting {
+                // Resolving with no deck yet: toggle is intent
+                // for the install, not a second start.
+                wantsPlay.toggle()
+                isPlaying = false
+                updateNowPlaying()
+            } else if let current {
                 let resume = position
-                Task { await start(current, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: lyrics.lines.isEmpty) }
+                launchStart(current, resumeAt: resume, autoplay: true, countPlay: false, loadLyrics: lyrics.lines.isEmpty)
             }
             return
         }
         if wantsPlay {
-            cancelMix(advanceIfEnded: false); av.pause(); isPlaying = false; wantsPlay = false; isLoading = false
+            cancelMix(advanceIfEnded: false); av.pause(); isPlaying = false; wantsPlay = false
+            // While a start is resolving, pause is an intent
+            // the install must honour, not a state it may
+            // overwrite; the spinner stays until it lands.
+            if !starting { isLoading = false }
             endStallAssertion()
-            let now = av.currentTime().seconds
-            if now.isFinite { position = now }
+            if !starting {
+                let now = av.currentTime().seconds
+                if now.isFinite { position = now }
+            }
         } else {
-            recoverAudio(); isPlaying = true; wantsPlay = true
+            recoverAudio(); wantsPlay = true
+            isPlaying = !starting && interruptionBeganAt == nil
             lastAdvancePosition = position; lastAdvanceAt = Date(); lastStallTickAt = Date()
-            playAtRate(); holdStallAssertion()
+            if !starting { playAtRate(); holdStallAssertion() }
         }
         positionStamp = Date(); lastPositionPublish = position
         refreshActiveLyric(at: position)
@@ -2075,12 +2597,21 @@ final class Player: ObservableObject {
         updateNowPlaying()
     }
     func seek(_ rawSeconds: Double) {
+        guard current != nil, rawSeconds.isFinite else { return }
         cancelMix(advanceIfEnded: false)
         mixAttemptedFromID = nil
         let ceiling = duration > 1 ? duration - 0.5 : rawSeconds
         let seconds = min(max(rawSeconds, 0), max(ceiling, 0))
-        av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
-        if wantsPlay { playAtRate(); holdStallAssertion() }
+        if starting {
+            // The deck on screen is still the previous song;
+            // seeking it would move the wrong song and the
+            // install would then overwrite this seek. Record
+            // it for the installing start instead.
+            pendingSeek = (startGeneration, seconds)
+        } else {
+            av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+            if wantsPlay { playAtRate(); holdStallAssertion() }
+        }
         lastAdvancePosition = seconds; lastAdvanceAt = Date()
         position = seconds; positionStamp = Date(); lastPositionPublish = seconds
         refreshActiveLyric(at: seconds)
@@ -2101,13 +2632,13 @@ final class Player: ObservableObject {
             updateNowPlaying(); savePlaybackPosition(force: true)
             return
         }
-        if auto && repeatOne { Task { await start(current, autoplay: true) }; return }
+        if auto && repeatOne { launchStart(current, autoplay: true, offlineWait: true); return }
         // Advance to the planned song: in shuffle the prepared
         // deck was armed for that pick, and re-rolling here
         // threw it away and resolved fresh at the seam.
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
         let nextSong = upcomingSong() ?? queue[(idx + 1) % queue.count]
-        Task { await start(nextSong, autoplay: auto || wantsPlay) }
+        launchStart(nextSong, autoplay: auto || wantsPlay, offlineWait: auto)
     }
     func previous() {
         guard let current, !queue.isEmpty else { return }
@@ -2122,13 +2653,13 @@ final class Player: ObservableObject {
             }
             if let last = shuffleHistory.last,
                let heard = queue.first(where: { $0.id == last }) {
-                Task { await start(heard, autoplay: wantsPlay) }
+                launchStart(heard, autoplay: wantsPlay)
                 return
             }
         }
         let idx = queue.firstIndex { $0.id == current.id } ?? 0
         let prevSong = queue[(idx - 1 + queue.count) % queue.count]
-        Task { await start(prevSong, autoplay: wantsPlay) }
+        launchStart(prevSong, autoplay: wantsPlay)
     }
     private func recoverAudio() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
@@ -2289,7 +2820,7 @@ final class Player: ObservableObject {
         c.stopCommand.isEnabled = true
         c.stopCommand.addTarget { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.isPlaying else { return }
+                guard let self, self.wantsPlay else { return }
                 self.toggle(); self.seek(0)
             }
             return .success
@@ -2386,6 +2917,71 @@ final class Player: ObservableObject {
     /// Songs currently downloading, for the downloads page list.
     @Published var downloadSongs: [String: Song] = [:]
 
+    /// Actual tier each finished download arrived at, keyed by
+    /// song id, with the measured bitrate when the route
+    /// reported one and the exact-entry fingerprint it was
+    /// fetched for. The library record has no quality field,
+    /// so the player keeps this record (persisted) and the
+    /// downloads UI reads it from here: a download that
+    /// stepped down a tier is never displayed at the tier
+    /// that was merely requested.
+    struct DownloadRecord: Codable, Equatable {
+        var tier: String
+        var kbps: Int?
+        var fingerprint: String
+        var configVersion: Int
+    }
+    @Published private(set) var downloadRecords: [String: DownloadRecord] = {
+        guard let data = UserDefaults.standard.data(
+                forKey: "soda.downloadRecords.v1"),
+              let decoded = try? JSONDecoder().decode(
+                [String: DownloadRecord].self, from: data)
+        else { return [:] }
+        return decoded
+    }()
+
+    /// Recorded actual tier for a downloaded song, only when
+    /// the record still names this exact entry.
+    /// Deleting a download also drops its quality record so a
+    /// later re-download never shows the old file's tier.
+    static func clearDownloadRecord(songID: String) {
+        let key = "soda.downloadRecords.v1"
+        guard let data = UserDefaults.standard.data(forKey: key),
+              var records = try? JSONDecoder().decode(
+                  [String: DownloadRecord].self, from: data)
+        else { return }
+        records.removeValue(forKey: songID)
+        if let encoded = try? JSONEncoder().encode(records) {
+            UserDefaults.standard.set(encoded, forKey: key)
+        }
+    }
+
+    func downloadedQuality(for song: Song) -> Quality? {
+        guard let record = downloadRecords[song.id],
+              record.fingerprint == Self.statsIdentityKey(for: song)
+        else { return nil }
+        return Quality(rawValue: record.tier)
+    }
+    /// Measured bitrate recorded at download time; nil means
+    /// unknown and no number should be shown.
+    func downloadedKbps(for song: Song) -> Int? {
+        guard downloadedQuality(for: song) != nil,
+              let kbps = downloadRecords[song.id]?.kbps, kbps > 0
+        else { return nil }
+        return kbps
+    }
+    private func recordDownload(song: Song, tier: Quality, kbps: Int?) {
+        downloadRecords[song.id] = DownloadRecord(
+            tier: tier.rawValue,
+            kbps: (kbps ?? 0) > 0 ? kbps : nil,
+            fingerprint: Self.statsIdentityKey(for: song),
+            configVersion: NativeSourceConfig.current.version)
+        if let data = try? JSONEncoder().encode(downloadRecords) {
+            UserDefaults.standard.set(
+                data, forKey: "soda.downloadRecords.v1")
+        }
+    }
+
     private var downloadTasks: [String: Task<Song, Error>] = [:]
     func download(_ song: Song) async throws -> Song {
         if let running = downloadTasks[song.id] { return try await running.value }
@@ -2399,6 +2995,11 @@ final class Player: ObservableObject {
         downloadSongs[song.id] = song
         defer { downloadProgress[song.id] = nil; downloadSongs[song.id] = nil }
         if song.hasLocalFile { return song }
+        if resolveBlockedOffline {
+            throw SodaError.message(offlineModeOn
+                ? "离线模式下不能下载新歌"
+                : "当前没有网络，暂时不能下载")
+        }
         // Same routes as playback, in order: the chosen download
         // tier fresh (never a cached playback address that may
         // have expired), then each lower tier, then the strict
@@ -2409,26 +3010,55 @@ final class Player: ObservableObject {
         var reasons: [String] = []
         for tier in tiers[startTier...] {
             do {
-                let url = try await resolver.resolve(
+                let stream = try await resolver.resolveDetailed(
                     song: song, token: tier.rawValue, fresh: true)
-                return try await fetchDownload(song, from: url)
+                let actual = Quality(rawValue: stream.actualToken) ?? tier
+                let saved = try await fetchDownload(song, from: stream.url)
+                // Write back the tier that actually arrived,
+                // not the tier that was asked for.
+                recordDownload(song: saved, tier: actual,
+                               kbps: stream.kbps)
+                return saved
             } catch {
                 reasons.append("\(tier.name)：\(error.localizedDescription)")
             }
         }
         do {
-            let url = try await resolver.resolveCross(
+            let stream = try await resolver.resolveCrossDetailed(
                 song: song, token: Quality.high.rawValue)
-            return try await fetchDownload(song, from: url)
+            let actual = Quality(rawValue: stream.actualToken) ?? .high
+            let saved = try await fetchDownload(song, from: stream.url)
+            recordDownload(song: saved, tier: actual, kbps: stream.kbps)
+            return saved
         } catch {
-            reasons.append("同歌兜底：\(error.localizedDescription)")
+            reasons.append("same-song: \(error.localizedDescription)")
         }
-        throw SodaError.message(
-            "下载失败，已试\(reasons.count)条线路。\(reasons.last ?? "")")
+        // Detail (sanitized) to diagnostics only; the listener
+        // gets a plain sentence.
+        SodaDiagnostics.shared.record(
+            category: "下载",
+            message: "download failed: \(reasons.last ?? "")")
+        throw SodaError.message("这首歌暂时下载不了，换个时间再试")
     }
 
     private func fetchDownload(_ song: Song, from url: URL) async throws -> Song {
         if url.isFileURL { return song }
+        // Destination identity captured before the transfer so
+        // the landing step can tell whether a newer finished
+        // copy replaced it meanwhile.
+        let downloadDir = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Downloads", isDirectory: true)
+        let allowedExt = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
+        let destExt = allowedExt.contains(url.pathExtension.lowercased())
+            ? url.pathExtension.lowercased() : "mp3"
+        let handlePart = song.handle.components(
+            separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }.joined(separator: "-")
+        let destURL = downloadDir.appendingPathComponent(
+            "\(song.platform.rawValue)-\(handlePart.isEmpty ? UUID().uuidString : handlePart).\(destExt)")
+        let destModifiedAtStart = (try? FileManager.default
+            .attributesOfItem(atPath: destURL.path))?[.modificationDate] as? Date
         var request = URLRequest(url: url.httpsUpgraded, timeoutInterval: 120)
         request.setValue(
             "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
@@ -2457,7 +3087,7 @@ final class Player: ObservableObject {
                         continuation.resume(returning: (keep, response))
                     } catch { continuation.resume(throwing: error) }
                 } else {
-                    continuation.resume(throwing: SodaError.message("下载失败"))
+                    continuation.resume(throwing: SodaError.message("下载没有完成，请重试"))
                 }
             }
             let observation = task.progress.observe(\.fractionCompleted) { progress, _ in
@@ -2488,7 +3118,10 @@ final class Player: ObservableObject {
         }
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
             try? FileManager.default.removeItem(at: tmp)
-            throw SodaError.message("下载地址返回 \(http.statusCode)")
+            SodaDiagnostics.shared.record(
+                category: "下载",
+                message: "download http \(http.statusCode)")
+            throw SodaError.message("这首歌暂时下载不了，换个时间再试")
         }
         let bytes = (try? FileManager.default.attributesOfItem(
             atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -2499,20 +3132,25 @@ final class Player: ObservableObject {
             : 300_000
         guard bytes >= minimum else {
             try? FileManager.default.removeItem(at: tmp)
-            throw SodaError.message(
-                "只拿到 \(bytes / 1024)KB，像是试听片段或错误页")
+            SodaDiagnostics.shared.record(
+                category: "下载",
+                message: "download too short: \(bytes) bytes")
+            throw SodaError.message("拿到的不是完整歌曲，已取消这次下载")
         }
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Downloads", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let allowed = Set(["mp3", "flac", "m4a", "aac", "ogg", "wav", "ape"])
-        let ext = allowed.contains(url.pathExtension.lowercased())
-            ? url.pathExtension.lowercased() : "mp3"
-        let safeHandle = song.handle.components(
-            separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }.joined(separator: "-")
-        let dest = dir.appendingPathComponent(
-            "\(song.platform.rawValue)-\(safeHandle.isEmpty ? UUID().uuidString : safeHandle).\(ext)")
+        try FileManager.default.createDirectory(
+            at: downloadDir, withIntermediateDirectories: true)
+        let dest = destURL
+        // Compare before deleting: a destination rewritten
+        // since this download began (a newer finished copy)
+        // is not overwritten by the older arrival.
+        let modifiedNow = (try? FileManager.default
+            .attributesOfItem(atPath: dest.path))?[.modificationDate] as? Date
+        if modifiedNow != destModifiedAtStart, modifiedNow != nil {
+            try? FileManager.default.removeItem(at: tmp)
+            var existing = song
+            existing.localFile = dest.lastPathComponent
+            return existing
+        }
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
         var saved = song; saved.localFile = dest.lastPathComponent

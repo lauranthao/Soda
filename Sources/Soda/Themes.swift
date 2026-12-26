@@ -185,6 +185,18 @@ struct SodaPalette: Equatable, Identifiable {
             against: [backgroundRGB, cardRGB, selectedRGB])
     }
     var accentText: Color { accentTextRGB.color }
+    /// Semantic colours, deepened/lightened per scheme so
+    /// small text clears 4.5:1 on page and card in every
+    /// theme; red stays reserved for destructive / error.
+    var dangerRGB: SodaRGB {
+        SodaRGB(hex: isDark ? "FF9D94" : "B3261E")
+    }
+    var danger: Color { dangerRGB.color }
+    var onDanger: Color { dangerRGB.bestForeground.color }
+    var successRGB: SodaRGB {
+        SodaRGB(hex: isDark ? "7BD88F" : "1B6B3A")
+    }
+    var success: Color { successRGB.color }
     var accentLight: Color {
         accentRGB.mixed(with: .white, amount: 0.28).color
     }
@@ -220,7 +232,7 @@ enum SodaThemes {
     static let cream = SodaPalette(
         id: "cream", name: "奶油汽水", isDark: false,
         background: "F6F5F1", card: "FFFFFF", accent: "D94B43",
-        text: "1D1B19", secondary: "7A756E")
+        text: "1D1B19", secondary: "716D66")
     static let vinyl = SodaPalette(
         id: "vinyl", name: "午夜黑胶", isDark: true,
         background: "101113", card: "1E1E20", accent: "F06A60",
@@ -229,84 +241,84 @@ enum SodaThemes {
         SodaTheme(id: "cream", name: "奶油汽水",
                   light: SodaPalette(id: "cream", name: "奶油汽水", isDark: false,
             background: "F6F5F1", card: "FFFFFF", accent: "D94B43",
-            text: "1D1B19", secondary: "7A756E"),
+            text: "1D1B19", secondary: "716D66"),
                   dark: SodaPalette(id: "cream", name: "奶油汽水", isDark: true,
             background: "171212", card: "261C1C", accent: "F06A60",
             text: "F7EDEA", secondary: "B8A49E")),
         SodaTheme(id: "vinyl", name: "午夜黑胶",
                   light: SodaPalette(id: "vinyl", name: "午夜黑胶", isDark: false,
             background: "F2F2F0", card: "FFFFFF", accent: "D94B43",
-            text: "171717", secondary: "6E6E73"),
+            text: "171717", secondary: "6C6C71"),
                   dark: SodaPalette(id: "vinyl", name: "午夜黑胶", isDark: true,
             background: "101113", card: "1E1E20", accent: "F06A60",
             text: "F5F2EE", secondary: "A7A29B")),
         SodaTheme(id: "sea-salt", name: "海盐蓝",
                   light: SodaPalette(id: "sea-salt", name: "海盐蓝", isDark: false,
             background: "ECF4F7", card: "FFFFFF", accent: "0E7FA8",
-            text: "16242B", secondary: "637983"),
+            text: "16242B", secondary: "5B6F79"),
                   dark: SodaPalette(id: "sea-salt", name: "海盐蓝", isDark: true,
             background: "0B1B23", card: "152A35", accent: "3FB3D9",
             text: "E8F3F7", secondary: "9DB8C2")),
         SodaTheme(id: "sakura", name: "樱花粉",
                   light: SodaPalette(id: "sakura", name: "樱花粉", isDark: false,
             background: "FEF2F4", card: "FFFFFF", accent: "E75480",
-            text: "2B1A20", secondary: "8A6B74"),
+            text: "2B1A20", secondary: "83666E"),
                   dark: SodaPalette(id: "sakura", name: "樱花粉", isDark: true,
             background: "1E1216", card: "2E1C23", accent: "F2789C",
             text: "FBEDEF", secondary: "C4A3AE")),
         SodaTheme(id: "mint", name: "薄荷绿",
                   light: SodaPalette(id: "mint", name: "薄荷绿", isDark: false,
             background: "EEF8F0", card: "FFFFFF", accent: "12A150",
-            text: "17251B", secondary: "64786A"),
+            text: "17251B", secondary: "607366"),
                   dark: SodaPalette(id: "mint", name: "薄荷绿", isDark: true,
             background: "0E1B13", card: "1A2B20", accent: "2FC46B",
             text: "EAF6EE", secondary: "A3BCA9")),
         SodaTheme(id: "amber", name: "落日琥珀",
                   light: SodaPalette(id: "amber", name: "落日琥珀", isDark: false,
             background: "FBF1E4", card: "FFFFFF", accent: "D97706",
-            text: "33200E", secondary: "8A6D4F"),
+            text: "33200E", secondary: "82664A"),
                   dark: SodaPalette(id: "amber", name: "落日琥珀", isDark: true,
             background: "181310", card: "2A211A", accent: "F08C1E",
             text: "F7EFE6", secondary: "B3A08E")),
         SodaTheme(id: "pure-white", name: "纯白极简",
                   light: SodaPalette(id: "pure-white", name: "纯白极简", isDark: false,
             background: "FFFFFF", card: "F2F2F4", accent: "111111",
-            text: "111111", secondary: "76767C"),
+            text: "111111", secondary: "6B6B71"),
                   dark: SodaPalette(id: "pure-white", name: "纯白极简", isDark: true,
             background: "000000", card: "1C1C1E", accent: "FFFFFF",
             text: "FFFFFF", secondary: "A1A1A6")),
         SodaTheme(id: "deep-sea", name: "深海夜蓝",
                   light: SodaPalette(id: "deep-sea", name: "深海夜蓝", isDark: false,
             background: "EAF2FA", card: "FFFFFF", accent: "0B76B7",
-            text: "10233A", secondary: "5F748C"),
+            text: "10233A", secondary: "596D84"),
                   dark: SodaPalette(id: "deep-sea", name: "深海夜蓝", isDark: true,
             background: "081325", card: "14263E", accent: "35A7E8",
             text: "EDF4FB", secondary: "93A9BF")),
         SodaTheme(id: "milk-tea", name: "奶茶棕",
                   light: SodaPalette(id: "milk-tea", name: "奶茶棕", isDark: false,
             background: "FAF3EB", card: "FFFFFF", accent: "A9713F",
-            text: "2E2118", secondary: "8A7663"),
+            text: "2E2118", secondary: "7C6A59"),
                   dark: SodaPalette(id: "milk-tea", name: "奶茶棕", isDark: true,
             background: "1D150F", card: "2C2016", accent: "D29A5B",
             text: "F6EBDD", secondary: "BFA78D")),
         SodaTheme(id: "lime", name: "青柠汽水",
                   light: SodaPalette(id: "lime", name: "青柠汽水", isDark: false,
             background: "F2F9DC", card: "FFFFFF", accent: "6FA800",
-            text: "222B12", secondary: "75825C"),
+            text: "222B12", secondary: "677251"),
                   dark: SodaPalette(id: "lime", name: "青柠汽水", isDark: true,
             background: "161D0C", card: "232E15", accent: "A8D93A",
             text: "F0F7DC", secondary: "B3C08F")),
         SodaTheme(id: "coral", name: "珊瑚橙",
                   light: SodaPalette(id: "coral", name: "珊瑚橙", isDark: false,
             background: "FFF2EC", card: "FFFFFF", accent: "F06423",
-            text: "2E1B12", secondary: "8F7163"),
+            text: "2E1B12", secondary: "84685B"),
                   dark: SodaPalette(id: "coral", name: "珊瑚橙", isDark: true,
             background: "201310", card: "2F1E18", accent: "FF8552",
             text: "FDEEE6", secondary: "C9A894")),
         SodaTheme(id: "graphite-gold", name: "石墨金",
                   light: SodaPalette(id: "graphite-gold", name: "石墨金", isDark: false,
             background: "F4F1EA", card: "FFFFFF", accent: "A87B14",
-            text: "24221E", secondary: "767065"),
+            text: "24221E", secondary: "706A60"),
                   dark: SodaPalette(id: "graphite-gold", name: "石墨金", isDark: true,
             background: "1C1C1E", card: "2A292E", accent: "D9A62E",
             text: "F5F1E8", secondary: "A79E8F")),
@@ -351,13 +363,17 @@ enum SodaThemes {
                                     amount: cardStep)
         }
         // Secondary text starts halfway to the text colour and
-        // moves closer until it clears 4.5:1 on both grounds.
+        // moves closer until it clears the same 4.65:1 margin
+        // the built-in light palettes hold on both grounds.
+        // On a mid-tone ground the text colour itself may cap
+        // below that; the loop then lands on the text colour,
+        // which still clears 4.5:1.
         var secondaryAmount = 0.52
         var secondary = background.mixed(with: text, amount: secondaryAmount)
-        while (secondary.contrastRatio(with: background) < 4.5
-               || secondary.contrastRatio(with: card) < 4.5),
+        while (secondary.contrastRatio(with: background) < 4.65
+               || secondary.contrastRatio(with: card) < 4.65),
               secondaryAmount < 1 {
-            secondaryAmount += 0.06
+            secondaryAmount += 0.03
             secondary = background.mixed(with: text,
                                          amount: min(secondaryAmount, 1))
         }

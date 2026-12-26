@@ -220,7 +220,19 @@ struct CarModeView: View {
     }
     private var carQueue: some View {
         NavigationStack {
-            List(player.queue) { song in
+            List {
+                Section {
+                    PageTitleHeader(title: "播放队列")
+                        .listRowSeparator(.hidden)
+                }
+                .listRowBackground(Color.clear)
+                if player.queue.isEmpty {
+                    SodaEmptyState(title: "队列是空的", icon: "list.bullet",
+                                   message: "播一首歌，待播的歌会出现在这里。")
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
+                ForEach(player.queue) { song in
                 Button {
                     if player.current?.id == song.id {
                         player.toggle()
@@ -236,10 +248,10 @@ struct CarModeView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(song.name)
                                 .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(player.current?.id == song.id ? sodaColor : .primary)
+                                .foregroundStyle(player.current?.id == song.id ? sodaAccentText : sodaPalette.text)
                                 .lineLimit(1)
                             Text(song.artist).font(.system(size: 16))
-                                .foregroundStyle(.secondary).lineLimit(1)
+                                .foregroundStyle(sodaPalette.secondary).lineLimit(1)
                         }
                         Spacer()
                         if player.current?.id == song.id {
@@ -249,11 +261,12 @@ struct CarModeView: View {
                     .frame(minHeight: 72).contentShape(Rectangle())
                 }
                 .listRowBackground(Color.clear)
+                }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .navigationTitle("播放队列")
-            .navigationBarTitleDisplayMode(.inline)
+            .themeBackground()
+            .floatingDetailBar(isDark: sodaPalette.isDark)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { showQueue = false }
@@ -382,6 +395,8 @@ struct LyricPosterView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 16) {
+                PageTitleHeader(title: "歌词海报")
+                    .padding(.horizontal, SodaLayout.inset)
                 GeometryReader { geo in
                     let width = SodaLayout.posterWidth(forContainerWidth: geo.size.width)
                     poster
@@ -393,12 +408,12 @@ struct LyricPosterView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .shadow(radius: 16, y: 6)
                 if lines.isEmpty {
-                    Text("这首歌还没有歌词").foregroundStyle(.secondary)
+                    Text("这首歌还没有歌词").foregroundStyle(sodaPalette.secondary)
                 } else {
                     List(lines, id: \.self) { line in
                         Button { selected = line } label: {
                             HStack {
-                                Text(line).foregroundStyle(.primary).lineLimit(2)
+                                Text(line).foregroundStyle(sodaPalette.text).lineLimit(2)
                                 Spacer()
                                 if selected == line {
                                     Image(systemName: "checkmark").foregroundStyle(sodaColor)
@@ -419,8 +434,8 @@ struct LyricPosterView: View {
                 }
             }
             .padding(.top, 12)
-            .navigationTitle("歌词海报")
-            .navigationBarTitleDisplayMode(.inline)
+            .themeBackground()
+            .floatingDetailBar(isDark: sodaPalette.isDark)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
@@ -509,21 +524,26 @@ struct OfflineView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if library.downloads.isEmpty {
+                if library.downloads.filter(\.hasLocalFile).isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "wifi.slash").font(.system(size: 40))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(sodaPalette.secondary)
                         Text("离线模式").font(.headline)
-                        Text("还没有已下载的歌曲，联网后下载就能离线听。")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                        Text(library.downloads.isEmpty ? "还没有已下载的歌曲，联网后下载就能离线听。" : "已下载的文件不在了，联网后重新下载就能离线听。")
+                            .font(.subheadline).foregroundStyle(sodaPalette.secondary)
                             .multilineTextAlignment(.center)
                     }
                     .padding(32)
                 } else {
                     List {
                         Section {
+                            PageTitleHeader(title: "离线")
+                                .listRowSeparator(.hidden)
+                        }
+                        .listRowBackground(Color.clear)
+                        Section {
                             Label("离线模式，只显示已下载", systemImage: "wifi.slash")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(sodaPalette.secondary)
                         }
                         .listRowBackground(Color.clear)
                         Section("已下载") {
@@ -541,7 +561,7 @@ struct OfflineView: View {
                 }
             }
             .themeBackground()
-            .navigationTitle("离线")
+            .floatingDetailBar(isDark: sodaPalette.isDark)
         }
     }
 }
@@ -567,7 +587,7 @@ enum RingtoneTrim {
 /// and export it as an .m4r into Documents/铃声 (visible in the
 /// Files app) with a share sheet. iOS gives no app a way to set
 /// the system ringtone directly, so the sheet says plainly that
-/// the file goes through GarageBand or a computer.
+/// the file goes through a computer.
 struct RingtoneView: View {
     @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
@@ -590,6 +610,11 @@ struct RingtoneView: View {
         NavigationStack {
             Form {
                 Section {
+                    PageTitleHeader(title: "截取铃声")
+                        .listRowSeparator(.hidden)
+                }
+                .listRowBackground(Color.clear)
+                Section {
                     if let song = player.current {
                         HStack(spacing: 12) {
                             CoverImage(cover: song.cover, large: false)
@@ -598,7 +623,7 @@ struct RingtoneView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(song.name).lineLimit(1)
                                 Text(song.artist).font(.subheadline)
-                                    .foregroundStyle(.secondary).lineLimit(1)
+                                    .foregroundStyle(sodaPalette.secondary).lineLimit(1)
                             }
                         }
                     }
@@ -610,7 +635,7 @@ struct RingtoneView: View {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text("正在找这首歌的本地文件…")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(sodaPalette.secondary)
                         }
                     }
                     .themeCardRow()
@@ -633,7 +658,7 @@ struct RingtoneView: View {
                         .disabled(isDownloading || player.current == nil)
                         if let failureMessage {
                             Label(failureMessage, systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption).foregroundStyle(.red)
+                                .font(.caption).foregroundStyle(sodaPalette.danger)
                         }
                     }
                     .themeCardRow()
@@ -653,13 +678,13 @@ struct RingtoneView: View {
                             Spacer()
                             Text("\(Self.timeText(start)) – \(Self.timeText(start + length))")
                                 .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(sodaPalette.secondary)
                         }
-                        .tint(Color.primary)
+                        .tint(sodaPalette.text)
                     } header: {
                         Text("截取范围")
                     } footer: {
-                        Text("铃声最长 40 秒。导出后存到文件 App 的「铃声」文件夹；iOS 不能直接设置铃声，需要用 GarageBand 或电脑把文件导入为铃声。")
+                        Text("铃声最长 40 秒。导出后存到文件 App 的「铃声」文件夹；iOS 不能直接设置铃声，需要借助电脑把文件导入为铃声。")
                     }
                     .themeCardRow()
 
@@ -668,9 +693,9 @@ struct RingtoneView: View {
                             ShareLink(item: exportedURL) {
                                 Label("分享铃声文件", systemImage: "square.and.arrow.up")
                             }
-                            .tint(Color.primary)
+                            .tint(sodaPalette.text)
                             Text("已保存：文件 App → 铃声 → \(exportedURL.lastPathComponent)")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(sodaPalette.secondary)
                         } else {
                             Button {
                                 Task { await export() }
@@ -684,12 +709,12 @@ struct RingtoneView: View {
                                     Label("导出铃声", systemImage: "bell.fill")
                                 }
                             }
-                            .tint(Color.primary)
+                            .tint(sodaPalette.text)
                             .disabled(isExporting)
                         }
                         if let failureMessage {
                             Label(failureMessage, systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption).foregroundStyle(.red)
+                                .font(.caption).foregroundStyle(sodaPalette.danger)
                         }
                     }
                     .themeCardRow()
@@ -697,11 +722,10 @@ struct RingtoneView: View {
             }
             .scrollContentBackground(.hidden)
             .themeBackground()
-            .navigationTitle("截取铃声")
-            .navigationBarTitleDisplayMode(.inline)
+            .floatingDetailBar(isDark: sodaPalette.isDark)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }.tint(Color.primary)
+                    Button("完成") { dismiss() }.tint(sodaPalette.text)
                 }
             }
             .task { await loadSource() }
@@ -718,7 +742,7 @@ struct RingtoneView: View {
                 Text(title)
                 Spacer()
                 Text(label).font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(sodaPalette.secondary)
             }
             Slider(value: value, in: range).tint(sodaMuted)
         }
@@ -780,7 +804,7 @@ struct RingtoneView: View {
                 await loadDuration()
             }
         } catch {
-            failureMessage = "下载失败：\(error.localizedDescription)"
+            failureMessage = sodaHumanMessage(error, fallback: "下载失败，检查网络后重试。")
         }
     }
 
@@ -802,7 +826,7 @@ struct RingtoneView: View {
                 stopPreview()
             }
         } catch {
-            failureMessage = "试听失败：\(error.localizedDescription)"
+            failureMessage = sodaHumanMessage(error, fallback: "试听失败，再点一次试试。")
         }
     }
 
@@ -858,10 +882,10 @@ struct RingtoneView: View {
                 exportedURL = destination
             } else {
                 try? FileManager.default.removeItem(at: destination)
-                failureMessage = "导出失败：\(session.error?.localizedDescription ?? "未知错误")"
+                failureMessage = "导出失败，换个截取范围再试。"
             }
         } catch {
-            failureMessage = "导出失败：\(error.localizedDescription)"
+            failureMessage = sodaHumanMessage(error, fallback: "导出失败，换个截取范围再试。")
         }
     }
 }

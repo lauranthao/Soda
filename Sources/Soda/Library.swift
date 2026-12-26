@@ -2,6 +2,15 @@ import Foundation
 import UserNotifications
 import CryptoKit
 
+/// Decodes to nil instead of failing the whole array when a
+/// single stored record no longer matches the current shape.
+private struct Lossy<Value: Decodable>: Decodable {
+    var value: Value?
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+}
+
 @MainActor
 final class Library: ObservableObject {
     static let shared = Library()
@@ -23,6 +32,10 @@ final class Library: ObservableObject {
     @Published var favouriteAlbums: [AlbumHit] = []
     @Published var saveError: String?
     private var todayKey: String = ""
+    /// Set when the library was recovered from the backup file:
+    /// the next save must not copy the corrupt main file over
+    /// the good backup before writing.
+    private var preserveBackupOnce = false
 
     private var file: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -50,10 +63,16 @@ final class Library: ObservableObject {
         }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            liked = try c.decodeIfPresent([Song].self, forKey: .liked) ?? []
-            playlists = try c.decodeIfPresent([Playlist].self, forKey: .playlists) ?? []
-            recent = try c.decodeIfPresent([Song].self, forKey: .recent) ?? []
-            downloads = try c.decodeIfPresent([Song].self, forKey: .downloads) ?? []
+            // Item by item: one record an upgrade cannot read
+            // drops that record, not the whole library.
+            liked = try c.decodeIfPresent([Lossy<Song>].self, forKey: .liked)?
+                .compactMap(\.value) ?? []
+            playlists = try c.decodeIfPresent([Lossy<Playlist>].self, forKey: .playlists)?
+                .compactMap(\.value) ?? []
+            recent = try c.decodeIfPresent([Lossy<Song>].self, forKey: .recent)?
+                .compactMap(\.value) ?? []
+            downloads = try c.decodeIfPresent([Lossy<Song>].self, forKey: .downloads)?
+                .compactMap(\.value) ?? []
             stats = try c.decodeIfPresent([PlayStat].self, forKey: .stats)
             todayPlays = try c.decodeIfPresent(Int.self, forKey: .todayPlays)
             todayKey = try c.decodeIfPresent(String.self, forKey: .todayKey)
@@ -79,6 +98,7 @@ final class Library: ObservableObject {
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
             playHours = s.playHours ?? [:]; playHistory = s.playHistory ?? []
             favouriteArtists = s.favouriteArtists ?? []; favouriteAlbums = s.favouriteAlbums ?? []
+            preserveBackupOnce = true
             saveError = "资料文件损坏，已从备份恢复。"
         } else {
             // Never let the next save overwrite a library that
@@ -87,21 +107,27 @@ final class Library: ObservableObject {
             let quarantine = file.deletingLastPathComponent()
                 .appendingPathComponent("soda-library-unreadable-\(stamp).json")
             try? FileManager.default.moveItem(at: file, to: quarantine)
+            saveError = "资料文件读不出来了，已原样保留在应用文件里，没有删除。"
         }
     }
-    func save() {
+    @discardableResult
+    func save() -> Bool {
         let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey, playDays: playDays, playHours: playHours, playHistory: playHistory, favouriteArtists: favouriteArtists, favouriteAlbums: favouriteAlbums)
         do {
             let data = try JSONEncoder().encode(s)
             let backup = file.appendingPathExtension("bak")
-            if FileManager.default.fileExists(atPath: file.path) {
+            if preserveBackupOnce {
+                preserveBackupOnce = false
+            } else if FileManager.default.fileExists(atPath: file.path) {
                 try? FileManager.default.removeItem(at: backup)
                 try? FileManager.default.copyItem(at: file, to: backup)
             }
             try data.write(to: file, options: .atomic)
             saveError = nil
+            return true
         } catch {
             saveError = "资料保存失败，请检查存储空间后重试。"
+            return false
         }
     }
     private var likedIDs: Set<String> = []
@@ -132,7 +158,10 @@ final class Library: ObservableObject {
                 playDays.removeValue(forKey: old)
             }
         }
-        if let i = stats.firstIndex(where: { $0.song.id == song.id }) {
+        let statKey = Player.statsIdentityKey(for: song)
+        if let i = stats.firstIndex(where: {
+            Player.statsIdentityKey(for: $0.song) == statKey
+        }) {
             stats[i].count += 1; stats[i].song = song
             stats[i].lastMS = Int(Date().timeIntervalSince1970 * 1000)
         } else {
@@ -335,6 +364,7 @@ final class Library: ObservableObject {
     func addDownload(_ song: Song) {
         let isNew = !downloads.contains { $0.id == song.id }
         downloads.removeAll { $0.id == song.id }
+        Player.clearDownloadRecord(songID: song.id)
         downloads.insert(song, at: 0); save()
         if isNew {
             SodaEventStore.shared.record(.downloadCompleted, song: song,
@@ -488,11 +518,13 @@ enum SodaBackupError: LocalizedError {
     case notSodaBackup
     case unsupportedVersion(Int)
     case damaged
+    case saveFailed
     var errorDescription: String? {
         switch self {
         case .notSodaBackup: return "这个文件不是 Soda 的歌单备份，导入不了。"
         case .unsupportedVersion(let v): return "备份文件版本是 v\(v)，比当前 Soda 支持的更新，请先更新 Soda 再导入。"
         case .damaged: return "备份文件损坏或格式不对，导入不了，现有数据没动。"
+        case .saveFailed: return "导入后保存失败，现有数据没动，检查存储空间后重试。"
         }
     }
 }
@@ -607,6 +639,16 @@ extension Library {
             PlayStat(song: clean([$0.song])[0], count: $0.count, lastMS: $0.lastMS)
         }
 
+        // Snapshot for rollback: a save failure after merging
+        // must not leave the in-memory library half-imported
+        // while the file still holds the old one.
+        let snapshot = (liked: liked, likedIDs: likedIDs,
+                        playlists: playlists, recent: recent,
+                        stats: stats,
+                        favouriteArtists: favouriteArtists,
+                        favouriteAlbums: favouriteAlbums,
+                        playDays: playDays, playHours: playHours,
+                        playHistory: playHistory)
         if strategy == .replaceCollections {
             // Liked and playlists become the backup's; recent and
             // play stats still merge below so history is not lost.
@@ -721,7 +763,16 @@ extension Library {
             SodaRadioHistoryStore.shared.mergeRestored(incoming)
         }
 
-        save()
+        guard save() else {
+            liked = snapshot.liked; likedIDs = snapshot.likedIDs
+            playlists = snapshot.playlists; recent = snapshot.recent
+            stats = snapshot.stats
+            favouriteArtists = snapshot.favouriteArtists
+            favouriteAlbums = snapshot.favouriteAlbums
+            playDays = snapshot.playDays; playHours = snapshot.playHours
+            playHistory = snapshot.playHistory
+            throw SodaBackupError.saveFailed
+        }
         return SodaImportResult(newPlaylists: newPlaylists, newSongs: newSongs,
                                 newLiked: newLiked, newStats: newStats)
     }

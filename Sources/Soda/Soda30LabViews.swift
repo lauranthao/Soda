@@ -78,8 +78,13 @@ struct SodaVisualizerView: View {
                 Image(systemName: "xmark")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(.white.opacity(0.14), in: Circle())
+                    .frame(width: SodaLayout.touchTarget,
+                           height: SodaLayout.touchTarget)
+                    .background {
+                        Circle().fill(.white.opacity(0.14))
+                            .frame(width: 40, height: 40)
+                    }
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("关闭律动工坊")
         }
@@ -116,7 +121,7 @@ struct SodaVisualizerView: View {
                         }
                         .foregroundStyle(effect == item ? sodaOnAccent : .white)
                         .padding(.horizontal, 14)
-                        .frame(minHeight: 40)
+                        .frame(minHeight: SodaLayout.touchTarget)
                         .background(effect == item
                                     ? AnyShapeStyle(sodaGradient)
                                     : AnyShapeStyle(Color.white.opacity(0.14)),
@@ -337,6 +342,7 @@ struct SodaVisualizerView: View {
 // MARK: - Shared stat rows
 
 struct Soda30BarRow: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     let value: Int
     let maxValue: Int
@@ -348,11 +354,11 @@ struct Soda30BarRow: View {
                 Text(title).font(.body.weight(.semibold)).lineLimit(1)
                 Spacer()
                 Text("\(value) \(unit)").font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(sodaPalette.secondary)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.07))
+                    Capsule().fill(sodaPalette.text.opacity(0.07))
                     Capsule().fill(sodaGradient)
                         .frame(width: max(10, geo.size.width
                                           * CGFloat(value) / CGFloat(max(maxValue, 1))))
@@ -364,20 +370,21 @@ struct Soda30BarRow: View {
 }
 
 struct Soda30StatCard: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     let value: String
     let detail: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(sodaPalette.secondary)
             Text(value).font(.title2.bold()).monospacedDigit().lineLimit(1)
                 .minimumScaleFactor(0.7)
-            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text(detail).font(.caption).foregroundStyle(sodaPalette.secondary).lineLimit(2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(SodaSpacing.lg)
-        .background(Color.primary.opacity(0.04),
+        .background(sodaPalette.text.opacity(0.04),
                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
     }
 }
@@ -385,6 +392,7 @@ struct Soda30StatCard: View {
 // MARK: - DNA
 
 struct SodaDNAView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @State private var shareURL: URL?
@@ -397,7 +405,7 @@ struct SodaDNAView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "音乐基因",
+                SodaPageHeader(title: "音乐基因",
                                subtitle: "从这台手机上的播放记录算出来，不上传。")
                 if !dna.hasData {
                     SodaEmptyState(title: "还没有听歌记录", icon: "waveform.path.ecg",
@@ -412,18 +420,17 @@ struct SodaDNAView: View {
                     }
                     hourSection
                     Text("年代分布需要歌曲的发行年份，现有记录里没有这一项，所以不显示。")
-                        .font(.caption).foregroundStyle(.tertiary)
+                        .font(.caption).foregroundStyle(sodaPalette.secondary)
                     SodaDNAExtraSection()
                     shareButton
                 }
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle("音乐基因")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .task(id: dna.totalPlays) { renderShareImage() }
     }
 
@@ -453,7 +460,7 @@ struct SodaDNAView: View {
                 }
             }
             .padding(SodaSpacing.lg)
-            .background(Color.primary.opacity(0.04),
+            .background(sodaPalette.text.opacity(0.04),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
         }
     }
@@ -466,7 +473,7 @@ struct SodaDNAView: View {
                                 ?? "时段记录刚开始积累")
             if dna.hourCounts.isEmpty {
                 Text("从现在起播放会记录时段，过几天这里就有分布了。")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(sodaPalette.secondary)
             } else {
                 HStack(alignment: .bottom, spacing: 3) {
                     ForEach(0..<24, id: \.self) { hour in
@@ -478,7 +485,7 @@ struct SodaDNAView: View {
                                 .frame(height: max(4, 72 * CGFloat(dna.hourCounts[hour] ?? 0)
                                                    / CGFloat(max(dna.hourCounts.values.max() ?? 1, 1))))
                             if hour % 6 == 0 {
-                                Text("\(hour)").font(.caption2).foregroundStyle(.tertiary)
+                                Text("\(hour)").font(.caption2).foregroundStyle(sodaPalette.secondary)
                             } else {
                                 Text(" ").font(.caption2)
                             }
@@ -521,6 +528,7 @@ struct SodaDNAView: View {
 }
 
 struct SodaDNAPosterView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let dna: SodaDNA
 
     var body: some View {
@@ -530,26 +538,27 @@ struct SodaDNAPosterView: View {
             Text("\(dna.totalPlays) 首累计播放")
                 .font(.system(size: 34, weight: .bold, design: .rounded))
             Text("听过 \(dna.distinctSongs) 首歌 · \(dna.distinctArtists) 位歌手 · 活跃 \(dna.activeDays) 天")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(sodaPalette.secondary)
             ForEach(Array(dna.topArtists.prefix(3).enumerated()), id: \.offset) { _, entry in
                 HStack {
                     Text(entry.0).font(.headline).lineLimit(1)
                     Spacer()
-                    Text("\(entry.1) 次").foregroundStyle(.secondary)
+                    Text("\(entry.1) 次").foregroundStyle(sodaPalette.secondary)
                 }
             }
             Text("探索新歌 \(Int((dna.explorationRatio * 100).rounded()))% · 重复聆听 \(Int((dna.repeatRatio * 100).rounded()))%")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(sodaPalette.secondary)
         }
         .padding(28)
         .frame(width: 360, alignment: .leading)
-        .background(Color.primary.opacity(0.04))
+        .background(sodaPalette.text.opacity(0.04))
     }
 }
 
 // MARK: - Memories
 
 struct SodaMemoriesView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
 
@@ -572,7 +581,7 @@ struct SodaMemoriesView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "音乐回忆",
+                SodaPageHeader(title: "音乐回忆",
                                subtitle: "以前听过的歌，都按真实记录找回来。")
                 if lastYear.isEmpty {
                     VStack(alignment: .leading, spacing: SodaSpacing.md) {
@@ -606,13 +615,13 @@ struct SodaMemoriesView: View {
                                         .monospacedDigit()
                                     Text(entry.artist).lineLimit(1)
                                     Spacer()
-                                    Text("\(entry.plays) 次").foregroundStyle(.secondary)
+                                    Text("\(entry.plays) 次").foregroundStyle(sodaPalette.secondary)
                                         .font(.footnote)
                                 }
                             }
                         }
                         .padding(SodaSpacing.lg)
-                        .background(Color.primary.opacity(0.04),
+                        .background(sodaPalette.text.opacity(0.04),
                                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                     }
                 }
@@ -621,14 +630,13 @@ struct SodaMemoriesView: View {
                                    message: "播几首歌、点几首喜欢，这里就会有内容。")
                 }
                 SodaMemoriesExtraSection()
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle("音乐回忆")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
     }
 
     private func songSection(title: String, subtitle: String, songs: [Song]) -> some View {
@@ -641,6 +649,7 @@ struct SodaMemoriesView: View {
 // MARK: - Music Intelligence
 
 struct SodaIntelligenceView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @State private var shareURL: URL?
@@ -664,7 +673,7 @@ struct SodaIntelligenceView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "听歌洞察",
+                SodaPageHeader(title: "听歌洞察",
                                subtitle: "按播放次数统计，记录只在这台手机上。")
                 if library.totalPlays == 0 {
                     SodaEmptyState(title: "还没有听歌记录", icon: "chart.bar.fill",
@@ -682,7 +691,7 @@ struct SodaIntelligenceView: View {
                                                 list: library.topSongs.map(\.song))
                                         Text("\(stat.count) 次")
                                             .font(.footnote.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(sodaPalette.secondary)
                                     }
                                 }
                             }
@@ -698,22 +707,21 @@ struct SodaIntelligenceView: View {
                                 }
                             }
                             .padding(SodaSpacing.lg)
-                            .background(Color.primary.opacity(0.04),
+                            .background(sodaPalette.text.opacity(0.04),
                                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                         }
                     }
                     Text("年代分布需要歌曲的发行年份，现有记录里没有这一项，所以不显示。时长按次数统计，不估算分钟数。")
-                        .font(.caption).foregroundStyle(.tertiary)
+                        .font(.caption).foregroundStyle(sodaPalette.secondary)
                     shareButton
                 }
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle("听歌洞察")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .task(id: library.totalPlays) { renderShareImage() }
     }
 
@@ -745,19 +753,19 @@ struct SodaIntelligenceView: View {
                     VStack(spacing: 4) {
                         Text(entry.plays > 0 ? "\(entry.plays)" : "")
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(sodaPalette.secondary)
                         RoundedRectangle(cornerRadius: 4)
                             .fill(AnyShapeStyle(sodaGradient))
                             .frame(height: max(4, 84 * CGFloat(entry.plays) / CGFloat(max(last14.map(\.plays).max() ?? 1, 1))))
                         Text(String(entry.day.suffix(2)))
-                            .font(.caption2).foregroundStyle(.tertiary)
+                            .font(.caption2).foregroundStyle(sodaPalette.secondary)
                     }
                     .frame(maxWidth: .infinity)
                 }
             }
             .frame(height: 124)
             .padding(SodaSpacing.lg)
-            .background(Color.primary.opacity(0.04),
+            .background(sodaPalette.text.opacity(0.04),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
         }
     }

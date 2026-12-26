@@ -1,0 +1,37 @@
+Soda
+Copyright (C) HAo Studio
+
+Soda is free software licensed under the GNU Affero General
+Public License version 3 (AGPL-3.0). The full license text is
+in the LICENSE file shipped with the source code. Additional
+license texts that apply to parts of the project history are
+in LICENSE-GPL-3.0.txt and LICENSE-LGPL-3.0.txt.
+
+iOS build
+---------
+The iOS app contains no third-party open-source components.
+It is built only with Apple system frameworks.
+
+Android / Windows build (Flutter)
+---------------------------------
+The Android and Windows apps are built with Flutter and the
+following open-source packages. Each package remains under
+its own license; the full license text for every package is
+collected in the app under Settings > About > Open-source
+licenses, and the exact resolved versions are recorded in
+flutter/pubspec.lock in the source repository.
+
+  cupertino_icons
+  http
+  crypto
+  just_audio
+  just_audio_windows
+  just_audio_background
+  file_picker
+  share_plus
+  shared_preferences
+  path_provider
+  video_player
+
+Flutter itself is a trademark of Google LLC and is licensed
+under the BSD 3-Clause License.

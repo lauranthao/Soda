@@ -599,7 +599,7 @@ struct SodaNowView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 4.0", title: "Soda Now",
+                SodaPageHeader(title: "Soda Now",
                                subtitle: "正在听什么、接下来听什么、今天听得怎么样，一眼看清。")
                 nowPlayingSection
                 todaySection

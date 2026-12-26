@@ -51,7 +51,7 @@ struct ContentView: View {
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(
-                    Color.primary.opacity(0.08),
+                    themeStore.palette.text.opacity(0.08),
                     lineWidth: SodaElevation.hairline))
                 .shadow(color: .black.opacity(
                             SodaElevation.floatingShadowOpacity),
@@ -93,6 +93,11 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active { checkClipboardShare() }
         }
+        .alert("资料保存", isPresented: Binding(
+            get: { library.saveError != nil },
+            set: { if !$0 { library.saveError = nil } })) {
+            Button("好", role: .cancel) { library.saveError = nil }
+        } message: { Text(library.saveError ?? "") }
         .alert("播放失败", isPresented: Binding(get: { player.error != nil && !showPlayer }, set: { if !$0 { player.error = nil } })) {
             Button("一键换线") { player.switchSource() }
             Button("好", role: .cancel) { player.error = nil }
@@ -139,7 +144,7 @@ struct ContentView: View {
         }
     }
 
-    /// WeChat blocks every share-page domain tried, so
+    /// Share targets block every share-page domain tried, so
     /// sharing there rides a copy code: the recipient
     /// copies the share text, opens Soda, and the code
     /// is read off the clipboard here. The pasteboard
@@ -361,11 +366,11 @@ final class CoverCache {
         for byte in key.utf8 { hash = hash &* 33 &+ UInt64(byte) }
         return dir.appendingPathComponent("\(hash).img")
     }
-    /// Cover URLs arrive small (NetEase was pinned to 400px, QQ
-    /// and Kugou to 300px) while the player/hero artwork renders
-    /// at ~1050px, so every big cover looked blurred. Rewrite to
-    /// the CDN's HD size: list rows 500px, big artwork 1200px
-    /// (QQ tops out at 800px; verified live, 1000px 404s). Old
+    /// Cover URLs arrive small (some lines pin 300-400px)
+    /// while the player/hero artwork renders at ~1050px, so
+    /// every big cover looked blurred. Rewrite to the CDN's
+    /// HD size: list rows 500px, big artwork 1200px (one line
+    /// tops out at 800px; verified live, 1000px 404s). Old
     /// stored 300px URLs upgrade here too, and the new URL is a
     /// new cache key, so no stale blurry file is ever reused.
     static func normalized(_ raw: String?, large: Bool = false, upgrade: Bool = true) -> URL? {
@@ -519,7 +524,7 @@ struct SongRow: View {
     var subtitleOverride: String? = nil
     /// Ranking rows end in an ellipsis menu (the same
     /// actions as the long-press menu) instead of the
-    /// duration and heart.
+    /// duration.
     var ellipsisMenu = false
     @State private var message: String?
     // One sheet slot for the whole row: three separate sheet
@@ -594,7 +599,7 @@ struct SongRow: View {
             Button {
                 Task {
                     do { library.addDownload(try await player.download(song)); message = "已下载" }
-                    catch { message = "下载失败：\(error.localizedDescription)" }
+                    catch { message = sodaHumanMessage(error, fallback: "下载失败，检查网络后重试。") }
                 }
             } label: { Label("下载", systemImage: "arrow.down.circle") }
         }
@@ -607,7 +612,7 @@ struct SongRow: View {
                     if player.current?.id == song.id {
                         Image(systemName: "waveform").foregroundStyle(sodaColor)
                     } else {
-                        Text("\(index)").foregroundStyle(.secondary).monospacedDigit()
+                        Text("\(index)").foregroundStyle(sodaPalette.secondary).monospacedDigit()
                     }
                 }
                 .font(.body).frame(width: 28)
@@ -625,11 +630,11 @@ struct SongRow: View {
                         if fraction >= 0 {
                             SodaProgressBar(fraction: fraction, height: 3).frame(width: 90)
                             Text("下载中 \(Int(min(max(fraction, 0), 1) * 100))%")
-                                .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                                .font(.caption2).foregroundStyle(sodaPalette.secondary).monospacedDigit()
                         } else {
                             ProgressView().controlSize(.small)
                             Text("下载中…")
-                                .font(.caption2).foregroundStyle(.secondary)
+                                .font(.caption2).foregroundStyle(sodaPalette.secondary)
                         }
                     }
                 }
@@ -645,26 +650,20 @@ struct SongRow: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(sodaPalette.secondary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("\(song.name) 的更多操作")
             } else {
-                // Apple Music row: title, a quiet liked mark,
-                // and one "more" button.
-                if library.isLiked(song) {
-                    Image(systemName: "heart.fill")
-                        .font(.caption2)
-                        .foregroundStyle(sodaColor)
-                        .accessibilityLabel("已喜欢")
-                }
+                // Title and one "more" button; liked state
+                // lives in the menu, not as a mark on the row.
                 Menu {
                     rowMenuItems
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(sodaPalette.secondary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }

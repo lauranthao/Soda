@@ -69,6 +69,12 @@ final class SodaDiagnostics: ObservableObject {
         let patterns = [
             #"https?://\S+"#,
             #"\?\S+"#,
+            // Credential-shaped key/value pairs and bearer
+            // tokens, however short the value is.
+            #"(?i)(token|cookie|authorization|password|passwd|secret|session|api[-_]?key)\s*[:=]\s*\S+"#,
+            #"(?i)bearer\s+\S+"#,
+            // Email addresses and long opaque runs.
+            #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#,
             #"[A-Za-z0-9+/=_-]{32,}"#,
         ]
         for pattern in patterns {
@@ -82,14 +88,20 @@ final class SodaDiagnostics: ObservableObject {
 }
 
 struct DiagnosticsView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @ObservedObject private var diagnostics = SodaDiagnostics.shared
     @State private var copied = false
 
     var body: some View {
         List {
             Section {
+                PageTitleHeader(title: "反馈与诊断")
+                    .listRowSeparator(.hidden)
+            }
+            .listRowBackground(Color.clear)
+            Section {
                 Text("这里只记失败类型和时间，不记播放地址、账号或搜索词。复制前已经自动隐藏敏感内容。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(sodaPalette.secondary)
                 Button {
                     UIPasteboard.general.string = diagnostics.reportText
                     copied = true
@@ -109,7 +121,7 @@ struct DiagnosticsView: View {
             }
             Section("最近失败") {
                 if diagnostics.entries.isEmpty {
-                    Text("最近没有记录到失败。").foregroundStyle(.secondary)
+                    Text("最近没有记录到失败。").foregroundStyle(sodaPalette.secondary)
                 } else {
                     ForEach(diagnostics.entries) { entry in
                         VStack(alignment: .leading, spacing: 3) {
@@ -117,17 +129,18 @@ struct DiagnosticsView: View {
                                 Text(entry.category).font(.subheadline.weight(.semibold))
                                 Spacer()
                                 Text(entry.date.formatted(date: .abbreviated, time: .standard))
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(sodaPalette.secondary)
                             }
                             Text(entry.message)
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(sodaPalette.secondary)
                         }
                         .padding(.vertical, 2)
                     }
                 }
             }
         }
-        .navigationTitle("反馈与诊断")
-        .navigationBarTitleDisplayMode(.inline)
+        .scrollContentBackground(.hidden)
+        .themeBackground()
+        .floatingDetailBar(isDark: sodaPalette.isDark)
     }
 }

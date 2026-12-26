@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 // MARK: - Audio Lab
 
 struct SodaAudioLabView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @ObservedObject private var presetStore = SodaEQPresetStore.shared
@@ -27,23 +28,22 @@ struct SodaAudioLabView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "音频实验室",
+                SodaPageHeader(title: "音频实验室",
                                subtitle: "正在播放的真实音频信息，和可以保存的均衡器。")
                 audioInfoSection
                 eqSection
                 presetSection
                 chainSection
                 if let message {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                    Text(message).font(.footnote).foregroundStyle(sodaPalette.secondary)
                 }
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle("音频实验室")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .onAppear {
             gains = player.eqCustomName != nil
                 ? SodaEQPresetFile.sanitized(player.eqCustomGains)
@@ -90,7 +90,11 @@ struct SodaAudioLabView: View {
         guard let song = player.current else { return nil }
         if song.hasLocalFile { return song.localFileURL }
         for tier in Quality.allCases {
-            if let cached = StreamCache.completeFile(songID: song.id, tier: tier.rawValue) {
+            let identity = Player.cacheIdentity(
+                for: song, actualTier: tier)
+            if let cached = StreamCache.completeFile(
+                songID: song.id, tier: tier.rawValue,
+                identity: identity) {
                 return cached
             }
         }
@@ -115,10 +119,10 @@ struct SodaAudioLabView: View {
                 infoRow("时长", player.current.map { $0.durationText } ?? "未知")
             }
             .padding(.horizontal, SodaSpacing.lg)
-            .background(Color.primary.opacity(0.04),
+            .background(sodaPalette.text.opacity(0.04),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             Text("在线播放时拿不到编码细节的项会写未知；下载或缓存到本机后会读真实文件。")
-                .font(.caption).foregroundStyle(.tertiary)
+                .font(.caption).foregroundStyle(sodaPalette.secondary)
             SodaButton(title: "打开律动工坊", icon: "waveform", kind: .secondary) {
                 showVisualizer = true
             }
@@ -134,13 +138,13 @@ struct SodaAudioLabView: View {
 
     private func infoRow(_ title: String, _ value: String) -> some View {
         HStack {
-            Text(title).foregroundStyle(.secondary)
+            Text(title).foregroundStyle(sodaPalette.secondary)
             Spacer()
             Text(value).font(.body.weight(.medium)).lineLimit(1)
         }
         .padding(.vertical, 10)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.primary.opacity(0.06)).frame(height: 0.5)
+            Rectangle().fill(sodaPalette.text.opacity(0.06)).frame(height: 0.5)
         }
     }
 
@@ -151,10 +155,8 @@ struct SodaAudioLabView: View {
         guard let url = localFileURL, let song = player.current else { return }
         let ext = url.pathExtension.lowercased()
         var facts: [String: String] = ["format": ext.isEmpty ? "未知" : ext.uppercased()]
-        if let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
-           song.durationMS > 0 {
-            let kbps = Double(bytes.int64Value) * 8 / (Double(song.durationMS) / 1000) / 1000
-            facts["bitrate"] = "约 \(Int(kbps.rounded())) kbps（按文件大小估算）"
+        if let kbps = player.actualKbps, kbps > 0 {
+            facts["bitrate"] = "\(kbps) kbps"
         }
         fileFacts = facts
         fileFactsTask = Task { @MainActor in
@@ -217,7 +219,7 @@ struct SodaAudioLabView: View {
                 }
             }
             .padding(SodaSpacing.lg)
-            .background(Color.primary.opacity(0.04),
+            .background(sodaPalette.text.opacity(0.04),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             HStack(spacing: SodaSpacing.sm) {
                 SodaButton(title: "应用这条曲线", icon: "checkmark", kind: .primary) {
@@ -234,7 +236,7 @@ struct SodaAudioLabView: View {
             Toggle("音量均衡", isOn: $player.loudnessNormalize)
                 .font(.body)
             Text("音量均衡让不同线路的歌音量接近，切歌不忽大忽小。")
-                .font(.caption).foregroundStyle(.tertiary)
+                .font(.caption).foregroundStyle(sodaPalette.secondary)
         }
     }
 
@@ -264,7 +266,7 @@ struct SodaAudioLabView: View {
                         Text(preset.name).font(.body.weight(.semibold)).lineLimit(1)
                         Text(preset.gains.map { String(format: "%+.0f", $0) }
                             .joined(separator: " / "))
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .font(.caption.monospacedDigit()).foregroundStyle(sodaPalette.secondary)
                     }
                     Spacer()
                     Button("应用") {
@@ -284,7 +286,7 @@ struct SodaAudioLabView: View {
                     .accessibilityLabel("删除 \(preset.name)")
                 }
                 .padding(SodaSpacing.md)
-                .background(Color.primary.opacity(0.04),
+                .background(sodaPalette.text.opacity(0.04),
                             in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             }
             SodaButton(title: "导入预设文件", icon: "square.and.arrow.down", kind: .secondary) {
@@ -301,7 +303,7 @@ struct SodaAudioLabView: View {
             try data.write(to: url, options: .atomic)
             shareURL = url
         } catch {
-            message = "导出失败：\(error.localizedDescription)"
+            message = sodaHumanMessage(error, fallback: "导出失败，检查存储空间后重试。")
         }
     }
 
@@ -339,13 +341,13 @@ struct SodaAudioLabView: View {
                 repeatOne: player.repeatOne,
                 sleepAfterCurrent: player.sleepAfterCurrent,
                 hasNext: player.queue.count > 1))
-                .font(.caption).foregroundStyle(.tertiary)
+                .font(.caption).foregroundStyle(sodaPalette.secondary)
             Toggle("AutoMix 交叉淡化", isOn: $player.autoMix)
                 .font(.body)
             Text("关掉后立刻回到普通切歌；开着但下一首没准备好时也普通切歌，不会停住等。")
-                .font(.caption).foregroundStyle(.tertiary)
+                .font(.caption).foregroundStyle(sodaPalette.secondary)
             .padding(.horizontal, SodaSpacing.lg)
-            .background(Color.primary.opacity(0.04),
+            .background(sodaPalette.text.opacity(0.04),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             NavigationLink {
                 DiagnosticsView()
@@ -354,10 +356,10 @@ struct SodaAudioLabView: View {
                     Label("反馈与诊断", systemImage: "stethoscope")
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(sodaPalette.secondary)
                 }
                 .padding(SodaSpacing.lg)
-                .background(Color.primary.opacity(0.04),
+                .background(sodaPalette.text.opacity(0.04),
                             in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
             }
             .buttonStyle(.plain)
@@ -374,6 +376,7 @@ struct SodaAudioLabView: View {
 // MARK: - Smart Library
 
 struct SodaSmartLibraryView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     @State private var tab = 0
@@ -403,7 +406,7 @@ struct SodaSmartLibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "智能资料库",
+                SodaPageHeader(title: "智能资料库",
                                subtitle: "共 \(allSongs.count) 首歌，按歌手、专辑、来源和规则整理。")
                 SodaSegmentedControl(titles: tabs, selection: $tab)
                 sortRow
@@ -428,16 +431,15 @@ struct SodaSmartLibraryView: View {
                 if selecting { batchBar }
                 tabContent
                 if let message {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                    Text(message).font(.footnote).foregroundStyle(sodaPalette.secondary)
                 }
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle("智能资料库")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(selecting ? "完成" : "批量") {
@@ -460,9 +462,14 @@ struct SodaSmartLibraryView: View {
         .sheet(isPresented: $showPlaylistPicker) {
             NavigationStack {
                 List {
+                    Section {
+                        PageTitleHeader(title: "加入歌单")
+                            .listRowSeparator(.hidden)
+                    }
+                    .listRowBackground(Color.clear)
                     if library.playlists.isEmpty {
                         Text("还没有歌单，先在资料库新建一个。")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(sodaPalette.secondary)
                     }
                     ForEach(library.playlists) { playlist in
                         Button {
@@ -473,16 +480,18 @@ struct SodaSmartLibraryView: View {
                             showPlaylistPicker = false
                         } label: {
                             HStack {
-                                Text(playlist.name).foregroundStyle(.primary)
+                                Text(playlist.name).foregroundStyle(sodaPalette.text)
                                 Spacer()
                                 Text("\(playlist.songs.count) 首")
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(sodaPalette.secondary)
                             }
                         }
                     }
                 }
-                .navigationTitle("加入歌单")
-                .navigationBarTitleDisplayMode(.inline)
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .themeBackground()
+                .floatingDetailBar(isDark: sodaPalette.isDark)
             }
             .sodaBottomSheet(.medium)
         }
@@ -531,7 +540,7 @@ struct SodaSmartLibraryView: View {
             }
         }
         .padding(SodaSpacing.lg)
-        .background(Color.primary.opacity(0.04),
+        .background(sodaPalette.text.opacity(0.04),
                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
     }
 
@@ -545,7 +554,7 @@ struct SodaSmartLibraryView: View {
             groupList(SodaLibraryLogic.groupedByAlbum(allSongs)
                 .map { (title: $0.album, songs: $0.songs) })
             Text("年代需要歌曲的发行年份，现有记录里没有这一项，所以按专辑整理。")
-                .font(.caption).foregroundStyle(.tertiary)
+                .font(.caption).foregroundStyle(sodaPalette.secondary)
         case 3:
             groupList(SodaLibraryLogic.groupedBySource(allSongs)
                 .map { (title: $0.source, songs: $0.songs) })
@@ -585,17 +594,17 @@ struct SodaSmartLibraryView: View {
                             CoverView(song: first, size: 48)
                         }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(group.title).font(.headline).foregroundStyle(.primary)
+                            Text(group.title).font(.headline).foregroundStyle(sodaPalette.text)
                                 .lineLimit(1)
                             Text("\(group.songs.count) 首").font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(sodaPalette.secondary)
                         }
                         Spacer()
                         Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                            .font(.caption.weight(.semibold)).foregroundStyle(sodaPalette.secondary)
                     }
                     .padding(SodaSpacing.md)
-                    .background(Color.primary.opacity(0.04),
+                    .background(sodaPalette.text.opacity(0.04),
                                 in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -625,7 +634,7 @@ struct SodaSmartLibraryView: View {
                                 Text(suggestion.title).font(.headline)
                                     .lineLimit(1)
                                 Text(suggestion.detail).font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(sodaPalette.secondary)
                             }
                             Spacer()
                             Button("建歌单") {
@@ -640,7 +649,7 @@ struct SodaSmartLibraryView: View {
                             .font(.subheadline.weight(.semibold))
                         }
                         .padding(SodaSpacing.lg)
-                        .background(Color.primary.opacity(0.04),
+                        .background(sodaPalette.text.opacity(0.04),
                                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                     }
                 }
@@ -655,7 +664,7 @@ struct SodaSmartLibraryView: View {
                         ForEach(group) { song in
                             HStack {
                                 Text("\(song.artist) · \(song.platform.name)")
-                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .font(.subheadline).foregroundStyle(sodaPalette.secondary)
                                     .lineLimit(1)
                                 Spacer()
                                 Button("播放") { player.play(song, in: group) }
@@ -671,7 +680,7 @@ struct SodaSmartLibraryView: View {
                         .font(.subheadline.weight(.semibold))
                     }
                     .padding(SodaSpacing.lg)
-                    .background(Color.primary.opacity(0.04),
+                    .background(sodaPalette.text.opacity(0.04),
                                 in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                 }
             }
@@ -719,14 +728,14 @@ struct SodaSmartLibraryView: View {
                             CoverView(song: song, size: 44)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(song.name).font(.body.weight(.medium))
-                                    .foregroundStyle(.primary).lineLimit(1)
+                                    .foregroundStyle(sodaPalette.text).lineLimit(1)
                                 Text(song.artist).font(.footnote)
-                                    .foregroundStyle(.secondary).lineLimit(1)
+                                    .foregroundStyle(sodaPalette.secondary).lineLimit(1)
                             }
                             Spacer()
                         }
                         .padding(SodaSpacing.md)
-                        .background(Color.primary.opacity(0.04),
+                        .background(sodaPalette.text.opacity(0.04),
                                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
                         .contentShape(Rectangle())
                     }
@@ -765,6 +774,7 @@ struct SodaSmartLibraryView: View {
 
 
 struct SodaSmartPlaylistRow: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let kind: SodaSmartPlaylist
     let sort: SodaLibrarySort
     @EnvironmentObject var library: Library
@@ -790,17 +800,17 @@ struct SodaSmartPlaylistRow: View {
                     .background(sodaColor.opacity(0.12),
                                 in: RoundedRectangle(cornerRadius: SodaRadius.control, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(kind.title).font(.headline).foregroundStyle(.primary)
-                    Text(kind.detail).font(.caption).foregroundStyle(.secondary)
+                    Text(kind.title).font(.headline).foregroundStyle(sodaPalette.text)
+                    Text(kind.detail).font(.caption).foregroundStyle(sodaPalette.secondary)
                 }
                 Spacer()
                 Text("\(songs.count) 首").font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(sodaPalette.secondary)
                 Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    .font(.caption.weight(.semibold)).foregroundStyle(sodaPalette.secondary)
             }
             .padding(SodaSpacing.lg)
-            .background(Color.primary.opacity(0.04),
+            .background(sodaPalette.text.opacity(0.04),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -808,6 +818,7 @@ struct SodaSmartPlaylistRow: View {
 }
 
 struct Soda30SongListPage: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     let title: String
     var subtitle: String? = nil
     let songs: [Song]
@@ -817,23 +828,23 @@ struct Soda30SongListPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "智能资料库", title: title, subtitle: subtitle)
+                SodaPageHeader(title: title, subtitle: subtitle)
                 Soda30SongSection(title: "\(songs.count) 首",
                                   items: songs.map { RoamItem(song: $0, reason: "") })
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
     }
 }
 
 // MARK: - Backup
 
 struct SodaBackupView: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var library: Library
     @State private var message: String?
     @State private var shareURL: URL?
@@ -844,7 +855,7 @@ struct SodaBackupView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SodaSpacing.xxl) {
-                SodaPageHeader(eyebrow: "Soda 3.0", title: "备份",
+                SodaPageHeader(title: "备份",
                                subtitle: "导出带校验和，恢复前先预览，冲突由你决定怎么处理。")
                 VStack(alignment: .leading, spacing: SodaSpacing.md) {
                     SodaSectionHeader(title: "导出", subtitle: "我喜欢、歌单、最近播放和听歌记录")
@@ -852,7 +863,7 @@ struct SodaBackupView: View {
                                kind: .primary) { exportBackup() }
                     if library.backupDue {
                         Text("距离上次导出已经有一阵子了，建议导出一份。")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(sodaPalette.secondary)
                     }
                 }
                 VStack(alignment: .leading, spacing: SodaSpacing.md) {
@@ -871,24 +882,23 @@ struct SodaBackupView: View {
                             Label("校验失败，已禁止恢复。请重新导出或选择其他备份文件。",
                                   systemImage: "lock.shield")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(.red)
+                                .foregroundStyle(sodaPalette.danger)
                         } else {
                             Text("合并：新增和补齐，不覆盖现有收藏。 以备份为准：我喜欢和歌单换成备份里的，听歌记录仍合并保留。")
-                                .font(.caption).foregroundStyle(.tertiary)
+                                .font(.caption).foregroundStyle(sodaPalette.secondary)
                         }
                     }
                 }
                 if let message {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                    Text(message).font(.footnote).foregroundStyle(sodaPalette.secondary)
                 }
-                Color.clear.frame(height: 96)
+                Color.clear.frame(height: SodaLayout.bottomClearance)
             }
             .padding(.horizontal, SodaLayout.inset)
             .padding(.top, SodaSpacing.sm)
         }
         .themeBackground()
-        .navigationTitle("备份")
-        .navigationBarTitleDisplayMode(.inline)
+        .floatingDetailBar(isDark: sodaPalette.isDark)
         .alert("以备份为准恢复？", isPresented: $confirmReplace) {
             Button("取消", role: .cancel) {}
             Button("以备份为准", role: .destructive) {
@@ -905,7 +915,7 @@ struct SodaBackupView: View {
                         .font(.system(size: 40)).foregroundStyle(sodaColor)
                     Text("备份文件已生成").font(.headline)
                     Text(shareURL.lastPathComponent).font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(sodaPalette.secondary)
                     ShareLink(item: shareURL, preview: SharePreview("Soda 歌单备份")) {
                         Label("保存或分享备份文件", systemImage: "square.and.arrow.up")
                             .font(.body.weight(.semibold))
@@ -928,7 +938,7 @@ struct SodaBackupView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("备份预览").font(.headline)
             Text("版本 v\(preview.version) · 导出于 \(preview.exportedAt.isEmpty ? "未知" : preview.exportedAt)")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(sodaPalette.secondary)
             Text("我喜欢 \(preview.likedCount) 首（新增 \(preview.newLikedCount) 首）· 歌单 \(preview.playlistCount) 个共 \(preview.playlistSongCount) 首 · 最近播放 \(preview.recentCount) 首 · 听歌记录 \(preview.statsCount) 首 · 收藏歌手 \(preview.favouriteArtistCount) 位 · 收藏专辑 \(preview.favouriteAlbumCount) 张")
                 .font(.subheadline)
             if preview.checksumPresent {
@@ -936,19 +946,19 @@ struct SodaBackupView: View {
                       systemImage: preview.checksumValid
                         ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(preview.checksumValid ? Color.green : Color.red)
+                    .foregroundStyle(preview.checksumValid ? sodaPalette.success : sodaPalette.danger)
             } else {
                 Text("旧版备份，没有校验和。").font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(sodaPalette.secondary)
             }
             if !preview.conflictingPlaylists.isEmpty {
                 Text("同名歌单：\(preview.conflictingPlaylists.joined(separator: "、"))。合并时会把歌曲并进现有歌单。")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(sodaPalette.secondary)
             }
         }
         .padding(SodaSpacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04),
+        .background(sodaPalette.text.opacity(0.04),
                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
     }
 
@@ -958,7 +968,7 @@ struct SodaBackupView: View {
             UserDefaults.standard.set(Date().timeIntervalSince1970,
                                       forKey: "soda.lastBackupExport")
         } catch {
-            message = "导出失败：\(error.localizedDescription)"
+            message = sodaHumanMessage(error, fallback: "导出失败，检查存储空间后重试。")
         }
     }
 
@@ -975,7 +985,7 @@ struct SodaBackupView: View {
                 } catch {
                     preview = nil
                     pendingData = nil
-                    message = "这个文件读不了：\(error.localizedDescription)"
+                    message = sodaHumanMessage(error, fallback: "这个文件读不了，换一份备份文件试试。")
                 }
             }
         }
@@ -989,7 +999,7 @@ struct SodaBackupView: View {
             preview = nil
             self.pendingData = nil
         } catch {
-            message = "恢复失败：\(error.localizedDescription)"
+            message = sodaHumanMessage(error, fallback: "恢复失败，现有数据没有被改动，换一份备份文件试试。")
         }
     }
 }

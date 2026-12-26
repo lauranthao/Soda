@@ -39,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 193;
+const sodaBuild = 194;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -136,6 +136,7 @@ class Song {
     required this.handle,
     this.numericID,
     this.localPath,
+    this.downloadedQuality,
   });
 
   String name;
@@ -147,6 +148,12 @@ class Song {
   String handle;
   String? numericID;
   String? localPath;
+
+  /// Actual tier measured when this song was downloaded
+  /// (a Quality name), never the requested tier. Null for
+  /// imported local files and older records: unknown stays
+  /// unknown instead of borrowing the download setting.
+  String? downloadedQuality;
 
   String get id => '${line.name}:$handle:$name';
   String get durationText {
@@ -164,6 +171,7 @@ class Song {
         'handle': handle,
         'numericID': numericID,
         'localPath': localPath,
+        'downloadedQuality': downloadedQuality,
       };
 
   factory Song.fromJson(Map<String, dynamic> j) => Song(
@@ -179,6 +187,7 @@ class Song {
         handle: j['handle'] as String? ?? '',
         numericID: j['numericID'] as String?,
         localPath: j['localPath'] as String?,
+        downloadedQuality: j['downloadedQuality'] as String?,
       );
 }
 
@@ -284,7 +293,25 @@ extension QualityName on Quality {
       this == Quality.master ||
       this == Quality.hires ||
       this == Quality.lossless;
+
+  /// Higher is better; races and caps compare ranks, never
+  /// enum order by accident.
+  int get rank => switch (this) {
+        Quality.master => 4,
+        Quality.hires => 3,
+        Quality.lossless => 2,
+        Quality.high => 1,
+        Quality.standard => 0,
+      };
 }
+
+Quality qualityForRank(int rank) => switch (rank) {
+      >= 4 => Quality.master,
+      3 => Quality.hires,
+      2 => Quality.lossless,
+      1 => Quality.high,
+      _ => Quality.standard,
+    };
 
 /// Smart Audio Engine 2.0 policy: quality fallback ladder,
 /// stall recovery timing, loudness trim and prefetch gating.
@@ -394,6 +421,155 @@ class Api {
     if (enabled is Map && enabled[name] is bool) return enabled[name] as bool;
     return true;
   }
+
+  /// Configured timeout in seconds, clamped so a published
+  /// config can neither hang a resolve nor starve it.
+  @visibleForTesting
+  static Duration configTimeout(String name, int fallbackSeconds) {
+    final timeouts = lineConfig['timeouts'];
+    var ms = fallbackSeconds * 1000;
+    if (timeouts is Map && timeouts[name] is num) {
+      ms = (timeouts[name] as num).toInt();
+    }
+    return Duration(milliseconds: ms.clamp(1000, 15000));
+  }
+
+  /// Configured tier token for a quality token (master /
+  /// flac24bit / flac / 320k / 128k). Unknown shapes fall
+  /// back to the built-in token.
+  @visibleForTesting
+  static String configTier(String section, String token, String fallback) {
+    final tiers = lineConfig['tiers'];
+    if (tiers is Map && tiers[section] is Map) {
+      final value = (tiers[section] as Map)[token];
+      if (value is String && value.isNotEmpty && value.length <= 32) {
+        return value;
+      }
+    }
+    return fallback;
+  }
+
+  static String qualityToken(Quality quality) => switch (quality) {
+        Quality.master => 'master',
+        Quality.hires => 'flac24bit',
+        Quality.lossless => 'flac',
+        Quality.high => '320k',
+        Quality.standard => '128k',
+      };
+
+  /// Parser hosts from the applied config; changing the list
+  /// in a signed update really changes where requests go.
+  /// Only bare host names are accepted.
+  @visibleForTesting
+  static List<String> parserHosts() {
+    final lists = lineConfig['lists'];
+    if (lists is Map && lists['parserHosts'] is List) {
+      final hosts = (lists['parserHosts'] as List)
+          .whereType<String>()
+          .map((h) => h.trim().toLowerCase())
+          .where((h) =>
+              RegExp(r'^[a-z0-9.-]+\.[a-z]{2,}$').hasMatch(h) &&
+              !h.contains('..'))
+          .toSet()
+          .toList();
+      if (hosts.isNotEmpty) return hosts;
+    }
+    return const ['music.haitangw.cc', 'musicapi.haitangw.net'];
+  }
+
+  /// Same-song catalog order from config, known keys only.
+  @visibleForTesting
+  static List<String> crossOrder() {
+    final lists = lineConfig['lists'];
+    if (lists is Map && lists['crossOrder'] is List) {
+      final order = (lists['crossOrder'] as List)
+          .whereType<String>()
+          .where((k) => const {'wy', 'tx', 'kg', 'kw'}.contains(k))
+          .toSet()
+          .toList();
+      if (order.isNotEmpty) return order;
+    }
+    return const ['wy', 'tx', 'kg', 'kw'];
+  }
+
+  /// Hedge delay from config, bounded.
+  static Duration configHedge(String name, int fallbackMS) {
+    final value = lineConfig[name];
+    final ms = value is num ? value.toInt() : fallbackMS;
+    return Duration(milliseconds: ms.clamp(0, 2000));
+  }
+
+  /// Match tolerances: config may only tighten the built-in
+  /// 3 / 5 / 10 s ceilings, never widen them.
+  @visibleForTesting
+  static (int, int, int) matchTolerancesMS() {
+    int cap(String name, int ceiling) {
+      final value = lineConfig[name];
+      if (value is num && value > 0) {
+        return min((value * 1000).round(), ceiling);
+      }
+      return ceiling;
+    }
+
+    final t1 = cap('matchTier1Seconds', 3000);
+    final t2 = max(t1, cap('matchTier2Seconds', 5000));
+    final t3 = max(t2, cap('matchTier3Seconds', 10000));
+    return (t1, t2, t3);
+  }
+
+  /// Master bitrate floor from config, never below 400 kbps.
+  static int masterMinKbps() {
+    final numbers = lineConfig['numbers'];
+    if (numbers is Map && numbers['masterMinBitrate'] is num) {
+      return max(400, ((numbers['masterMinBitrate'] as num) / 1000).round());
+    }
+    return 400;
+  }
+
+  /// Actual tier capped by a measured bitrate: a claimed
+  /// lossless stream measuring 180 kbps badges as standard.
+  /// Hi-Res needs a measured rate a 24-bit stream really
+  /// carries; master is never granted by rate alone (it
+  /// needs the word proof in [_parser]).
+  @visibleForTesting
+  static Quality capActualQuality(Quality claimed, int? measuredKbps) {
+    if (measuredKbps == null || measuredKbps <= 0) {
+      return claimed == Quality.master ? Quality.lossless : claimed;
+    }
+    final ceiling = measuredKbps >= 1400
+        ? Quality.hires
+        : measuredKbps >= 400
+            ? Quality.lossless
+            : measuredKbps >= 200
+                ? Quality.high
+                : Quality.standard;
+    return qualityForRank(min(claimed.rank, ceiling.rank));
+  }
+
+  /// Master word proof on token boundaries: a negated or
+  /// embedded mention is not proof.
+  @visibleForTesting
+  static bool masterWordProven(String qualityText) {
+    final text = qualityText.trim().toLowerCase();
+    if (text.isEmpty) return false;
+    if (RegExp(r'(?<![a-z0-9])(jy)?master(?![a-z0-9])').hasMatch(text)) {
+      return true;
+    }
+    for (final segment in text.split(RegExp(r'[\s,，;；/\\|()（）\[\]【】:：_-]+'))) {
+      // The word itself, optionally qualified (超清母带) or
+      // suffixed (母带档); a negation or an unrelated compound
+      // carrying the characters is not proof.
+      if (RegExp(r'^(超清|高清)?母带(档|版|级)?$').hasMatch(segment)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static int? measuredKbps(double? bytes, int durationMS) =>
+      (bytes != null && bytes > 0 && durationMS > 0)
+          ? (bytes * 8 / durationMS).round()
+          : null;
 
   static const _wyHeaders = {'Referer': 'https://music.163.com/'};
   static const _txHeaders = {'Referer': 'https://y.qq.com/'};
@@ -570,12 +746,18 @@ class Api {
           failures++;
           return <Song>[];
         });
-    final results = await Future.wait([
-      guard(_qq(keyword)),
-      guard(_netease(keyword)),
-      guard(_kugou(keyword)),
-    ]);
-    return (mergeSearchResults(results), failures == 3);
+    // A line switched off in the applied config is not
+    // searched at all; the merge order stays line two,
+    // line one, line three.
+    final searches = <Future<List<Song>>>[
+      if (lineEnabled('searchTx') && lineEnabled('tx')) guard(_qq(keyword)),
+      if (lineEnabled('searchWy') && lineEnabled('wy'))
+        guard(_netease(keyword)),
+      if (lineEnabled('searchKg') && lineEnabled('kg')) guard(_kugou(keyword)),
+    ];
+    if (searches.isEmpty) return (const <Song>[], true);
+    final results = await Future.wait(searches);
+    return (mergeSearchResults(results), failures == searches.length);
   }
 
   /// Merges per-line results in order. Only the exact same entry
@@ -724,12 +906,13 @@ class Api {
   }
 
   static Future<List<String>> hotSearch() async {
+    if (!lineEnabled('hot')) return const [];
     try {
       final json = _m(
         await _json(
           Uri.parse(Api.ep('hot', 'https://music.163.com/api/search/hot')),
           headers: _wyHeaders,
-          timeout: const Duration(seconds: 5),
+          timeout: configTimeout('hot', 5),
         ),
       );
       return _l(_m(json['result'])['hots'])
@@ -753,18 +936,54 @@ class Api {
   static Future<String> resolve(Song song, Quality quality) async =>
       (await resolveDetailed(song, quality)).url;
 
-  static Future<ResolvedStream> resolveDetailed(Song song, Quality quality) {
-    if (song.localPath != null && File(song.localPath!).existsSync()) {
+  static Future<ResolvedStream> resolveDetailed(Song song, Quality quality,
+      {bool crossOnly = false}) {
+    if (!crossOnly &&
+        song.localPath != null &&
+        File(song.localPath!).existsSync()) {
+      // A local file badges as local in the player; the tier
+      // here is only the caller's request, never shown.
       return Future.value(ResolvedStream(song.localPath!, 'local', quality));
     }
-    final key = '${song.id}|${quality.name}';
+    final key = '${song.id}|${quality.name}|${crossOnly ? 'cross' : 'all'}';
     final existing = _inFlight[key];
     if (existing != null) return existing;
-    final future = _hedged(
-      () => _nativeResolve(song, quality),
-      () => _crossResolve(song, quality),
-      delay: const Duration(milliseconds: 400),
-    ).timeout(const Duration(seconds: 15),
+    final nativeKey = switch (song.line) {
+      Line.one => 'wy',
+      Line.two => 'tx',
+      Line.three => 'kg',
+      Line.local => '',
+    };
+    final nativeOn = !crossOnly &&
+        nativeKey.isNotEmpty &&
+        lineEnabled(nativeKey);
+    final crossOn = lineEnabled('cross');
+    final budget = () {
+      final value = lineConfig['resolveBudgetMS'];
+      final ms = value is num ? value.toInt() : 15000;
+      return Duration(milliseconds: ms.clamp(5000, 30000));
+    }();
+    final Future<ResolvedStream> work;
+    if (nativeOn && crossOn) {
+      // Native leads, same-song lines hedge in behind it;
+      // the winner is judged by the tier that actually
+      // arrived, so a fast low tier cannot beat a pending
+      // higher one inside the hold window.
+      work = _raceByActualQuality([
+        (ceiling: quality.rank, delay: Duration.zero,
+            run: () => _nativeResolve(song, quality)),
+        (ceiling: quality.rank,
+            delay: configHedge('crossHedgeMS', 400),
+            run: () => _crossResolve(song, quality)),
+      ]);
+    } else if (nativeOn) {
+      work = _nativeResolve(song, quality);
+    } else if (crossOn) {
+      work = _crossResolve(song, quality);
+    } else {
+      work = Future.error(Exception('解析线路已停用，更新线路配置后再试'));
+    }
+    final future = work.timeout(budget,
         onTimeout: () => throw Exception('解析超时，换条线路试试'));
     _inFlight[key] = future;
     future.then((_) {
@@ -776,6 +995,15 @@ class Api {
   }
 
   static Future<ResolvedStream> _nativeResolve(Song song, Quality quality) {
+    final key = switch (song.line) {
+      Line.one => 'wy',
+      Line.two => 'tx',
+      Line.three => 'kg',
+      Line.local => '',
+    };
+    if (key.isEmpty || !lineEnabled(key)) {
+      throw Exception('解析线路已停用，更新线路配置后再试');
+    }
     switch (song.line) {
       case Line.one:
         return _resolveWy(song.handle, quality, song.durationMS);
@@ -789,101 +1017,125 @@ class Api {
                 : quality == Quality.high
                     ? ['exhigh', 'hq', 'standard']
                     : ['lossless', 'exhigh', 'hq', 'standard'];
-        return _hedgedChain([
-          for (final level in levels)
-            () =>
-                _parser('kg', song.handle, level, durationMS: song.durationMS),
+        return _raceByActualQuality([
+          for (var i = 0; i < levels.length; i++)
+            (
+              ceiling: _parserLevelQuality(levels[i]).rank,
+              delay: configHedge('hedgeNormalMS', 600) * i,
+              run: () => _parser('kg', song.handle, levels[i],
+                  durationMS: song.durationMS),
+            ),
         ]);
       case Line.local:
         throw Exception('本地文件不存在');
     }
   }
 
-  /// First success wins; the second attempt starts after a short
-  /// hedge so quality preference survives a slow first line.
-  static Future<ResolvedStream> _hedged(
-    Future<ResolvedStream> Function() first,
-    Future<ResolvedStream> Function() second, {
-    Duration delay = const Duration(milliseconds: 600),
-  }) {
-    final completer = Completer<ResolvedStream>();
-    var pending = 2;
-    Object? lastError;
-    void run(Future<ResolvedStream> Function() attempt) {
-      attempt().then((value) {
-        if (!completer.isCompleted) completer.complete(value);
-      }).catchError((Object e) {
-        lastError = e;
-        pending--;
-        if (pending == 0 && !completer.isCompleted) {
-          completer.completeError(lastError ?? Exception('解析失败'));
-        }
-      });
-    }
+  static Quality _parserLevelQuality(String level) => switch (level) {
+        'jymaster' => Quality.master,
+        'lossless' => Quality.lossless,
+        'exhigh' || 'hq' => Quality.high,
+        _ => Quality.standard,
+      };
 
-    run(first);
-    Future.delayed(delay, () {
-      if (!completer.isCompleted) run(second);
-    });
-    return completer.future;
-  }
-
-  static Future<ResolvedStream> _hedgedChain(
-    List<Future<ResolvedStream> Function()> attempts, {
-    Duration delay = const Duration(milliseconds: 600),
+  /// Race judged by the tier that actually arrived, not by
+  /// which attempt was asked for the highest tier or landed
+  /// first: a stream whose actual tier no pending attempt
+  /// can beat wins at once; a lower actual tier is held for
+  /// the tier window (1.5 s, 2.5 s when two or more ranks
+  /// below a pending ceiling) while a better tier is still
+  /// in flight, and released the moment nothing better can
+  /// still arrive. Attempts may stagger in behind a hedge
+  /// delay; a not-yet-started attempt still counts as
+  /// pending, so its ceiling holds a low early winner.
+  static Future<ResolvedStream> _raceByActualQuality(
+    List<
+            ({
+              int ceiling,
+              Duration delay,
+              Future<ResolvedStream> Function() run
+            })>
+        attempts, {
+    Duration? holdOverride,
   }) {
     if (attempts.isEmpty) throw Exception('没有可用的解析线路');
-    if (attempts.length == 1) return attempts.first();
+    if (attempts.length == 1) return attempts.first.run();
     final completer = Completer<ResolvedStream>();
-    var started = 0;
-    var finished = 0;
+    final pendingCeilings = [for (final a in attempts) a.ceiling];
+    ResolvedStream? held;
+    Timer? holdTimer;
     Object? lastError;
-    void startNext() {
-      if (started >= attempts.length || completer.isCompleted) return;
-      final attempt = attempts[started++];
-      attempt().then((value) {
-        if (!completer.isCompleted) completer.complete(value);
-      }).catchError((Object e) {
-        lastError = e;
-        finished++;
-        // A fast refusal hands over to the backup at once
-        // instead of waiting out the stagger.
-        startNext();
-        if (finished >= attempts.length && !completer.isCompleted) {
-          completer.completeError(lastError ?? Exception('解析失败'));
-        }
-      });
+
+    void finish(ResolvedStream stream) {
+      holdTimer?.cancel();
+      if (!completer.isCompleted) completer.complete(stream);
     }
 
-    startNext();
-    for (var i = 1; i < attempts.length; i++) {
-      Future<void>.delayed(delay * i, () {
-        if (started == i) startNext();
-      });
+    void releaseIfNothingBetterPending() {
+      final current = held;
+      if (current == null || completer.isCompleted) return;
+      if (pendingCeilings.every((c) => c <= current.actualQuality.rank)) {
+        finish(current);
+      }
     }
-    return completer.future;
-  }
 
-  static Future<ResolvedStream> _raceFirst(
-    List<Future<ResolvedStream> Function()> attempts,
-  ) {
-    if (attempts.isEmpty) throw Exception('没有可用的解析线路');
-    final completer = Completer<ResolvedStream>();
-    var pending = attempts.length;
-    Object? lastError;
     for (final attempt in attempts) {
-      attempt().then((value) {
-        if (!completer.isCompleted) completer.complete(value);
-      }).catchError((Object e) {
-        lastError = e;
-        pending--;
-        if (pending == 0 && !completer.isCompleted) {
-          completer.completeError(lastError ?? Exception('解析失败'));
-        }
-      });
+      void start() {
+        if (completer.isCompleted) return;
+        attempt.run().then((stream) {
+          pendingCeilings.remove(attempt.ceiling);
+          if (completer.isCompleted) return;
+          if (held == null ||
+              stream.actualQuality.rank > held!.actualQuality.rank) {
+            held = stream;
+          }
+          releaseIfNothingBetterPending();
+          if (completer.isCompleted) return;
+          if (holdTimer == null) {
+            final gap = pendingCeilings.isEmpty
+                ? 0
+                : pendingCeilings.reduce(max) - held!.actualQuality.rank;
+            holdTimer = Timer(
+              holdOverride ?? (gap >= 2 ? tier3Hold : tier2Hold),
+              () {
+                final current = held;
+                if (current != null) finish(current);
+              },
+            );
+          }
+        }).catchError((Object e) {
+          pendingCeilings.remove(attempt.ceiling);
+          lastError = e;
+          if (completer.isCompleted) return;
+          releaseIfNothingBetterPending();
+          if (pendingCeilings.isEmpty && held == null) {
+            holdTimer?.cancel();
+            completer.completeError(lastError ?? Exception('解析失败'));
+          }
+        });
+      }
+
+      if (attempt.delay == Duration.zero) {
+        start();
+      } else {
+        Future<void>.delayed(attempt.delay, start);
+      }
     }
     return completer.future;
   }
+
+  @visibleForTesting
+  static Future<ResolvedStream> raceByActualQualityForTest(
+    List<
+            ({
+              int ceiling,
+              Duration delay,
+              Future<ResolvedStream> Function() run
+            })>
+        attempts, {
+    Duration? hold,
+  }) =>
+      _raceByActualQuality(attempts, holdOverride: hold);
 
   /// How long a weak match that lands first is held so an
   /// exact (tier 1) match from another line can still win:
@@ -1119,35 +1371,71 @@ class Api {
     throw last ?? Exception('播放地址验活失败');
   }
 
-  /// Mainland parser first, meting backup (320k ceiling,
-  /// hedged behind as an explicit downgrade), the blocked
-  /// mirror last.
+  /// Parser level for the selected quality, through the
+  /// applied config's tier table. A configured level above
+  /// the selected quality is refused: asking for standard
+  /// must not silently fetch lossless.
+  @visibleForTesting
+  static String parserLevelFor(Quality quality) {
+    final fallback = switch (quality) {
+      Quality.master => 'jymaster',
+      Quality.hires || Quality.lossless => 'lossless',
+      Quality.high => 'exhigh',
+      Quality.standard => 'standard',
+    };
+    final configured =
+        configTier('parser', qualityToken(quality), fallback);
+    const known = {'jymaster', 'lossless', 'exhigh', 'hq', 'standard'};
+    if (!known.contains(configured)) return fallback;
+    if (_parserLevelQuality(configured).rank > quality.rank) return fallback;
+    return configured;
+  }
+
+  /// Line one routes race by actual tier: the parser leads,
+  /// the 320k-ceiling backup and the mirror hedge in behind
+  /// it, and a low actual tier that lands first is held for
+  /// the tier window instead of beating a pending higher
+  /// one. Sub-lines switched off in the config do not run.
   static Future<ResolvedStream> _resolveWy(
     String id,
     Quality quality,
     int durationMS,
   ) {
-    Future<ResolvedStream> parser() => _parser(
-          'wy',
-          id,
-          quality == Quality.master ? 'jymaster' : 'lossless',
-          durationMS: durationMS,
-        );
-    if (quality == Quality.master) {
-      return _hedged(
-        parser,
-        () => _raceFirst([
-          () => _parser('wy', id, 'lossless', durationMS: durationMS),
-          () => _metingWy(id, durationMS),
-          () => _mirrorWy(id, quality, durationMS),
-        ]),
-      );
+    final attempts =
+        <({int ceiling, Duration delay, Future<ResolvedStream> Function() run})>[];
+    if (lineEnabled('parser')) {
+      final level = parserLevelFor(quality);
+      attempts.add((
+        ceiling: _parserLevelQuality(level).rank,
+        delay: Duration.zero,
+        run: () => _parser('wy', id, level, durationMS: durationMS),
+      ));
+      if (quality == Quality.master) {
+        attempts.add((
+          ceiling: Quality.lossless.rank,
+          delay: configHedge('wyLosslessHedgeMS', 600),
+          run: () => _parser('wy', id, 'lossless', durationMS: durationMS),
+        ));
+      }
     }
-    return _hedgedChain([
-      parser,
-      () => _metingWy(id, durationMS),
-      () => _mirrorWy(id, quality, durationMS),
-    ], delay: const Duration(milliseconds: 450));
+    if (lineEnabled('meting')) {
+      attempts.add((
+        ceiling: Quality.high.rank,
+        delay: configHedge('wyMirrorHedgeMS', 450),
+        run: () => _metingWy(id, durationMS),
+      ));
+    }
+    if (lineEnabled('mirror')) {
+      attempts.add((
+        ceiling: min(quality.rank, Quality.lossless.rank),
+        delay: configHedge('wyMirrorHedgeMS', 450) * 2,
+        run: () => _mirrorWy(id, quality, durationMS),
+      ));
+    }
+    if (attempts.isEmpty) {
+      throw Exception('解析线路已停用，更新线路配置后再试');
+    }
+    return _raceByActualQuality(attempts);
   }
 
   /// Backup line: 302 straight to the official CDN, full
@@ -1170,7 +1458,7 @@ class Api {
         ..followRedirects = false;
       final res = await _gated(
         url,
-        () => client.send(req).timeout(const Duration(seconds: 6)),
+        () => client.send(req).timeout(configTimeout('meting', 6)),
       );
       await res.stream.drain<void>().catchError((_) {});
       final location = res.headers['location'];
@@ -1179,37 +1467,53 @@ class Api {
       }
       final address = location.replaceFirst('http://', 'https://');
       final total = await _verified(address, expectedDurationMS: durationMS);
-      final kbps = durationMS > 0 && (total ?? 0) > 0
-          ? (total! * 8 / durationMS).round()
-          : 320;
-      return ResolvedStream(address, 'meting', _qualityForKbps(kbps.toDouble()),
+      // Measured from the verified size only; unknown stays
+      // unknown and badges at the floor, never an invented
+      // 320.
+      final kbps = measuredKbps(total, durationMS);
+      return ResolvedStream(
+          address,
+          'meting',
+          kbps == null
+              ? Quality.standard
+              : capActualQuality(Quality.high, kbps),
           kbps: kbps);
     } finally {
       client.close();
     }
   }
 
-  /// Tier ladder races in parallel; deterministic refusals
-  /// are never serially retried.
+  /// Tier ladder races by actual tier; a low rung landing
+  /// first is held for the tier window, and deterministic
+  /// refusals are never serially retried.
   static Future<ResolvedStream> _mirrorWy(
     String id,
     Quality quality,
     int durationMS,
   ) {
-    final wanted = switch (quality) {
+    final fallbackWanted = switch (quality) {
       Quality.master || Quality.hires || Quality.lossless => '999',
       Quality.high => '320',
       Quality.standard => '128',
     };
+    final configured =
+        configTier('mirror', qualityToken(quality), fallbackWanted);
+    final wanted = const {'999', '320', '128'}.contains(configured) &&
+            int.parse(configured) <= int.parse(fallbackWanted)
+        ? configured
+        : fallbackWanted;
     final ladder = <String>[];
     for (final br in [wanted, '999', '320', '128']) {
       if (int.parse(br) <= int.parse(wanted) && !ladder.contains(br)) {
         ladder.add(br);
       }
     }
-    return _raceFirst([
+    return _raceByActualQuality([
       for (final br in ladder)
-        () async {
+        (
+          ceiling: _qualityForKbps(double.parse(br)).rank,
+          delay: Duration.zero,
+          run: () async {
           final url = Uri.parse(
                   Api.ep('mirror', 'https://music-api.gdstudio.xyz/api.php'))
               .replace(queryParameters: {
@@ -1219,7 +1523,7 @@ class Api {
             'br': br,
           });
           final json = _m(
-            await _json(url, timeout: const Duration(seconds: 3)),
+            await _json(url, timeout: configTimeout('mirror', 3)),
           );
           final address = _s(json['url']);
           final rate = _i(json['br']);
@@ -1235,12 +1539,21 @@ class Api {
             throw const DeterministicException('解析线路只给了试听片段');
           }
           final resolved = address.replaceFirst('http://', 'https://');
-          await _verified(resolved,
+          final total = await _verified(resolved,
               expectedDurationMS: durationMS, declaredKbps: rate.toDouble());
+          // The declared rate is a claim; the verified size
+          // caps it when it can be measured.
+          final measured = measuredKbps(total, durationMS) ??
+              measuredKbps(size > 0 ? size.toDouble() : null, durationMS);
+          final effective = measured == null ? rate : min(rate, measured);
           return ResolvedStream(
-              resolved, 'mirror', _qualityForKbps(rate.toDouble()),
-              kbps: rate);
-        },
+              resolved,
+              'mirror',
+              capActualQuality(
+                  _qualityForKbps(rate.toDouble()), effective),
+              kbps: effective);
+          },
+        ),
     ]);
   }
 
@@ -1297,7 +1610,18 @@ class Api {
     String level, {
     int durationMS = 0,
   }) {
-    const hosts = ['music.haitangw.cc', 'musicapi.haitangw.net'];
+    if (!lineEnabled('parser')) {
+      throw Exception('解析线路已停用，更新线路配置后再试');
+    }
+    // Hosts and endpoint templates come from the applied
+    // config, so a signed update that moves the parser
+    // really moves it.
+    final hosts = parserHosts();
+    final endpointName = switch (platform) {
+      'kg' => 'parserKg',
+      'kw' => 'parserKw',
+      _ => 'parserWy',
+    };
     final path = switch (platform) {
       'kg' => 'kg_song_kw.php',
       'kw' => 'kw.php',
@@ -1305,7 +1629,7 @@ class Api {
     };
     Future<ResolvedStream> one(String host) async {
       final url = Uri.parse(
-        'https://$host/music/$path',
+        Api.ep(endpointName, 'https://{host}/music/$path', host: host),
       ).replace(queryParameters: {'type': 'json', 'id': id, 'level': level});
       final json = _m(await _json(
         url,
@@ -1314,7 +1638,7 @@ class Api {
               'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
           'Referer': 'https://music.haitangw.cc/',
         },
-        timeout: const Duration(seconds: 6),
+        timeout: configTimeout('parser', 6),
       ));
       final data = _m(json['data']);
       final address = _s(data['url']);
@@ -1323,20 +1647,7 @@ class Api {
       }
       final streamMS = parseDurationMS(_s(data['duration']));
       final bytes = _parseByteCount(_s(data['size']));
-      if (level == 'jymaster') {
-        final quality = _s(data['quality']);
-        if (!quality.contains('母带') ||
-            streamMS <= 0 ||
-            bytes <= 0 ||
-            bytes * 8 / streamMS < 400 ||
-            isPreview(
-              bytes: bytes,
-              streamDurationMS: streamMS,
-              expectedDurationMS: durationMS,
-            )) {
-          throw const DeterministicException('这首歌没有母带档');
-        }
-      } else if (isPreview(
+      if (isPreview(
             bytes: bytes > 0 ? bytes : null,
             streamDurationMS: streamMS > 0 ? streamMS : null,
             expectedDurationMS: durationMS,
@@ -1350,41 +1661,89 @@ class Api {
         throw const DeterministicException('解析线路只给了试听片段');
       }
       final resolved = address.replaceFirst('http://', 'https://');
-      await _verified(resolved, expectedDurationMS: durationMS);
-      final actual = switch (level) {
-        'jymaster' => Quality.master,
-        'lossless' => Quality.lossless,
-        'exhigh' || 'hq' => Quality.high,
-        _ => Quality.standard,
-      };
-      final kbps =
-          streamMS > 0 && bytes > 0 ? (bytes * 8 / streamMS).round() : null;
+      final total = await _verified(resolved, expectedDurationMS: durationMS);
+      // Measured from the verified size over the known full
+      // length when possible, else the line's own size and
+      // length fields; the smaller reading caps the claim.
+      final readings = <int>[
+        if (measuredKbps(total, durationMS) != null)
+          measuredKbps(total, durationMS)!,
+        if (measuredKbps(bytes > 0 ? bytes : null, streamMS) != null)
+          measuredKbps(bytes, streamMS)!,
+      ];
+      final kbps = readings.isEmpty ? null : readings.reduce(min);
+      // Master is earned twice: the quality word on a token
+      // boundary, and a measured master rate over a known
+      // full length. A playable stream that cannot prove
+      // master is kept and labelled what it measures as,
+      // so the actual-tier race can still hold it behind a
+      // proven higher tier.
+      final masterProven = level == 'jymaster' &&
+          masterWordProven(_s(data['quality'])) &&
+          durationMS > 0 &&
+          streamMS > 0 &&
+          (kbps ?? 0) >= masterMinKbps();
+      final claimed = _parserLevelQuality(level);
+      final actual = masterProven
+          ? Quality.master
+          : capActualQuality(
+              claimed == Quality.master ? Quality.lossless : claimed, kbps);
       return ResolvedStream(resolved, 'parser-$platform', actual, kbps: kbps);
     }
 
-    return _raceFirst([for (final host in hosts) () => one(host)])
-        .catchError((Object e) async {
+    Future<ResolvedStream> raceHosts() => _raceByActualQuality([
+          for (final host in hosts)
+            (
+              ceiling: _parserLevelQuality(level).rank,
+              delay: Duration.zero,
+              run: () => one(host),
+            ),
+        ]);
+    return raceHosts().catchError((Object e) async {
       // Deterministic refusals are not retried.
       if (e is DeterministicException) throw e;
       await Future<void>.delayed(const Duration(milliseconds: 300));
-      return _raceFirst([for (final host in hosts) () => one(host)]);
+      return raceHosts();
     });
   }
 
   static Future<ResolvedStream> _resolveQq(Song song, Quality quality) {
-    const ladder = {
-      Quality.master: ['14', '10', '8', '6'],
-      Quality.hires: ['14', '10', '8', '6'],
-      Quality.lossless: ['10', '8', '6'],
-      Quality.high: ['8', '6'],
-      Quality.standard: ['6'],
+    if (!lineEnabled('public')) {
+      throw Exception('解析线路已停用，更新线路配置后再试');
+    }
+    const fullLadder = ['14', '10', '8', '6'];
+    final fallbackTop = switch (quality) {
+      Quality.master || Quality.hires => '14',
+      Quality.lossless => '10',
+      Quality.high => '8',
+      Quality.standard => '6',
     };
+    final configuredTop =
+        configTier('qqPublic', qualityToken(quality), fallbackTop);
+    final top = fullLadder.contains(configuredTop) &&
+            fullLadder.indexOf(configuredTop) >=
+                fullLadder.indexOf(fallbackTop)
+        ? configuredTop
+        : fallbackTop;
+    final ladder = fullLadder.sublist(fullLadder.indexOf(top));
     final id = (song.numericID != null && song.numericID!.isNotEmpty)
         ? song.numericID!
         : song.handle;
-    return _raceFirst([
-      for (final tier in ladder[quality]!)
-        () async {
+    Quality tierQuality(String tier) => switch (tier) {
+          '14' => Quality.hires,
+          '10' => Quality.lossless,
+          '8' => Quality.high,
+          _ => Quality.standard,
+        };
+    // All rungs ask in parallel, but the winner is judged
+    // by actual tier: the standard rung landing first is
+    // held for the tier window, not played at once.
+    return _raceByActualQuality([
+      for (final tier in ladder)
+        (
+          ceiling: tierQuality(tier).rank,
+          delay: Duration.zero,
+          run: () async {
           // Intermittent per-song/per-tier risk control: the
           // same request refused now succeeds seconds later.
           Object? last;
@@ -1401,7 +1760,7 @@ class Api {
                 await _json(
                   url,
                   headers: const {'User-Agent': 'Mozilla/5.0'},
-                  timeout: const Duration(seconds: 5),
+                  timeout: configTimeout('qqPublic', 5),
                 ),
               );
               final data = _m(json['data']);
@@ -1416,17 +1775,21 @@ class Api {
                 throw const DeterministicException('解析线路只给了试听片段');
               }
               final resolved = address.replaceFirst('http://', 'https://');
-              await _verified(resolved,
+              final total = await _verified(resolved,
                   expectedDurationMS: song.durationMS,
                   declaredKbps: kbps > 0 ? kbps.toDouble() : null);
-              final actual = switch (tier) {
-                '14' => Quality.hires,
-                '10' => Quality.lossless,
-                '8' => Quality.high,
-                _ => Quality.standard,
-              };
-              return ResolvedStream(resolved, 'qq-public', actual,
-                  kbps: kbps > 0 ? kbps : null);
+              final measured = measuredKbps(total, song.durationMS);
+              final readings = <int>[
+                if (kbps > 0) kbps,
+                if (measured != null) measured,
+              ];
+              final effective =
+                  readings.isEmpty ? null : readings.reduce(min);
+              return ResolvedStream(
+                  resolved,
+                  'qq-public',
+                  capActualQuality(tierQuality(tier), effective),
+                  kbps: effective);
             } on DeterministicException catch (e) {
               if (e.message.contains('试听')) rethrow;
               last = e;
@@ -1435,7 +1798,8 @@ class Api {
             }
           }
           throw last ?? Exception('解析线路没有给出播放地址');
-        },
+          },
+        ),
     ]);
   }
 
@@ -1459,7 +1823,7 @@ class Api {
         'User-Agent': 'Mozilla/5.0',
         'Referer': 'https://www.kuwo.cn/',
       },
-      timeout: const Duration(seconds: 5),
+      timeout: configTimeout('kwSearch', 5),
     );
     final pattern = RegExp(
       r"'SONGNAME':'([^']*)'[\s\S]*?'ARTIST':'([^']*)'[\s\S]*?'DURATION':'([^']*)'[\s\S]*?'MUSICRID':'MUSIC_(\d+)'",
@@ -1478,14 +1842,27 @@ class Api {
 
   static Future<ResolvedStream> _resolveKuwo(String rid, Quality quality,
       {int durationMS = 0}) {
-    final level = switch (quality) {
+    final fallback = switch (quality) {
       Quality.master || Quality.hires || Quality.lossless => 'lossless',
       Quality.high => 'hq',
       Quality.standard => 'standard',
     };
-    return _hedgedChain([
-      for (final one in {level, 'hq', 'standard'})
-        () => _parser('kw', rid, one, durationMS: durationMS),
+    final configured = configTier('kuwo', qualityToken(quality), fallback);
+    final level = const {'lossless', 'hq', 'standard'}.contains(configured) &&
+            _parserLevelQuality(configured).rank <= quality.rank
+        ? configured
+        : fallback;
+    final levels = [level, 'hq', 'standard']
+        .where((one) => _parserLevelQuality(one).rank <= quality.rank)
+        .toSet()
+        .toList();
+    return _raceByActualQuality([
+      for (var i = 0; i < levels.length; i++)
+        (
+          ceiling: _parserLevelQuality(levels[i]).rank,
+          delay: configHedge('hedgeNormalMS', 600) * i,
+          run: () => _parser('kw', rid, levels[i], durationMS: durationMS),
+        ),
     ]);
   }
 
@@ -1659,18 +2036,112 @@ class Api {
   static String cleanTitleForTest(String name, String artist) =>
       _cleanTitle(name, artist);
 
+  /// Traditional characters folded to simplified before
+  /// comparison, so the same title filed either way meets.
+  /// Folding only ever equates script variants of one
+  /// character; version words are compared on the raw
+  /// title, so it cannot merge different cuts.
+  static const _traditionalToSimplified = <String, String>{
+    '倫': '伦', '傑': '杰', '華': '华', '國': '国', '愛': '爱', '夢': '梦',
+    '風': '风', '雲': '云', '樂': '乐', '劉': '刘', '張': '张', '陳': '陈',
+    '楊': '杨', '黃': '黄', '吳': '吴', '鄭': '郑', '謝': '谢', '韓': '韩',
+    '馮': '冯', '於': '于', '蕭': '萧', '葉': '叶', '蘇': '苏', '盧': '卢',
+    '蔣': '蒋', '賈': '贾', '閻': '阎', '餘': '余', '鍾': '钟', '範': '范',
+    '譚': '谭', '鄒': '邹', '陸': '陆', '顧': '顾', '龍': '龙', '萬': '万',
+    '錢': '钱', '湯': '汤', '賀': '贺', '賴': '赖', '龔': '龚', '牆': '墙',
+    '歲': '岁', '無': '无', '聲': '声', '東': '东', '長': '长', '飛': '飞',
+    '麼': '么', '這': '这', '裡': '里', '們': '们', '個': '个', '來': '来',
+    '時': '时', '會': '会', '還': '还', '說': '说', '對': '对', '開': '开',
+    '關': '关', '聽': '听', '見': '见', '過': '过', '進': '进', '遠': '远',
+    '邊': '边', '達': '达', '選': '选', '連': '连', '運': '运', '遲': '迟',
+    '遺': '遗', '鄰': '邻', '釋': '释', '錄': '录', '錦': '锦', '錯': '错',
+    '門': '门', '閃': '闪', '閉': '闭', '問': '问', '閒': '闲', '間': '间',
+    '闊': '阔', '閱': '阅', '隊': '队', '階': '阶', '際': '际', '隨': '随',
+    '隱': '隐', '雙': '双', '雜': '杂', '離': '离', '難': '难', '電': '电',
+    '霧': '雾', '靜': '静', '頂': '顶', '順': '顺', '須': '须', '預': '预',
+    '領': '领', '頭': '头', '頻': '频', '題': '题', '額': '额', '顏': '颜',
+    '願': '愿', '類': '类', '飯': '饭', '飲': '饮', '飾': '饰', '養': '养',
+    '館': '馆', '馬': '马', '駐': '驻', '駛': '驶', '騎': '骑', '騙': '骗',
+    '騰': '腾', '驚': '惊', '體': '体', '髮': '发', '鬥': '斗', '鬧': '闹',
+    '魚': '鱼', '鳥': '鸟', '鳳': '凤', '鳴': '鸣', '鴨': '鸭', '點': '点',
+    '黨': '党', '齊': '齐', '齒': '齿', '龜': '龟',
+  };
+
+  static String foldScript(String value) => value
+      .split('')
+      .map((c) => _traditionalToSimplified[c] ?? c)
+      .join();
+
   @visibleForTesting
-  static String normalizeTitle(String value) => value.toLowerCase().replaceAll(
-      RegExp(r'[\s\-—_·・,，。!！?？:：;；'
-          "'"
-          r'"“”‘’()（）\[\]【】]'),
-      '');
+  static String normalizeTitle(String value) =>
+      foldScript(value).toLowerCase().replaceAll(
+          RegExp(r'[\s\-—_·・,，。!！?？:：;；'
+              "'"
+              r'"“”‘’()（）\[\]【】]'),
+          '');
+
+  /// English stage names filed under the Chinese name on
+  /// some lines, expanded both ways. Config additions merge
+  /// over the built-in table, length-capped.
+  static const _artistAliases = <String, String>{
+    'deserts chang': '张悬', 'eason chan': '陈奕迅', 'namewee': '黄明志',
+    'jay chou': '周杰伦', 'jj lin': '林俊杰', 'g.e.m.': '邓紫棋',
+    'gem': '邓紫棋', 'jolin tsai': '蔡依林', 'a-mei': '张惠妹',
+    'amei': '张惠妹', 'leehom wang': '王力宏', 'khalil fong': '方大同',
+    'david tao': '陶喆', 'stefanie sun': '孙燕姿', 'fish leong': '梁静茹',
+    'angela chang': '张韶涵', 'cyndi wang': '王心凌', 'rainie yang': '杨丞琳',
+    'ella chen': '陈嘉桦', 'hebe tien': '田馥甄', 'selina jen': '任家萱',
+    'lo ta-yu': '罗大佑', 'jonathan lee': '李宗盛', 'wakin chau': '周华健',
+    'emil chau': '周华健', 'sammi cheng': '郑秀文', 'kelly chen': '陈慧琳',
+    'miriam yeung': '杨千嬅', 'hacken lee': '李克勤', 'alan tam': '谭咏麟',
+    'leslie cheung': '张国荣', 'anita mui': '梅艳芳', 'teresa teng': '邓丽君',
+    'faye wong': '王菲', 'sandy lam': '林忆莲', 'coco lee': '李玟',
+    'elva hsiao': '萧亚轩', 'show lo': '罗志祥', 'andy lau': '刘德华',
+    'jacky cheung': '张学友', 'aaron kwok': '郭富城', 'leon lai': '黎明',
+    'nicholas tse': '谢霆锋', 'edison chen': '陈冠希', 'mc hotdog': '热狗',
+    'crowd lu': '卢广仲', 'eric chou': '周兴哲', 'lala hsu': '徐佳莹',
+    'eve ai': '艾怡良', 'waa wei': '魏如萱', 'sodagreen': '苏打绿',
+    'mayday': '五月天', 'jayfung': '冯允谦',
+  };
+
+  static Map<String, String> get _mergedAliases {
+    final out = Map<String, String>.of(_artistAliases);
+    final extra = lineConfig['aliases'];
+    if (extra is Map) {
+      for (final entry in extra.entries) {
+        final key = '${entry.key}'.trim().toLowerCase();
+        final value = '${entry.value}'.trim();
+        if (key.isNotEmpty &&
+            key.length <= 80 &&
+            value.isNotEmpty &&
+            value.length <= 80) {
+          out[key] = value;
+        }
+      }
+    }
+    return out;
+  }
+
+  /// One credited name plus its alias in either direction,
+  /// normalized.
+  static List<String> _expandedName(String name) {
+    final aliases = _mergedAliases;
+    final names = <String>{normalizeTitle(name)};
+    final alias = aliases[name.trim().toLowerCase()];
+    if (alias != null) names.add(normalizeTitle(alias));
+    for (final entry in aliases.entries) {
+      if (entry.value == name.trim()) names.add(normalizeTitle(entry.key));
+    }
+    return names.where((e) => e.isNotEmpty).toList();
+  }
 
   /// Which match tier a candidate earns, or null for a
   /// different recording. Title (distinguishing brackets
   /// kept), version markers and the lead artist must all
   /// agree; the length gap then sets the tier: tier 1
-  /// within 3 s, tier 2 within 5 s, tier 3 within 10 s.
+  /// within 3 s, tier 2 within 5 s, tier 3 within 10 s
+  /// (config may only tighten those ceilings). An empty
+  /// wanted artist demotes to tier 3 inside 5 s.
   /// An unknown length on either side earns no tier at
   /// all: title and artist alone cannot tell a full cut
   /// from an edit, so it never substitutes.
@@ -1690,25 +2161,36 @@ class Api {
     // credited only to the featured singer never stands in
     // for the lead. No artist on the wanted side is no
     // evidence either way and does not block on its own.
-    final wantArtists = splitArtists(want.artist)
-        .map(normalizeTitle)
-        .where((e) => e.isNotEmpty)
-        .toList();
-    final gotArtists = splitArtists(candidate.artist)
-        .map(normalizeTitle)
-        .where((e) => e.isNotEmpty)
-        .toList();
-    if (wantArtists.isNotEmpty &&
-        (gotArtists.isEmpty ||
-            !wantArtists.contains(gotArtists.first) ||
-            !gotArtists.contains(wantArtists.first))) {
-      return null;
-    }
+    final wantCredits = splitArtists(want.artist);
+    final gotCredits = splitArtists(candidate.artist);
+    final wantAll = wantCredits.expand(_expandedName).toSet();
+    final gotAll = gotCredits.expand(_expandedName).toSet();
+    final (t1, t2, t3) = matchTolerancesMS();
     if (want.durationMS <= 0 || candidate.durationMS <= 0) return null;
     final diff = (candidate.durationMS - want.durationMS).abs();
-    if (diff <= 3000) return 1;
-    if (diff <= 5000) return 2;
-    if (diff <= 10000) return 3;
+    if (wantAll.isEmpty) {
+      // No artist on the wanted side is no evidence: exact
+      // title and version words with a close length may
+      // still play, but only as the weakest tier and only
+      // inside the tier-2 window.
+      return diff <= t2 ? 3 : null;
+    }
+    // Lead singer must meet on both sides, aliases and
+    // script variants included: each side's first credited
+    // name (or its alias) has to appear in the other side's
+    // credits.
+    final wantLead = _expandedName(wantCredits.first).toSet();
+    final gotLead = gotCredits.isEmpty
+        ? const <String>{}
+        : _expandedName(gotCredits.first).toSet();
+    if (gotAll.isEmpty ||
+        gotLead.intersection(wantAll).isEmpty ||
+        wantLead.intersection(gotAll).isEmpty) {
+      return null;
+    }
+    if (diff <= t1) return 1;
+    if (diff <= t2) return 2;
+    if (diff <= t3) return 3;
     return null;
   }
 
@@ -1726,12 +2208,22 @@ class Api {
     }.where((e) => e.trim().isNotEmpty).toList();
     final tried = <String>{'${song.line.name}:${song.handle}'};
     Object? last;
+    // Catalogs run in the configured order; a catalog
+    // switched off in the config is not searched, and its
+    // candidates never enter the race.
+    Future<List<Song>> catalog(String key, String keyword) =>
+        switch (key) {
+          'wy' => _netease(keyword),
+          'tx' => _qq(keyword),
+          'kg' => _kugou(keyword),
+          _ => _kuwo(keyword),
+        };
+    final catalogs = crossOrder().where(lineEnabled).toList();
+    if (catalogs.isEmpty) throw Exception('解析线路已停用，更新线路配置后再试');
     for (final keyword in keywords) {
       final groups = await Future.wait([
-        _netease(keyword).catchError((_) => <Song>[]),
-        _qq(keyword).catchError((_) => <Song>[]),
-        _kugou(keyword).catchError((_) => <Song>[]),
-        _kuwo(keyword).catchError((_) => <Song>[]),
+        for (final key in catalogs)
+          catalog(key, keyword).catchError((_) => <Song>[]),
       ]);
       final candidates = <({Song song, int tier, int diff})>[];
       for (final candidate in groups.expand((e) => e)) {
@@ -1777,8 +2269,13 @@ class Api {
 
   static Future<LyricsSheet> lyrics(Song song) async {
     try {
-      if (song.line == Line.one) return await _wyLyrics(song.handle);
-      if (song.line == Line.two) return await _qqLyrics(song.handle);
+      if (song.line == Line.one && lineEnabled('lyricsWy')) {
+        return await _wyLyrics(song.handle);
+      }
+      if (song.line == Line.two && lineEnabled('lyricsTx')) {
+        return await _qqLyrics(song.handle);
+      }
+      if (!lineEnabled('lyricsWy')) return const LyricsSheet();
       // Other lines: same-song lookup on line one, tight match only.
       final found = await _netease('${song.name} ${song.artist}');
       for (final candidate in found) {
@@ -1811,7 +2308,7 @@ class Api {
       await _json(
         url,
         headers: _wyHeaders,
-        timeout: const Duration(seconds: 8),
+        timeout: configTimeout('lyric', 8),
       ),
     );
     String body(String key) => _s(_m(json[key])['lyric']);
@@ -2962,7 +3459,19 @@ class Store extends ChangeNotifier {
   }
 
   void logDiagnostic(String message) {
-    diagnostics.insert(0, '${DateTime.now()} $message');
+    // Sanitized on write, not only on copy: links, paths,
+    // credentials and long numbers never enter the record.
+    var clean = message;
+    clean = clean.replaceAll(RegExp(r'https?://\S+'), '[链接]');
+    clean = clean.replaceAll(
+        RegExp(r'(token|cookie|password|passwd|secret|api[_-]?key|authorization)'
+            r'\s*[:=]\s*\S+',
+            caseSensitive: false),
+        r'$1=[已隐藏]');
+    clean = clean.replaceAll(
+        RegExp(r'(?:[A-Za-z]:\\|/)(?:[^\s/\\]+[\\/])+[^\s]*'), '[路径]');
+    clean = clean.replaceAll(RegExp(r'\b\d{7,}\b'), '[数字]');
+    diagnostics.insert(0, '${DateTime.now()} $clean');
     if (diagnostics.length > 50) diagnostics = diagnostics.sublist(0, 50);
     save();
   }
@@ -3056,6 +3565,28 @@ class PlayerCtl extends ChangeNotifier {
       }
     }));
     _subscriptions.add(_player.playerStateStream.listen((state) {
+      // Headphone unplug / system interruption pauses the
+      // platform player behind our back. That is a pause
+      // intent: cancel any resolve still in flight so the
+      // pending song cannot start sounding afterwards, and
+      // never let the stall recovery resurrect it. Our own
+      // pauses clear _wantsPlay first, so they never trip
+      // this. The loading state of a fresh source is not an
+      // interruption: only a ready source that was sounding
+      // (or resolving over a sounding one) counts.
+      if (!state.playing &&
+          _wantsPlay &&
+          state.processingState == ProcessingState.ready &&
+          (_startedSounding || _interruptWatch)) {
+        _wantsPlay = false;
+        _generation++;
+        _interruptWatch = false;
+        _stopStallTimer();
+        buffering = false;
+        playing = false;
+        _notify();
+        return;
+      }
       playing = state.playing;
       buffering = state.processingState == ProcessingState.loading ||
           state.processingState == ProcessingState.buffering;
@@ -3105,6 +3636,25 @@ class PlayerCtl extends ChangeNotifier {
   /// the lyrics surface shows loading instead of 暂无歌词.
   bool lyricsLoading = false;
   bool _wantsPlay = false;
+
+  /// True once the current song's source is loaded into the
+  /// platform player. Pausing or seeking while a resolve is
+  /// still in flight acts on intent, not on the old source:
+  /// resume re-resolves the current song, and a seek is
+  /// remembered and applied when the source lands.
+  bool _sourceLoaded = false;
+  String? _loadedSongId;
+  Duration? _pendingSeek;
+
+  /// The old song was sounding when this attempt started, so
+  /// an external pause during the resolve is an interruption
+  /// of this attempt too.
+  bool _interruptWatch = false;
+
+  /// Song already counted as played for this queue entry, so
+  /// pause/resume and line switches never double-count and
+  /// a superseded attempt never counts at all.
+  String? _countedKey;
   bool _recovering = false;
   int _recoveryAttempts = 0;
   Duration _lastAdvancePosition = Duration.zero;
@@ -3232,6 +3782,7 @@ class PlayerCtl extends ChangeNotifier {
     if (songs.isEmpty || start < 0 || start >= songs.length) return;
     queue = List.of(songs);
     playContext = source;
+    _countedKey = null;
     Soda30Data.instance.recordEvent(SodaEventType.queueChanged, songs[start],
         source: 'replace:$source:${songs.length}');
     saveState();
@@ -3302,6 +3853,10 @@ class PlayerCtl extends ChangeNotifier {
 
   Future<void> pauseByUser() async {
     _wantsPlay = false;
+    _interruptWatch = false;
+    // Cancels any resolve in flight: its song must not
+    // start after the pause. The current song and position
+    // stay as resume intent.
     _generation++;
     _stopStallTimer();
     await _player.pause();
@@ -3318,7 +3873,8 @@ class PlayerCtl extends ChangeNotifier {
   Future<void> _playAt(int i,
       {Duration resumeAt = Duration.zero,
       Quality? qualityOverride,
-      bool countPlay = true}) async {
+      bool countPlay = true,
+      bool crossOnly = false}) async {
     if (_disposed || i < 0 || i >= queue.length) return;
     // AutoMix: a track change while the old song is sounding
     // fades the old one out (once the new address is resolved,
@@ -3336,6 +3892,10 @@ class PlayerCtl extends ChangeNotifier {
     buffering = true;
     _startedSounding = false;
     _wantsPlay = true;
+    _interruptWatch = playing;
+    _sourceLoaded = false;
+    _loadedSongId = null;
+    if (!crossOnly) _pendingSeek = null;
     if (_history.isEmpty || _history.last != i) _history.add(i);
     _ensureStallTimer();
     if (countPlay) _recoveryAttempts = 0;
@@ -3382,12 +3942,13 @@ class PlayerCtl extends ChangeNotifier {
         }
       }
       String address;
-      playingLocal = localPath != null;
-      if (localPath != null) {
+      playingLocal = !crossOnly && localPath != null;
+      if (!crossOnly && localPath != null) {
         address = localPath;
       } else if (store.offline) {
         throw Exception('离线模式，只显示已下载');
-      } else if (_prefetchedID == song.id &&
+      } else if (!crossOnly &&
+          _prefetchedID == song.id &&
           _prefetchedAddress != null &&
           _prefetchedQuality == activeQuality) {
         address = _prefetchedAddress!;
@@ -3396,7 +3957,8 @@ class PlayerCtl extends ChangeNotifier {
           activeQuality = _prefetchedActualQuality!;
         }
       } else {
-        address = await _resolveWithFallback(song, activeQuality, ticket);
+        address = await _resolveWithFallback(song, activeQuality, ticket,
+            crossOnly: crossOnly);
       }
       // A newer tap supersedes this attempt at every step: after
       // each await, a stale attempt must not load, adjust or
@@ -3441,13 +4003,21 @@ class PlayerCtl extends ChangeNotifier {
         await load(address);
       }
       if (ticket != _generation || _disposed) return;
+      _sourceLoaded = true;
+      _loadedSongId = song.id;
       await _stage('setVolume', song,
           () => _player.setVolume(crossfade ? 0 : _effectiveVolume));
       if (ticket != _generation || _disposed) return;
       await _stage('setSpeed', song, () => _player.setSpeed(speed));
       if (ticket != _generation || _disposed) return;
-      if (resumeAt > Duration.zero) {
-        await _player.seek(resumeAt);
+      // A seek made while resolving is intent for this song,
+      // applied now that its source is loaded; it was never
+      // applied to the previous song.
+      final seekTarget = _pendingSeek ?? resumeAt;
+      _pendingSeek = null;
+      if (seekTarget > Duration.zero) {
+        await _stage('seek', song, () => _player.seek(seekTarget));
+        position = seekTarget;
         if (ticket != _generation || _disposed) return;
       }
       if (!_wantsPlay) {
@@ -3458,13 +4028,16 @@ class PlayerCtl extends ChangeNotifier {
       await _stage('play', song, () => _player.play());
       if (ticket != _generation || _disposed) return;
       _startedSounding = true;
-      _lastAdvancePosition = resumeAt;
+      _interruptWatch = false;
+      _lastAdvancePosition = position;
       _lastAdvanceAt = DateTime.now();
       // Playback has actually started; count it once for this
       // attempt. Pausing and resuming the same attempt, a failed
       // attempt and a superseded attempt never add a count.
-      if (countPlay && _recordedTicket != ticket) {
+      final countKey = '$i:${song.id}';
+      if (countPlay && _recordedTicket != ticket && _countedKey != countKey) {
         _recordedTicket = ticket;
+        _countedKey = countKey;
         store.recordPlay(song, context: playContext);
       }
       if (crossfade) {
@@ -3472,6 +4045,8 @@ class PlayerCtl extends ChangeNotifier {
       }
     } catch (e) {
       if (ticket != _generation || _disposed) return;
+      _sourceLoaded = false;
+      _loadedSongId = null;
       buffering = false;
       playing = false;
       _wantsPlay = false;
@@ -3488,7 +4063,8 @@ class PlayerCtl extends ChangeNotifier {
   }
 
   Future<String> _resolveWithFallback(
-      Song song, Quality picked, int ticket) async {
+      Song song, Quality picked, int ticket,
+      {bool crossOnly = false}) async {
     final ladder =
         store.smartAudio ? SmartAudioEngine.fallbackLadder(picked) : [picked];
     Object? lastError;
@@ -3496,12 +4072,20 @@ class PlayerCtl extends ChangeNotifier {
       try {
         if (debugResolve != null) {
           final address = await debugResolve!(song, tier);
-          activeQuality = tier;
+          // A superseded attempt must not overwrite the
+          // badge of the song that replaced it.
+          if (ticket == _generation && !_disposed) {
+            activeQuality = tier;
+          }
           return address;
         }
-        final stream = await Api.resolveDetailed(song, tier);
-        // Badge shows the tier that actually arrived.
-        activeQuality = stream.actualQuality;
+        final stream =
+            await Api.resolveDetailed(song, tier, crossOnly: crossOnly);
+        // Badge shows the tier that actually arrived, and
+        // only for the attempt still in charge.
+        if (ticket == _generation && !_disposed) {
+          activeQuality = stream.actualQuality;
+        }
         return stream.url;
       } catch (e) {
         lastError = e;
@@ -3584,7 +4168,7 @@ class PlayerCtl extends ChangeNotifier {
 
   Future<void> _recoverStall() async {
     final song = current;
-    if (song == null || _recovering) return;
+    if (song == null || _recovering || !_wantsPlay) return;
     if (_recoveryAttempts >= 3) {
       if (queue.length > 1 && repeat != RepeatMode.one) {
         _recoveryAttempts = 0;
@@ -3649,6 +4233,9 @@ class PlayerCtl extends ChangeNotifier {
 
   void _onCompleted() {
     if (_disposed) return;
+    // Paused or interrupted at the tail: do not advance
+    // behind the user's back.
+    if (!_wantsPlay && !sleepAfterSong) return;
     // Natural end of the song, recorded once per attempt;
     // a repeated state event for the same attempt is not
     // a second completion.
@@ -3678,6 +4265,7 @@ class PlayerCtl extends ChangeNotifier {
           // A finished song starting over is a new play.
           if (!_disposed && ticket == _generation && song != null) {
             _completedTicket = -1;
+            _countedKey = '$index:${song.id}';
             store.recordPlay(song, context: playContext);
           }
         } catch (_) {
@@ -3693,8 +4281,16 @@ class PlayerCtl extends ChangeNotifier {
     if (current == null) return;
     if (playing || buffering) {
       await pauseByUser();
-    } else if (error != null) {
-      await _playAt(index);
+    } else if (error != null ||
+        !_sourceLoaded ||
+        _loadedSongId != current!.id) {
+      // Paused or interrupted while resolving (or never
+      // loaded): resume means resolving the current song
+      // again at the remembered position, never pressing
+      // play on whatever source the platform still holds.
+      final resumeAt = _pendingSeek ?? position;
+      _pendingSeek = null;
+      await _playAt(index, resumeAt: resumeAt);
     } else {
       _wantsPlay = true;
       _ensureStallTimer();
@@ -3715,6 +4311,7 @@ class PlayerCtl extends ChangeNotifier {
 
   Future<void> next({bool auto = false}) async {
     if (queue.isEmpty) return;
+    _countedKey = null;
     // A manual next before the natural end is a skip; the
     // automatic advance after completion is not.
     final leaving = current;
@@ -3739,8 +4336,10 @@ class PlayerCtl extends ChangeNotifier {
 
   Future<void> previous() async {
     if (queue.isEmpty) return;
-    if (position.inSeconds > 3) {
+    _countedKey = null;
+    if (position.inSeconds > 3 && _sourceLoaded) {
       await _player.seek(Duration.zero);
+      position = Duration.zero;
       return;
     }
     if (shuffle && _history.length > 1) {
@@ -3756,8 +4355,30 @@ class PlayerCtl extends ChangeNotifier {
     _lastAdvancePosition = target;
     _lastAdvanceAt = DateTime.now();
     _notify();
+    if (!_sourceLoaded || _loadedSongId != current?.id) {
+      // Still resolving: remember the target for the song
+      // being loaded instead of seeking the previous one.
+      _pendingSeek = target;
+      return;
+    }
+    final ticket = _generation;
     await _player.seek(target);
+    if (ticket != _generation || _disposed) return;
     _notify();
+  }
+
+  /// 一键换线: re-resolve the current song on same-song
+  /// lines only, keeping the position and the play count.
+  /// The native line that just failed is not asked again.
+  Future<void> switchLine() async {
+    final song = current;
+    if (song == null || store.offline) return;
+    _prefetchedID = null;
+    _prefetchedAddress = null;
+    _prefetchedActualQuality = null;
+    _pendingSeek = position;
+    await _playAt(index,
+        resumeAt: position, countPlay: false, crossOnly: true);
   }
 
   Future<void> setVolume(double v) async {
@@ -3802,6 +4423,10 @@ class PlayerCtl extends ChangeNotifier {
       index = -1;
       _generation++;
       _wantsPlay = false;
+      _sourceLoaded = false;
+      _loadedSongId = null;
+      _pendingSeek = null;
+      _countedKey = null;
       _stopStallTimer();
       sleepAfterSong = false;
       duration = Duration.zero;
@@ -3944,8 +4569,21 @@ class PlayerCtl extends ChangeNotifier {
     File? tempFile;
     File? finalFile;
     try {
-      final address = await (debugResolve?.call(song, store.downloadQuality) ??
-          Api.resolve(song, store.downloadQuality));
+      // Resolve detailed so the download record carries the
+      // tier that actually arrived, not the requested one.
+      // The test seam cannot prove a tier, so it records
+      // none.
+      String address;
+      Quality? actualDownloadQuality;
+      if (debugResolve != null) {
+        address = await debugResolve!(song, store.downloadQuality);
+      } else {
+        final stream =
+            await Api.resolveDetailed(song, store.downloadQuality);
+        address = stream.url;
+        actualDownloadQuality =
+            stream.source == 'local' ? null : stream.actualQuality;
+      }
       if (!address.startsWith('http')) {
         // Already a local file: record it as the download so the
         // list and the disk agree.
@@ -3953,7 +4591,9 @@ class PlayerCtl extends ChangeNotifier {
         if (!await local.exists() || await local.length() == 0) {
           throw const ApiException(ApiErrorKind.network, '下载失败，请重试');
         }
-        final saved = Song.fromJson(song.toJson())..localPath = address;
+        final saved = Song.fromJson(song.toJson())
+          ..localPath = address
+          ..downloadedQuality = actualDownloadQuality?.name;
         store.downloads.insert(0, saved);
         await store.save();
         if (store.saveError != null) {
@@ -4048,7 +4688,9 @@ class PlayerCtl extends ChangeNotifier {
       await tempFile.rename(finalFile.path);
       _activeTempPaths.remove(tempFile.path);
       tempFile = null;
-      final saved = Song.fromJson(song.toJson())..localPath = finalFile.path;
+      final saved = Song.fromJson(song.toJson())
+        ..localPath = finalFile.path
+        ..downloadedQuality = actualDownloadQuality?.name;
       store.downloads.insert(0, saved);
       await store.save();
       if (store.saveError != null) {
@@ -5049,6 +5691,11 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _checkClipboardShare();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      // Backgrounding (or the system killing us next) keeps
+      // the queue and position for the next launch.
+      player.saveState();
     }
   }
 
@@ -5818,9 +6465,9 @@ class _ShellState extends State<Shell> {
   }
 }
 
-/// iOS MiniPlayer bar: 30 artwork radius 9, title 12 semibold,
-/// artist caption2, 44pt controls (prev/next 15 secondary, play
-/// 16 on a pale circle).
+/// iOS MiniPlayer bar (non-inline): 36 artwork radius 10,
+/// title 13 semibold, artist caption2, spacing 10, leading
+/// 12 / trailing 6 / vertical 4 padding, no equalizer bars.
 class MiniPlayer extends StatefulWidget {
   const MiniPlayer({super.key, required this.store, required this.player});
   final Store store;
@@ -5878,7 +6525,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
         child: Stack(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 4, 6, 4),
+              padding: const EdgeInsets.fromLTRB(12, 4, 6, 4),
               child: Row(
                 children: [
                   Expanded(
@@ -5943,12 +6590,8 @@ class _MiniPlayerState extends State<MiniPlayer> {
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
-                            Cover(url: song.cover, size: 34, radius: 10),
-                            const SizedBox(width: SodaLayout.sm),
-                            if (player.playing) ...[
-                              const SodaEqualizer(),
-                              const SizedBox(width: SodaLayout.sm),
-                            ],
+                            Cover(url: song.cover, size: 36, radius: 10),
+                            const SizedBox(width: 10),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -6502,16 +7145,20 @@ class _RoamPageState extends State<RoamPage> {
                           ? '换一批再试一次。'
                           : '有播放记录后，这里会按你常听的歌手推荐。',
             ),
-            SodaChip(
-              title: _failed && !store.offline ? '重试' : '去搜索',
-              icon: _failed && !store.offline
-                  ? CupertinoIcons.arrow_clockwise
-                  : CupertinoIcons.search,
-              selected: true,
-              onTap: _failed && !store.offline
-                  ? _loadRoam
-                  : (widget.onSearch ?? () {}),
-            ),
+            if (_failed && !store.offline)
+              SodaChip(
+                title: '重试',
+                icon: CupertinoIcons.arrow_clockwise,
+                selected: true,
+                onTap: _loadRoam,
+              )
+            else if (widget.onSearch != null)
+              SodaChip(
+                title: '去搜索',
+                icon: CupertinoIcons.search,
+                selected: true,
+                onTap: widget.onSearch,
+              ),
           ] else ...[
             PlayShuffleActions(songs: roamSongs, player: player),
             const SizedBox(height: SodaLayout.md),
@@ -7825,6 +8472,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 ListTile(
                   title: const Text('音效'),
+                  subtitle: sodaEqSupported
+                      ? null
+                      : const Text('Windows 上均衡器不可用，设置仅保存、不生效'),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [valueText(store.eqPreset), chevron()],
@@ -7993,12 +8643,19 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 ListTile(
                   title: const Text('一键换线'),
-                  subtitle: const Text('当前歌播不了时换条线路播'),
+                  subtitle: const Text('当前歌播不了时换条线路播，进度保留'),
+                  trailing: chevron(),
                   onTap: () {
-                    final c = player.current;
-                    if (c != null) {
-                      player.playQueue(player.queue, player.index);
+                    if (player.current == null) {
+                      toast(context, '先选一首歌再换线');
+                      return;
                     }
+                    if (store.offline) {
+                      toast(context, '离线模式下不能换线');
+                      return;
+                    }
+                    player.switchLine();
+                    toast(context, '正在换条线路播');
                   },
                 ),
               ]),
@@ -8034,11 +8691,36 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 ListTile(
                   title: const Text('我喜欢的音乐'),
-                  trailing: valueText('${store.liked.length} 首'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      valueText('${store.liked.length} 首'),
+                      const SizedBox(width: 4),
+                      chevron(),
+                    ],
+                  ),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => SongListPage(
+                            title: '我喜欢的音乐',
+                            songs: store.liked,
+                            store: store,
+                            player: player,
+                            liveSongs: () => store.liked,
+                          ))),
                 ),
                 ListTile(
                   title: const Text('我的歌单'),
-                  trailing: valueText('${store.playlists.length} 个'),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      valueText('${store.playlists.length} 个'),
+                      const SizedBox(width: 4),
+                      chevron(),
+                    ],
+                  ),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) =>
+                          LibraryPage(store: store, player: player))),
                 ),
                 ListTile(
                   title: const Text('导出歌单数据'),
@@ -8080,6 +8762,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 ListTile(
                   title: const Text('发行人'),
                   trailing: valueText('HAo Studio'),
+                ),
+                ListTile(
+                  title: const Text('开源许可'),
+                  subtitle: const Text('Soda 使用的开源组件及其许可'),
+                  trailing: chevron(),
+                  onTap: () => showLicensePage(
+                    context: context,
+                    applicationName: 'Soda',
+                    applicationVersion: '0.1.1 (build $sodaBuild)',
+                    applicationLegalese: '© 2026 HAo Studio',
+                  ),
                 ),
                 ListTile(
                   title: const Text('官网'),
@@ -9237,7 +9930,10 @@ class _PlayerPageState extends State<PlayerPage> {
                   toast(context, '已下载到本地');
                 }
               } catch (e) {
-                if (context.mounted) toast(context, '$e');
+                if (context.mounted) {
+                  toast(context,
+                      e is ApiException ? e.message : '下载失败，请重试');
+                }
               }
             },
           ),
@@ -9426,6 +10122,18 @@ class _PlayerPageState extends State<PlayerPage> {
                   Navigator.of(context).push(MaterialPageRoute(
                       builder: (_) =>
                           EqPage(store: widget.store, player: widget.player)));
+                }),
+            ListTile(
+                leading: const Icon(CupertinoIcons.arrow_2_circlepath),
+                title: const Text('换条线路播'),
+                subtitle: const Text('播不了时换线，进度保留'),
+                onTap: () {
+                  Navigator.pop(context);
+                  if (widget.store.offline) {
+                    toast(context, '离线模式下不能换线');
+                    return;
+                  }
+                  widget.player.switchLine();
                 }),
             ListTile(
                 leading: const Icon(CupertinoIcons.car_detailed),

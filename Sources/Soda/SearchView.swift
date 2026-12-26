@@ -63,7 +63,7 @@ struct SearchView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                SodaPageHeader(eyebrow: "Soda · Search", title: "搜索",
+                SodaPageHeader(title: "搜索",
                                subtitle: searched ? "结果按单曲、歌手、专辑和歌单整理。" : "输入歌名或歌手，马上开听。")
                     .padding(.horizontal, SodaLayout.inset)
                     .padding(.top, SodaSpacing.sm).padding(.bottom, SodaSpacing.md)
@@ -84,10 +84,10 @@ struct SearchView: View {
                                         .lineLimit(1)
                                         .padding(.horizontal, 14)
                                         .frame(minHeight: SodaLayout.touchTarget)
-                                        .background(Color.primary.opacity(0.045),
+                                        .background(sodaPalette.text.opacity(0.045),
                                                     in: Capsule())
                                         .overlay(Capsule().strokeBorder(
-                                            Color.primary.opacity(0.06),
+                                            sodaPalette.text.opacity(0.06),
                                             lineWidth: SodaElevation.hairline))
                                 }
                                 .buttonStyle(SodaPressButtonStyle())
@@ -105,10 +105,10 @@ struct SearchView: View {
                         .padding(.bottom, SodaSpacing.sm)
                 }
                 if !failedPlatforms.isEmpty {
-                    Button("\(failedPlatforms.joined(separator: "、")) \(failureSummary ?? "搜索失败")，结果不完整，点重试") {
+                    Button("部分线路暂时没响应，结果可能不完整，点按重试") {
                         runSearch()
                     }
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(sodaPalette.danger)
                     .frame(minHeight: SodaLayout.touchTarget)
                     .accessibilityHint("重新搜索")
                     .padding(.bottom, 6)
@@ -126,7 +126,7 @@ struct SearchView: View {
                 case nil: EmptyView()
                 }
             }
-            .navigationBarTitleDisplayMode(.inline)
+            .floatingDetailBar(isDark: sodaPalette.isDark)
             .onChange(of: keyword) { _ in
                 // Clearing the field is an explicit reset, not a
                 // query worth debouncing. Invalidate old requests now
@@ -224,9 +224,9 @@ struct SearchView: View {
                                 HStack(spacing: 12) {
                                     Text("\(index + 1)")
                                         .font(.body.weight(.semibold)).monospacedDigit()
-                                        .foregroundStyle(index < 3 ? sodaColor : .secondary)
+                                        .foregroundStyle(index < 3 ? sodaAccentText : sodaPalette.secondary)
                                         .frame(width: 24, alignment: .trailing)
-                                    Text(word).foregroundStyle(.primary).lineLimit(1)
+                                    Text(word).foregroundStyle(sodaPalette.text).lineLimit(1)
                                     Spacer()
                                     if index < 3 {
                                         Image(systemName: "flame.fill")
@@ -246,7 +246,7 @@ struct SearchView: View {
                     Section {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("加载热门搜索").foregroundStyle(.secondary)
+                            Text("加载热门搜索").foregroundStyle(sodaPalette.secondary)
                         }
                     } header: {
                         SodaSectionHeader(title: "热门搜索", subtitle: "正在整理").textCase(nil)
@@ -261,12 +261,12 @@ struct SearchView: View {
                     }
                     .listRowBackground(Color.clear)
                 }
-                Color.clear.frame(height: 90).listRowSeparator(.hidden)
+                Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .listRowSeparatorTint(Color.primary.opacity(0.07))
+            .listRowSeparatorTint(sodaPalette.text.opacity(0.07))
             .onAppear { loadHotWords() }
             .refreshable { await refreshHotWords() }
         } else {
@@ -280,7 +280,7 @@ struct SearchView: View {
                             SodaResultCard(title: artist.name, subtitle: artist.detail, cover: artist.cover, circular: true, badge: "歌手")
                         }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
                     }
-                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
+                    Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 case 2:
                     if albums.isEmpty && !searching { metaEmptyState(title: "没搜到专辑", icon: "square.stack", message: "换个专辑名再试。") }
                     ForEach(albums) { album in
@@ -288,7 +288,7 @@ struct SearchView: View {
                             SodaResultCard(title: album.name, subtitle: album.artist + " · " + album.detail, cover: album.cover, badge: "专辑")
                         }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
                     }
-                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
+                    Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 case 3:
                     if playlists.isEmpty && !searching { metaEmptyState(title: "没搜到歌单", icon: "music.note.list", message: "换个关键词再试。") }
                     ForEach(playlists) { hit in
@@ -296,18 +296,18 @@ struct SearchView: View {
                             SodaResultCard(title: hit.name, subtitle: hit.detail, cover: hit.cover, badge: "歌单")
                         }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
                     }
-                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
+                    Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 default:
                     if results.isEmpty && !searching { SodaEmptyState(title: "没搜到歌曲", icon: "magnifyingglass", message: "检查关键词，或去掉 Live、伴奏等后缀。") }
                     if searching && !results.isEmpty {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text("正在更新结果").font(.caption).foregroundStyle(.secondary)
+                            Text("正在更新结果").font(.caption).foregroundStyle(sodaPalette.secondary)
                         }
                     }
                     if !results.isEmpty {
                         Text("已显示 \(results.count) 首\(hasMore ? "，下滑继续加载" : "")")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(sodaPalette.secondary)
                     }
                     ForEach(Array(results.enumerated()),
                             id: \.element.id) { index, song in
@@ -332,13 +332,13 @@ struct SearchView: View {
                         .disabled(loadingMore)
                         .onAppear { if !loadingMore, !loadMoreStalled { loadMore() } }
                     }
-                    Color.clear.frame(height: 90).listRowSeparator(.hidden)
+                    Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 }
               }
               .listRowBackground(Color.clear)
             }.listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .listRowSeparatorTint(Color.primary.opacity(0.07))
+            .listRowSeparatorTint(sodaPalette.text.opacity(0.07))
         }
     }
     @ViewBuilder
@@ -502,9 +502,9 @@ private struct FlowChips: View {
                     }
                 }
                 .padding(.leading, SodaSpacing.md)
-                .background(Color.primary.opacity(0.045), in: Capsule())
+                .background(sodaPalette.text.opacity(0.045), in: Capsule())
                 .overlay(Capsule().strokeBorder(
-                    Color.primary.opacity(0.06),
+                    sodaPalette.text.opacity(0.06),
                     lineWidth: SodaElevation.hairline))
             }
         }

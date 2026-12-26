@@ -2291,3 +2291,101 @@ final class ShareDeepLinkTests: XCTestCase {
             URL(string: "https://example.com/")!))
     }
 }
+
+final class Build194Tests: XCTestCase {
+    // Every palette's small-text colours clear WCAG 4.5:1 on
+    // both the page background and the card surface.
+    func testPaletteTextContrastAtLeast45() {
+        for palette in SodaThemes.allPalettes {
+            for (label, rgb) in [
+                ("text", palette.textRGB),
+                ("secondary", palette.secondaryRGB),
+                ("danger", palette.dangerRGB),
+                ("success", palette.successRGB),
+            ] {
+                XCTAssertGreaterThanOrEqual(
+                    rgb.contrastRatio(with: palette.backgroundRGB),
+                    4.5, "\(palette.id) \(label) on background")
+                XCTAssertGreaterThanOrEqual(
+                    rgb.contrastRatio(with: palette.cardRGB),
+                    4.5, "\(palette.id) \(label) on card")
+            }
+        }
+    }
+
+    func testVersionMarkersSeparateRecordings() {
+        XCTAssertNotEqual(
+            NativeSource.versionMarkerSet("歌 (粤语版)"),
+            NativeSource.versionMarkerSet("歌 (国语版)"))
+        XCTAssertNotEqual(
+            NativeSource.versionMarkerSet("歌 (0.8倍速)"),
+            NativeSource.versionMarkerSet("歌 (1.25倍速)"))
+        XCTAssertNotEqual(
+            NativeSource.versionMarkerSet("歌 (合唱版)"),
+            NativeSource.versionMarkerSet("歌 (独唱版)"))
+        XCTAssertEqual(
+            NativeSource.versionMarkerSet("歌"),
+            NativeSource.candidateMarkerSet(title: "歌", album: "专辑"))
+        XCTAssertNotEqual(
+            NativeSource.versionMarkerSet("歌"),
+            NativeSource.candidateMarkerSet(
+                title: "歌", album: "巡演 Live 专辑"))
+    }
+
+    func testMasterProofWordBoundaries() {
+        XCTAssertFalse(NativeSource.qualitySaysMaster("remaster"))
+        XCTAssertFalse(NativeSource.qualitySaysMaster("Remastered"))
+        XCTAssertTrue(NativeSource.qualitySaysMaster("jymaster"))
+        XCTAssertTrue(NativeSource.qualitySaysMaster("超清母带"))
+    }
+
+    func testActualTokenOnlyCappedDown() {
+        XCTAssertEqual(
+            NativeSource.cappedActualToken(
+                claimed: "flac24bit", kbps: 320), "320k")
+        XCTAssertEqual(
+            NativeSource.cappedActualToken(
+                claimed: "320k", kbps: 1200), "320k")
+        XCTAssertEqual(
+            NativeSource.cappedActualToken(
+                claimed: "flac", kbps: 1400, selected: "128k"),
+            "128k")
+        XCTAssertEqual(
+            NativeSource.cappedActualToken(
+                claimed: "master", kbps: nil), "flac")
+    }
+
+    func testCacheFingerprintSeparatesPipeTitles() {
+        let a = StreamCache.fingerprint(
+            platform: "local", handle: "1", mediaMid: nil,
+            numericID: nil, contentID: nil,
+            name: "a|b", artist: "c", durationMS: 1000)
+        let b = StreamCache.fingerprint(
+            platform: "local", handle: "1", mediaMid: nil,
+            numericID: nil, contentID: nil,
+            name: "a", artist: "b|c", durationMS: 1000)
+        XCTAssertNotEqual(a, b)
+        XCTAssertNil(StreamCache.completeFile(songID: "x", tier: "flac"))
+    }
+
+    func testDiagnosticsSanitizedHidesSecrets() {
+        let raw = "token=abc123 Cookie: session=xyz "
+            + "Bearer deadbeef user@example.com "
+            + "https://example.com/a?sig=secret"
+        let cleaned = SodaDiagnostics.sanitized(raw)
+        XCTAssertFalse(cleaned.contains("abc123"))
+        XCTAssertFalse(cleaned.contains("deadbeef"))
+        XCTAssertFalse(cleaned.contains("user@example.com"))
+        XCTAssertFalse(cleaned.contains("sig=secret"))
+    }
+
+    func testHumanMessageFallsBackForSystemErrors() {
+        let system = NSError(
+            domain: NSURLErrorDomain, code: -1009,
+            userInfo: [NSLocalizedDescriptionKey:
+                "The Internet connection appears to be offline."])
+        XCTAssertEqual(
+            sodaHumanMessage(system, fallback: "网络好像断了，稍后再试"),
+            "网络好像断了，稍后再试")
+    }
+}
