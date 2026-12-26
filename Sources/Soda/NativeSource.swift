@@ -102,13 +102,13 @@ enum LineConfigSignature {
 /// the first update check.
 struct NativeSourceConfig: Codable, Sendable {
     var version: Int = 12
-    var matchTier1Seconds: Int = 5
-    var matchTier2Seconds: Int = 8
+    var matchTier1Seconds: Int = 3
+    var matchTier2Seconds: Int = 5
     /// Third match tier: exact title + exact artist + same
-    /// version words may differ in length by this much
-    /// (catalogs round and pad differently; 8 s rejected
-    /// genuine same recordings).
-    var matchTier3Seconds: Int = 18
+    /// version words may differ in length by this much.
+    /// Tightened from 18 s: that window let different cuts
+    /// and edits through as the same recording.
+    var matchTier3Seconds: Int = 10
     /// Hard ceiling for one whole resolve, all lines and
     /// hedges included, so a dead route can never leave the
     /// listener waiting through serial timeouts.
@@ -119,7 +119,7 @@ struct NativeSourceConfig: Codable, Sendable {
     var wyLosslessHedgeMS: Int = 600
     var wyMirrorHedgeMS: Int = 450
     var crossHedgeMS: Int = 400
-    var tierHoldMS: Int = 800
+    var tierHoldMS: Int = 1500
     var preresolveLeadSeconds: Int = 90
     /// Signed stream addresses die young; eight minutes
     /// keeps a repeat play instant without handing back a
@@ -346,9 +346,12 @@ struct NativeSourceConfig: Codable, Sendable {
     var clamped: NativeSourceConfig {
         var copy = self
         copy.version = max(0, version)
-        copy.matchTier1Seconds = min(30, max(0, matchTier1Seconds))
-        copy.matchTier2Seconds = min(60, max(copy.matchTier1Seconds, matchTier2Seconds))
-        copy.matchTier3Seconds = min(30, max(copy.matchTier2Seconds, matchTier3Seconds))
+        // Published configuration may only tighten the
+        // match windows, never loosen them past the
+        // built-in ceilings.
+        copy.matchTier1Seconds = min(3, max(0, matchTier1Seconds))
+        copy.matchTier2Seconds = min(5, max(copy.matchTier1Seconds, matchTier2Seconds))
+        copy.matchTier3Seconds = min(10, max(copy.matchTier2Seconds, matchTier3Seconds))
         copy.resolveBudgetMS = min(60_000, max(3_000, resolveBudgetMS))
         if artistMode != "any", artistMode != "exact" { copy.artistMode = "exact" }
         copy.hedgeFastMS = min(5000, max(0, hedgeFastMS))
@@ -356,7 +359,7 @@ struct NativeSourceConfig: Codable, Sendable {
         copy.wyLosslessHedgeMS = min(8000, max(0, wyLosslessHedgeMS))
         copy.wyMirrorHedgeMS = min(5000, max(0, wyMirrorHedgeMS))
         copy.crossHedgeMS = min(5000, max(0, crossHedgeMS))
-        copy.tierHoldMS = min(5000, max(0, tierHoldMS))
+        copy.tierHoldMS = min(5000, max(1500, tierHoldMS))
         copy.preresolveLeadSeconds = min(120, max(5, preresolveLeadSeconds))
         copy.cacheMinutes = min(60, max(1, cacheMinutes))
         // Only allowlisted https endpoints are ever followed;
@@ -1054,14 +1057,19 @@ struct NativeSourceProvider {
             }
             var held: ResolvedStream?
             var pending = attempts.count
-            var holdStarted = false
+            var holdGeneration = 0
             var lastError: Error = miss("解析失败")
-            let holdMS = max(NativeSourceConfig.current.tierHoldMS, 0)
+            let baseHoldMS = max(NativeSourceConfig.current.tierHoldMS, 1500)
             while pending > 0 {
                 guard let (index, result) = try await group.next()
                 else { break }
                 if index < 0 {
-                    if let held { group.cancelAll(); return held }
+                    // Only the latest hold timer releases
+                    // the held match; an earlier timer must
+                    // not cut a better tier's window short.
+                    if index == -holdGeneration, let held {
+                        group.cancelAll(); return held
+                    }
                     continue
                 }
                 pending -= 1
@@ -1075,13 +1083,19 @@ struct NativeSourceProvider {
                     if held == nil
                         || tier < (held?.matchTier ?? 3) {
                         held = stream
-                    }
-                    if !holdStarted {
-                        holdStarted = true
+                        // Weak matches wait longer for an
+                        // exact recording: tier 2 holds
+                        // 1.5 s, tier 3 holds 2.5 s.
+                        holdGeneration += 1
+                        let generation = holdGeneration
+                        let holdMS = tier >= 3
+                            ? max(baseHoldMS + 1000, 2500)
+                            : baseHoldMS
                         group.addTask {
                             try? await Task.sleep(
                                 nanoseconds: UInt64(holdMS) * 1_000_000)
-                            return (-1, .failure(CancellationError()))
+                            return (-generation,
+                                    .failure(CancellationError()))
                         }
                     }
                 case .failure(let error):
@@ -1165,7 +1179,7 @@ struct NativeSourceProvider {
             var held: (Int, ResolvedStream)?
             var pending = Set(attempts.indices)
             var lastError: Error = miss("解析失败")
-            let holdMS = max(NativeSourceConfig.current.tierHoldMS, 0)
+            let holdMS = max(NativeSourceConfig.current.tierHoldMS, 2000)
             var holdStarted = false
             while !pending.isEmpty {
                 if let held, pending.allSatisfy({ $0 > held.0 }) {
@@ -2151,10 +2165,10 @@ struct NativeSourceProvider {
     ) -> Int? {
         guard titleMatches, versionMatches else { return nil }
         guard let diffMS else {
-            // Unknown length is the weakest evidence,
-            // never tier 1: a candidate whose length is
-            // known and close must always win the race.
-            return artistExact ? 3 : nil
+            // Unknown length earns no tier at all: title
+            // and artist alone cannot tell a full cut
+            // from an edit, so it never substitutes.
+            return nil
         }
         if artistAgrees, diffMS <= tier1MS { return 1 }
         if artistExact, diffMS <= tier2MS { return 2 }
@@ -2221,24 +2235,18 @@ struct NativeSourceProvider {
         let tier3MS = config.matchTier3Seconds * 1000
         let wantNames = expandedArtistNames(artist)
             .map(normalizedTitle).filter { !$0.isEmpty }
+        let wantPrimary = primaryArtistNames(artist)
         func artistAgrees(_ names: [String]) -> Bool {
-            // No artist on the wanted side is no evidence:
-            // title+length alone must never earn tier 1.
-            if wantNames.isEmpty { return false }
-            let clean = names.flatMap(splitArtists)
-                .map(normalizedTitle).filter { !$0.isEmpty }
-            if config.artistMode == "exact" {
-                return clean.contains { wantNames.contains($0) }
-            }
-            return clean.contains { got in
-                wantNames.contains { got.contains($0) || $0.contains(got) }
-            }
+            // No artist on the wanted side is no evidence,
+            // and any-credited-name agreement let a
+            // featured singer stand in for the lead: the
+            // primary artist must match on both sides.
+            primaryArtistMatches(
+                wantPrimary: wantPrimary, wantAll: wantNames,
+                candidateNames: names)
         }
         func artistExact(_ names: [String]) -> Bool {
-            guard !wantNames.isEmpty else { return false }
-            let clean = names.flatMap(splitArtists)
-                .map(normalizedTitle).filter { !$0.isEmpty }
-            return clean.contains { wantNames.contains($0) }
+            artistAgrees(names)
         }
         func tier(
             title: String, names: [String], lengthMS: Int
@@ -2261,7 +2269,7 @@ struct NativeSourceProvider {
                 if wantNames.isEmpty,
                    sameRecordingTitle(candidate: title, want: name, artist: artist),
                    versionMarkerSet(title) == wantMarkers,
-                   let diff, diff <= tier3MS {
+                   let diff, diff <= tier2MS {
                     return (3, diff)
                 }
                 return nil
@@ -2291,8 +2299,9 @@ struct NativeSourceProvider {
             if !wantNames.isEmpty {
                 await IdentityCache.shared.remember(
                     name: name, artist: artist, durationMS: durationMS,
-                    songs: sorted.filter { $0.tier == sorted[0].tier }
-                        .map { $0.song })
+                    songs: sorted.filter {
+                        $0.tier == sorted[0].tier && $0.tier <= 2
+                    }.map { $0.song })
             }
             let attempts: [Attempt] = sorted
                 .prefix(config.number("crossCandidateLimit", 5))
@@ -2422,12 +2431,10 @@ struct NativeSourceProvider {
                 }
                 return try await raceCandidates(checked)
             }
-            waves.append {
-                try await Task.sleep(
-                    nanoseconds: UInt64(
-                        config.number("strictHedgeMS", 1200)) * 1_000_000)
-                return try await firstWave()
-            }
+            // Search runs beside the remembered handles,
+            // not behind them: a weak remembered match
+            // must not beat a slower exact recording.
+            waves.append(firstWave)
         } else {
             waves.append(firstWave)
         }
@@ -2444,7 +2451,7 @@ struct NativeSourceProvider {
                 durationMS: durationMS, token: token,
                 excludeLine: excludeLine, excludeHandle: excludeHandle)
         }
-        return try await raceFirst(waves)
+        return try await raceByMatchTier(waves)
     }
 
     /// Credited names split on every separator catalogs use,
@@ -2462,6 +2469,31 @@ struct NativeSourceProvider {
             .components(separatedBy: CharacterSet(charactersIn: "/&、,，;；"))
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+    }
+
+    /// Primary-artist agreement: the lead singer must be
+    /// on both sides. A duet filed in swapped order still
+    /// passes, but a candidate carrying only the featured
+    /// singer never substitutes for the lead. All inputs
+    /// are normalized names; wantPrimary carries the lead
+    /// name plus its aliases.
+    static func primaryArtistMatches(
+        wantPrimary: [String], wantAll: [String],
+        candidateNames: [String]
+    ) -> Bool {
+        let clean = candidateNames.flatMap(splitArtists)
+            .map(normalizedTitle).filter { !$0.isEmpty }
+        guard let candidatePrimary = clean.first,
+              !wantPrimary.isEmpty else { return false }
+        return wantAll.contains(candidatePrimary)
+            && clean.contains { wantPrimary.contains($0) }
+    }
+
+    /// Lead name plus aliases, normalized.
+    private static func primaryArtistNames(_ artist: String) -> [String] {
+        guard let lead = splitArtists(artist).first else { return [] }
+        return expandedArtistNames(lead)
+            .map(normalizedTitle).filter { !$0.isEmpty }
     }
 
     /// Version words that make a different recording.
@@ -2520,6 +2552,37 @@ struct NativeSourceProvider {
             markers.insert("slowed")
         }
         if word("extended") { markers.insert("extended") }
+        if word("radio") || lowered.contains("电台版") {
+            markers.insert("radio")
+        }
+        if lowered.contains("完整版") || word("full version") {
+            markers.insert("full-version")
+        }
+        if lowered.contains("专辑版") || word("album version") {
+            markers.insert("album-version")
+        }
+        if lowered.contains("单曲版") || word("single version") {
+            markers.insert("single-version")
+        }
+        if lowered.contains("原版") || word("original version") {
+            markers.insert("original-version")
+        }
+        if lowered.contains("对唱") { markers.insert("duet") }
+        for wordText in ["主题曲", "插曲", "片尾曲", "片头曲",
+                         "推广曲", "宣传曲"] {
+            if lowered.contains(wordText) { markers.insert(wordText) }
+        }
+        if word("unplugged") { markers.insert("acoustic") }
+        if word("stripped") { markers.insert("stripped") }
+        if word("explicit") { markers.insert("explicit") }
+        if word("clean version") || lowered.contains("洁净版") {
+            markers.insert("clean-version")
+        }
+        if word("lofi") || word("lo-fi") { markers.insert("lofi") }
+        if word("8d") { markers.insert("8d") }
+        if word("reverb") { markers.insert("reverb") }
+        if lowered.contains("剪辑版") { markers.insert("edit") }
+        if lowered.contains("节选") { markers.insert("clip") }
         return markers
     }
 
@@ -2572,17 +2635,18 @@ struct NativeSourceProvider {
                         candidate: candidate.name, want: name, artist: artist),
                       versionMarkerSet(candidate.name) == wantMarkers
                 else { continue }
-                let gotArtists = splitArtists(candidate.artist)
-                    .map(normalizedTitle).filter { !$0.isEmpty }
                 if !wantArtists.isEmpty,
-                   !gotArtists.contains(where: { wantArtists.contains($0) }) {
+                   !primaryArtistMatches(
+                    wantPrimary: primaryArtistNames(artist),
+                    wantAll: wantArtists,
+                    candidateNames: [candidate.artist]) {
                     continue
                 }
-                var diff = 999_999
-                if durationMS > 0, candidate.durationMS > 0 {
-                    diff = abs(candidate.durationMS - durationMS)
-                    if diff > tier3MS { continue }
-                }
+                // Unknown length earns no place in the net.
+                guard durationMS > 0, candidate.durationMS > 0
+                else { continue }
+                let diff = abs(candidate.durationMS - durationMS)
+                if diff > tier3MS { continue }
                 let candidateTarget = target(for: candidate)
                 if let excludeLine, candidateTarget.line == excludeLine,
                    candidateTarget.id?.lowercased()
@@ -2618,13 +2682,16 @@ struct NativeSourceProvider {
                     else {
                         throw miss("没有找到同一首歌", kind: .notFound)
                     }
-                    return try await nativeURL(
+                    var stream = try await nativeURL(
                         line: line, id: id, token: token,
                         mediaMid: target.mediaMid,
                         numericID: target.numericID,
                         contentID: target.contentID,
                         name: entry.song.name, artist: entry.song.artist,
                         durationMS: entry.song.durationMS)
+                    stream.matchTier = entry.diff <= 3_000 ? 1
+                        : entry.diff <= 5_000 ? 2 : 3
+                    return stream
                 }
             }
             do { return try await raceTiered(attempts) }
@@ -2712,7 +2779,7 @@ struct NativeSourceProvider {
             // cache wrong-version handles.
             await IdentityCache.shared.remember(
                 name: name, artist: artist, durationMS: durationMS,
-                songs: perLine.filter { $0.score >= 140 }
+                songs: perLine.filter { $0.score >= 160 }
                     .map { $0.song })
             let attempts: [Attempt] = perLine.prefix(NativeSourceConfig.current.number("importedCandidateLimit", 4)).map { entry in
                 let song = entry.song
@@ -2722,12 +2789,15 @@ struct NativeSourceProvider {
                     else {
                         throw miss("没有找到同一首歌", kind: .notFound)
                     }
-                    return try await nativeURL(
+                    var stream = try await nativeURL(
                         line: line, id: id, token: token,
                         mediaMid: target.mediaMid, numericID: target.numericID,
                         contentID: target.contentID,
                         name: song.name, artist: song.artist,
                         durationMS: song.durationMS)
+                    stream.matchTier = entry.score >= 170 ? 1
+                        : entry.score >= 160 ? 2 : 3
+                    return stream
                 }
             }
             do { return try await raceTiered(attempts) }
@@ -2762,7 +2832,7 @@ struct NativeSourceProvider {
         var keywords = artists.prefix(2).map { "\(simpleName) \($0)" }
         keywords.append(simpleName)
         var best: (bvid: String, score: Int)?
-        for keyword in keywords where best == nil {
+        for keyword in keywords {
             let url = try makeURL(
                 config.endpoint("biliSearch", "https://api.bilibili.com/x/web-interface/search/type"),
                 [("search_type", "video"), ("keyword", keyword), ("page", "1")]
@@ -2784,26 +2854,36 @@ struct NativeSourceProvider {
                         options: .regularExpression)
                 let title = normalizedTitle(rawTitle)
                 guard title.contains(wantTitle) else { continue }
-                let markers = versionMarkerSet(rawTitle)
-                if markers.contains("backing")
-                    || markers.contains("cover") { continue }
+                // Version words must match the wanted
+                // recording exactly; any backing / cover /
+                // live upload never substitutes.
+                guard versionMarkerSet(rawTitle)
+                    == versionMarkerSet(cleanName) else { continue }
+                // The lead artist must be named in the
+                // upload title when we know it.
+                if let lead = artists.first,
+                   !title.contains(normalizedTitle(lead)) {
+                    continue
+                }
                 var score = title == wantTitle ? 100 : 70
                 if artists.contains(where: {
                     title.contains(normalizedTitle($0))
                 }) { score += 40 }
-                if durationMS > 0,
-                   let length = bilibiliDuration(text(item["duration"]) ?? "") {
-                    let diff = abs(length - durationMS)
-                    if diff <= 10_000 { score += 30 }
-                    else if diff <= 25_000 { score += 15 }
-                    else if diff > 60_000 { continue }
-                }
+                // Known length within eight seconds only.
+                guard durationMS > 0,
+                      let length = bilibiliDuration(
+                        text(item["duration"]) ?? "")
+                else { continue }
+                let diff = abs(length - durationMS)
+                if diff <= 3_000 { score += 30 }
+                else if diff <= 8_000 { score += 15 }
+                else { continue }
                 if best == nil || score > (best?.score ?? 0) {
                     best = (bvid, score)
                 }
             }
         }
-        guard let best, best.score >= config.number("biliMinScore", 85) else {
+        guard let best, best.score >= max(config.number("biliMinScore", 130), 130) else {
             throw miss("没有找到同一首歌", kind: .notFound)
         }
         let pageURL = try makeURL(
@@ -3014,14 +3094,10 @@ struct NativeSourceProvider {
         let wantTitle = normalizedTitle(cleanName)
         let gotTitle = normalizedTitle(cleanedImportTitle(candidate.name, artist: candidate.artist))
         guard !wantTitle.isEmpty, !gotTitle.isEmpty else { return nil }
-        var score: Int
-        if gotTitle == wantTitle {
-            score = 100
-        } else if gotTitle.contains(wantTitle) || wantTitle.contains(gotTitle) {
-            score = 70
-        } else {
-            return nil
-        }
+        // Exact cleaned title only: a contained title is
+        // a different song often enough (sequels, parts).
+        guard gotTitle == wantTitle else { return nil }
+        var score = 100
         func markers(_ title: String) -> Set<String> {
             versionMarkerSet(title)
         }
@@ -3035,11 +3111,13 @@ struct NativeSourceProvider {
             }
         }
         let wantArtists = expanded.map(normalizedTitle).filter { !$0.isEmpty }
-        let gotArtists = importArtists(candidate.artist)
-            .map(normalizedTitle).filter { !$0.isEmpty }
-        let artistAgrees = wantArtists.contains { want in
-            gotArtists.contains { $0 == want || $0.contains(want) || want.contains($0) }
-        }
+        let wantPrimary = artists.first.map { lead in
+            ([lead] + (mergedAliases[lead.lowercased()].map { [$0] } ?? []))
+                .map(normalizedTitle).filter { !$0.isEmpty }
+        } ?? []
+        let artistAgrees = primaryArtistMatches(
+            wantPrimary: wantPrimary, wantAll: wantArtists,
+            candidateNames: [candidate.artist])
         if artistAgrees {
             score += 40
         } else if !wantArtists.isEmpty {
@@ -3048,23 +3126,53 @@ struct NativeSourceProvider {
             // close length used to pass on title+duration.
             return nil
         }
-        if durationMS > 0, candidate.durationMS > 0 {
-            let diff = abs(candidate.durationMS - durationMS)
-            if diff <= 5_000 { score += 30 }
-            else if diff <= 10_000 { score += 20 }
-            else if diff <= 20_000 { score += 5 }
-            else { return nil }
+        // Known length within eight seconds is required;
+        // unknown or farther is a different cut.
+        guard durationMS > 0, candidate.durationMS > 0 else {
+            return nil
         }
-        if gotTitle != wantTitle {
-            let diff = durationMS > 0 && candidate.durationMS > 0
-                ? abs(candidate.durationMS - durationMS) : Int.max
-            if !artistAgrees || diff > 8_000 { return nil }
-        }
-        return score >= 80 ? score : nil
+        let diff = abs(candidate.durationMS - durationMS)
+        if diff <= 3_000 { score += 30 }
+        else if diff <= 5_000 { score += 20 }
+        else if diff <= 8_000 { score += 10 }
+        else { return nil }
+        return score >= 140 ? score : nil
     }
 
-    /// Strip the decorations imported titles carry: bracketed
-    /// segments, featuring tails, remaster / official-video /
+    /// Remove bracketed segments that only decorate
+    /// (featuring credits, remaster / official / lyric
+    /// tags); keep brackets that distinguish one
+    /// recording from another.
+    private static func strippingDecorationBrackets(
+        _ title: String
+    ) -> String {
+        let decorations = [
+            "feat", "ft.", "featuring", "remaster", "official",
+            "lyric", "audio", "video", "mv", "hd", "4k",
+            "歌词版", "官方版", "高清版", "伴奏", "伴唱",
+        ]
+        guard let regex = try? NSRegularExpression(
+            pattern: "\\([^)]*\\)|\\[[^\\]]*\\]|【[^】]*】|（[^）]*）")
+        else { return title }
+        var out = ""
+        var cursor = title.startIndex
+        for match in regex.matches(
+            in: title, range: NSRange(title.startIndex..., in: title)) {
+            guard let range = Range(match.range, in: title) else { continue }
+            out += title[cursor..<range.lowerBound]
+            let segment = title[range].lowercased()
+            let isDecoration = decorations.contains {
+                segment.contains($0)
+            } || !versionMarkerSet(String(title[range])).isEmpty
+            if !isDecoration { out += title[range] }
+            cursor = range.upperBound
+        }
+        out += title[cursor...]
+        return out
+    }
+
+    /// Strip the decorations imported titles carry: decoration
+    /// brackets, featuring tails, remaster / official-video /
     /// lyric-video suffixes, and a leading "artist - " prefix.
     private static func cleanedImportTitle(_ name: String, artist: String) -> String {
         var title = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3080,13 +3188,14 @@ struct NativeSourceProvider {
             title = title.replacingOccurrences(
                 of: pattern, with: "", options: [.regularExpression, .caseInsensitive])
         }
-        strip("\\([^)]*\\)")
-        strip("\\[[^\\]]*\\]")
-        strip("【[^】]*】")
+        // Only decoration brackets go; a bracket carrying
+        // distinguishing information (Part 2, a year, a
+        // theme-song tag) stays in the compared title.
+        title = strippingDecorationBrackets(title)
         strip("\\s*[-–—]\\s*(remaster.*|official.*|music video.*|lyric.*|audio.*|mv|hd|4k|live at.*)$")
         strip("\\s+(feat\\.?|ft\\.?|featuring)\\s+.*$")
         strip("\\s+(official\\s+)?(music\\s+)?(video|audio|mv|lyrics?|visualizer)\\s*$")
-        strip("\\s+(歌词版|官方版|高清版|完整版)\\s*$")
+        strip("\\s+(歌词版|官方版|高清版)\\s*$")
         let cleaned = title.trimmingCharacters(in: CharacterSet(charactersIn: " -–—:：|"))
         return cleaned.isEmpty ? name : cleaned
     }
@@ -3883,8 +3992,8 @@ actor HostGate {
 /// directly instead of re-searching every catalog.
 actor IdentityCache {
     static let shared = IdentityCache()
-    private static let defaultsKey = "nativeIdentityCache.v2"
-    private static let lifetime: TimeInterval = 7 * 24 * 3600
+    private static let defaultsKey = "nativeIdentityCache.v3"
+    private static let lifetime: TimeInterval = 3 * 24 * 3600
     private static let capacity = 500
 
     private struct Stored: Codable {
@@ -3915,12 +4024,20 @@ actor IdentityCache {
     }
 
     private func identityKey(name: String, artist: String, durationMS: Int) -> String {
-        // Duration bucketed to 10 s: catalogs disagree by a
-        // few seconds on the same recording.
-        let bucket = durationMS > 0 ? (durationMS / 10_000) * 10 : 0
+        // Fine-grained key: cleaned title, every credited
+        // artist in order, version markers, and a 5 s
+        // duration bucket, so a duet, a live take, or a
+        // different cut never shares an entry.
+        let bucket = durationMS > 0 ? (durationMS / 5_000) * 5 : 0
+        let artists = NativeSourceProvider.splitArtists(artist)
+            .map(NativeSourceProvider.normalizedIdentityTitle)
+            .joined(separator: "+")
+        let markers = NativeSourceProvider.versionMarkerSet(name)
+            .sorted().joined(separator: "+")
         return [
             NativeSourceProvider.normalizedIdentityTitle(name),
-            NativeSourceProvider.normalizedIdentityTitle(artist),
+            artists,
+            markers,
             String(bucket),
         ].joined(separator: "|")
     }
@@ -3946,11 +4063,12 @@ actor IdentityCache {
         guard !songs.isEmpty else { return }
         loadIfNeeded()
         let key = identityKey(name: name, artist: artist, durationMS: durationMS)
+        // Correctable: a fresh strong match replaces the
+        // remembered handle for its line instead of
+        // accumulating beside a wrong one.
         var merged = entries[key]?.songs ?? []
-        for song in songs
-        where !merged.contains(where: {
-            $0.platform == song.platform && $0.handle == song.handle
-        }) {
+        for song in songs {
+            merged.removeAll { $0.platform == song.platform }
             merged.append(song)
         }
         entries[key] = Stored(

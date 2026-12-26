@@ -399,11 +399,274 @@ void main() {
           Api.sameRecording(cand('屋顶 (Live)', '周杰伦', 319000), want), isFalse);
       expect(Api.sameRecording(cand('屋顶', '周杰伦', 340000), want), isFalse);
       expect(Api.sameRecording(cand('屋顶', '别人', 319000), want), isFalse);
-      // Tier 3: exact title + artist, 15 s apart still matches.
-      expect(Api.sameRecording(cand('屋顶', '周杰伦', 334000), want), isTrue);
+      // The old 18 s window is gone: 15 s apart is a
+      // different cut now, 10 s is the tier 3 ceiling.
+      expect(Api.sameRecording(cand('屋顶', '周杰伦', 334000), want), isFalse);
+      expect(Api.sameRecording(cand('屋顶', '周杰伦', 329000), want), isTrue);
       // "Alive" is not a live take.
       expect(Api.versionMarkers('Alive'), isEmpty);
       expect(Api.versionMarkers('Alive (Live)'), {'live'});
+    });
+
+    test('match tiers are 3 / 5 / 10 seconds, unknown earns none', () {
+      final want = Song(
+        name: '屋顶',
+        artist: '周杰伦',
+        durationMS: 319000,
+        line: Line.one,
+        handle: '1',
+      );
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 319000), want), 1);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 322000), want), 1);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 322001), want), 2);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 324000), want), 2);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 324001), want), 3);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 329000), want), 3);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 329001), want), isNull);
+      // Unknown length on either side: no tier, no match.
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 0), want), isNull);
+      expect(Api.sameRecording(cand('屋顶', '周杰伦', 0), want), isFalse);
+      final unknownWant = Song(
+        name: '屋顶',
+        artist: '周杰伦',
+        durationMS: 0,
+        line: Line.one,
+        handle: '1',
+      );
+      expect(
+          Api.matchTier(cand('屋顶', '周杰伦', 319000), unknownWant), isNull);
+      expect(Api.sameRecording(cand('屋顶', '周杰伦', 319000), unknownWant),
+          isFalse);
+    });
+
+    test('lead singer must meet on both sides', () {
+      Song wantOf(String artist) => Song(
+            name: '屋顶',
+            artist: artist,
+            durationMS: 319000,
+            line: Line.one,
+            handle: '1',
+          );
+      // Duet filed in the other order still meets.
+      expect(
+          Api.sameRecording(
+              cand('屋顶', '温岚 / 周杰伦', 319000), wantOf('周杰伦 / 温岚')),
+          isTrue);
+      // Candidate credited only to the featured singer does
+      // not stand in for the lead.
+      expect(
+          Api.sameRecording(
+              cand('屋顶', '温岚', 319000), wantOf('周杰伦 feat. 温岚')),
+          isFalse);
+      expect(Api.sameRecording(cand('屋顶', '温岚', 319000), wantOf('周杰伦')),
+          isFalse);
+      // "A feat. B" meets a plain "A", and plain meets feat.
+      expect(
+          Api.sameRecording(
+              cand('屋顶', '周杰伦 feat. 温岚', 319000), wantOf('周杰伦')),
+          isTrue);
+      expect(
+          Api.sameRecording(
+              cand('屋顶', '周杰伦', 319000), wantOf('周杰伦 feat. 温岚')),
+          isTrue);
+      // A third name replacing the lead never meets.
+      expect(
+          Api.sameRecording(
+              cand('屋顶', '温岚 / 别人', 319000), wantOf('周杰伦 / 温岚')),
+          isFalse);
+    });
+
+    test('only decoration brackets are stripped from titles', () {
+      String clean(String name) => Api.cleanTitleForTest(name, '周杰伦');
+      expect(clean('屋顶 (feat. 温岚)'), '屋顶');
+      expect(clean('屋顶 (Official Audio)'), '屋顶');
+      expect(clean('屋顶 [Remastered 2011]'), '屋顶');
+      expect(clean('屋顶 (Lyric Video)'), '屋顶');
+      expect(clean('屋顶 (MV) (HD) (4K)'), '屋顶');
+      // Distinguishing brackets stay.
+      expect(clean('屋顶 (Part 2)'), '屋顶 (Part 2)');
+      expect(clean('屋顶 (上)'), '屋顶 (上)');
+      expect(clean('屋顶 (2011)'), '屋顶 (2011)');
+      expect(clean('屋顶 (主题曲)'), '屋顶 (主题曲)');
+      expect(clean('屋顶 (完整版)'), '屋顶 (完整版)');
+      // The full-version suffix is not stripped either.
+      expect(clean('屋顶 完整版'), '屋顶 完整版');
+      expect(clean('屋顶 歌词版'), '屋顶');
+
+      final want = Song(
+        name: '屋顶',
+        artist: '周杰伦',
+        durationMS: 319000,
+        line: Line.one,
+        handle: '1',
+      );
+      expect(Api.sameRecording(cand('屋顶 (Part 2)', '周杰伦', 319000), want),
+          isFalse);
+      expect(Api.sameRecording(cand('屋顶 (完整版)', '周杰伦', 319000), want),
+          isFalse);
+      expect(
+          Api.sameRecording(cand('屋顶 完整版', '周杰伦', 319000), want), isFalse);
+      expect(
+          Api.sameRecording(
+              cand('屋顶 (Official Audio)', '周杰伦', 319000), want),
+          isTrue);
+      final part2 = Song(
+        name: '屋顶 (Part 2)',
+        artist: '周杰伦',
+        durationMS: 319000,
+        line: Line.one,
+        handle: '1',
+      );
+      expect(Api.sameRecording(cand('屋顶 (Part 2)', '周杰伦', 319000), part2),
+          isTrue);
+      expect(Api.sameRecording(cand('屋顶 (Part 1)', '周杰伦', 319000), part2),
+          isFalse);
+    });
+
+    test('version markers cover the tightened table, zh = en', () {
+      expect(Api.versionMarkers('歌 (Radio Edit)'),
+          containsAll(<String>{'radio', 'edit'}));
+      expect(Api.versionMarkers('歌 (电台版)'), {'radio'});
+      expect(Api.versionMarkers('歌 (完整版)'), {'full-version'});
+      expect(Api.versionMarkers('歌 (Full Version)'), {'full-version'});
+      expect(Api.versionMarkers('歌 (专辑版)'), {'album-version'});
+      expect(Api.versionMarkers('歌 (Album Version)'), {'album-version'});
+      expect(Api.versionMarkers('歌 (单曲版)'), {'single-version'});
+      expect(Api.versionMarkers('歌 (原版)'), {'original-version'});
+      expect(Api.versionMarkers('歌 (Original Version)'), {'original-version'});
+      expect(Api.versionMarkers('歌 (对唱版)'), {'duet'});
+      expect(Api.versionMarkers('歌 (主题曲)'), {'主题曲'});
+      expect(Api.versionMarkers('歌 (插曲)'), {'插曲'});
+      expect(Api.versionMarkers('歌 (片尾曲)'), {'片尾曲'});
+      expect(Api.versionMarkers('歌 (Unplugged)'), {'acoustic'});
+      expect(Api.versionMarkers('歌 (不插电)'), {'acoustic'});
+      expect(Api.versionMarkers('歌 (Stripped)'), {'stripped'});
+      expect(Api.versionMarkers('歌 (Explicit)'), {'explicit'});
+      expect(Api.versionMarkers('歌 (Clean Version)'), {'clean-version'});
+      expect(Api.versionMarkers('歌 (lofi)'), {'lofi'});
+      expect(Api.versionMarkers('歌 (Lo-Fi)'), {'lofi'});
+      expect(Api.versionMarkers('歌 (8D)'), {'8d'});
+      expect(Api.versionMarkers('歌 (Slowed + Reverb)'), {'slowed-reverb'});
+      expect(Api.versionMarkers('歌 (Slowed)'), {'slowed'});
+
+      // A marker mismatch never substitutes, same length or not.
+      final want = Song(
+        name: '屋顶',
+        artist: '周杰伦',
+        durationMS: 319000,
+        line: Line.one,
+        handle: '1',
+      );
+      for (final name in [
+        '屋顶 (电台版)',
+        '屋顶 (专辑版)',
+        '屋顶 (主题曲)',
+        '屋顶 (Explicit)',
+        '屋顶 (8D)',
+        '屋顶 (Slowed + Reverb)',
+      ]) {
+        expect(Api.sameRecording(cand(name, '周杰伦', 319000), want), isFalse,
+            reason: name);
+      }
+    });
+
+    test('race by match tier holds weak matches for an exact one', () async {
+      ResolvedStream stream(String url) =>
+          ResolvedStream(url, 'test', Quality.high);
+      // Default hold windows.
+      expect(Api.tier2Hold, const Duration(milliseconds: 1500));
+      expect(Api.tier3Hold, const Duration(milliseconds: 2500));
+
+      // Tier 3 lands first, tier 1 lands inside the hold:
+      // the exact match wins.
+      final exactWins = await Api.raceByMatchTierForTest(
+        [
+          (tier: 3, run: () async => stream('weak')),
+          (
+            tier: 1,
+            run: () => Future<ResolvedStream>.delayed(
+                const Duration(milliseconds: 30), () => stream('exact')),
+          ),
+        ],
+        tier3Hold: const Duration(milliseconds: 300),
+      );
+      expect(exactWins.url, 'exact');
+
+      // Tier 2 lands first, tier 1 fails: the held match is
+      // released without waiting out the whole window.
+      final watch = Stopwatch()..start();
+      final heldReleased = await Api.raceByMatchTierForTest(
+        [
+          (tier: 2, run: () async => stream('held')),
+          (
+            tier: 1,
+            run: () => Future<ResolvedStream>.delayed(
+                const Duration(milliseconds: 20),
+                () => throw StateError('no address')),
+          ),
+        ],
+        tier2Hold: const Duration(seconds: 5),
+      );
+      expect(heldReleased.url, 'held');
+      expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+
+      // Tier 1 lands first: it wins at once, weak or not.
+      final exactFirst = await Api.raceByMatchTierForTest(
+        [
+          (tier: 1, run: () async => stream('exact')),
+          (
+            tier: 3,
+            run: () => Future<ResolvedStream>.delayed(
+                const Duration(milliseconds: 30), () => stream('weak')),
+          ),
+        ],
+        tier3Hold: const Duration(milliseconds: 300),
+      );
+      expect(exactFirst.url, 'exact');
+
+      // Hold expires with the exact match still pending:
+      // the held weak match is what plays.
+      final holdExpires = await Api.raceByMatchTierForTest(
+        [
+          (tier: 3, run: () async => stream('weak')),
+          (
+            tier: 1,
+            run: () => Future<ResolvedStream>.delayed(
+                const Duration(milliseconds: 400), () => stream('exact')),
+          ),
+        ],
+        tier3Hold: const Duration(milliseconds: 60),
+      );
+      expect(holdExpires.url, 'weak');
+
+      // A better weak match replaces a held weaker one.
+      final betterWeak = await Api.raceByMatchTierForTest(
+        [
+          (tier: 3, run: () async => stream('tier3')),
+          (
+            tier: 2,
+            run: () => Future<ResolvedStream>.delayed(
+                const Duration(milliseconds: 20), () => stream('tier2')),
+          ),
+          (
+            tier: 1,
+            run: () => Future<ResolvedStream>.delayed(
+                const Duration(milliseconds: 40),
+                () => throw StateError('no address')),
+          ),
+        ],
+        tier2Hold: const Duration(milliseconds: 300),
+        tier3Hold: const Duration(milliseconds: 300),
+      );
+      expect(betterWeak.url, 'tier2');
+
+      // Everything fails: the error surfaces.
+      await expectLater(
+        Api.raceByMatchTierForTest([
+          (tier: 2, run: () async => throw StateError('no address')),
+        ]),
+        throwsStateError,
+      );
     });
 
     test('preview ratio and duration parsing', () {

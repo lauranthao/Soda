@@ -123,7 +123,7 @@ final class SameSongMatchingTests: XCTestCase {
             "https://api.qijieya.cn/meting/")
         XCTAssertTrue(NativeSourceConfig.isAllowedHost("api.qijieya.cn"))
         XCTAssertEqual(NativeSourceConfig.defaults.cacheMinutes, 8)
-        XCTAssertEqual(NativeSourceConfig.defaults.matchTier3Seconds, 18)
+        XCTAssertEqual(NativeSourceConfig.defaults.matchTier3Seconds, 10)
         XCTAssertEqual(NativeSourceConfig.defaults.resolveBudgetMS, 15000)
     }
     func testCrossRoutesWireAllFourCatalogs() {
@@ -145,22 +145,51 @@ final class SameSongMatchingTests: XCTestCase {
             NativeSourceProvider.matchTier(
                 titleMatches: title, artistAgrees: agrees,
                 artistExact: exact, versionMatches: version,
-                diffMS: diff, tier1MS: 5000, tier2MS: 8000,
-                tier3MS: 18000)
+                diffMS: diff, tier1MS: 3000, tier2MS: 5000,
+                tier3MS: 10000)
         }
         XCTAssertEqual(tier(diff: 3000), 1)
-        XCTAssertEqual(tier(diff: 7000), 2)
-        // Tier 3: exact title + exact artist + same version,
-        // length up to 18 s apart still counts.
-        XCTAssertEqual(tier(diff: 15000), 3)
-        XCTAssertEqual(tier(diff: 18000), 3)
-        XCTAssertNil(tier(diff: 21000))
-        XCTAssertNil(tier(diff: 15000, exact: false))
+        XCTAssertEqual(tier(diff: 5000), 2)
+        // Tier 3 ceiling tightened to 10 s.
+        XCTAssertEqual(tier(diff: 10000), 3)
+        XCTAssertNil(tier(diff: 11000))
+        XCTAssertNil(tier(diff: 9000, exact: false))
         XCTAssertNil(tier(diff: 1000, version: false))
         XCTAssertNil(tier(diff: 1000, title: false))
-        // Unknown length is weakest evidence, never tier 1.
-        XCTAssertEqual(tier(diff: nil), 3)
+        // Unknown length earns no tier.
+        XCTAssertNil(tier(diff: nil))
         XCTAssertNil(tier(diff: nil, exact: false))
+    }
+    func testPrimaryArtistMustMatch() {
+        func matches(want: [String], all: [String],
+                     candidate: [String]) -> Bool {
+            NativeSourceProvider.primaryArtistMatches(
+                wantPrimary: want, wantAll: all,
+                candidateNames: candidate)
+        }
+        // Featured singer alone never substitutes.
+        XCTAssertFalse(matches(
+            want: ["周杰伦"], all: ["周杰伦", "温岚"],
+            candidate: ["温岚"]))
+        // Lead with a feature passes; swapped duet passes.
+        XCTAssertTrue(matches(
+            want: ["周杰伦"], all: ["周杰伦"],
+            candidate: ["周杰伦 / 温岚"]))
+        XCTAssertTrue(matches(
+            want: ["周杰伦"], all: ["周杰伦", "温岚"],
+            candidate: ["温岚 / 周杰伦"]))
+    }
+    func testBracketDistinguishingInfoKept() {
+        XCTAssertFalse(NativeSourceProvider.sameRecordingTitle(
+            candidate: "屋顶 (Part 2)", want: "屋顶", artist: "周杰伦"))
+        XCTAssertTrue(NativeSourceProvider.sameRecordingTitle(
+            candidate: "屋顶 (feat. 温岚)", want: "屋顶", artist: "周杰伦"))
+        XCTAssertEqual(
+            NativeSourceProvider.versionMarkerSet("江南 (Radio Edit)"),
+            ["radio", "edit"])
+        XCTAssertEqual(
+            NativeSourceProvider.versionMarkerSet("江南 完整版"),
+            ["full-version"])
     }
     func testVersionWordBoundaries() {
         // "Alive" is not a live take.

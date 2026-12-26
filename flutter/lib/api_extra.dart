@@ -935,31 +935,19 @@ class ApiExtra {
   static Future<String?> _matchLineOneId(Song song) async {
     final found = await Api._netease('${song.name} ${song.artist}');
     Song? best;
-    var bestScore = 0;
+    var bestTier = 99;
+    var bestDiff = 1 << 62;
     for (final candidate in found) {
-      var score = 0;
-      if (_norm(candidate.name) == _norm(song.name)) {
-        score += 4;
-      } else if (_norm(candidate.name).contains(_norm(song.name)) ||
-          _norm(song.name).contains(_norm(candidate.name))) {
-        score += 2;
-      } else {
-        continue;
-      }
-      if (_artistOverlap(candidate.artist, song.artist)) score += 2;
-      if (song.durationMS > 0 && candidate.durationMS > 0) {
-        if ((candidate.durationMS - song.durationMS).abs() <= 5000) {
-          score += 2;
-        } else {
-          score -= 3;
-        }
-      }
-      if (score > bestScore) {
-        bestScore = score;
+      final tier = Api.matchTier(candidate, song);
+      if (tier == null) continue;
+      final diff = (candidate.durationMS - song.durationMS).abs();
+      if (tier < bestTier || (tier == bestTier && diff < bestDiff)) {
+        bestTier = tier;
+        bestDiff = diff;
         best = candidate;
       }
     }
-    return bestScore >= 4 ? best?.handle : null;
+    return best?.handle;
   }
 
   // ------------------------------- import -------------------------------
@@ -1248,18 +1236,31 @@ class ApiExtra {
     Song? best;
     var bestScore = -1;
     for (final song in found) {
-      var score = 0;
-      if (_norm(song.name) == _norm(title)) {
-        score += 4;
-      } else if (_norm(song.name).contains(_norm(title)) ||
-          _norm(title).contains(_norm(song.name))) {
-        score += 2;
+      // Exact title and identical version markers only;
+      // a contained title is a different song.
+      if (_norm(song.name) != _norm(title)) continue;
+      final gotMarkers = Api.versionMarkers(song.name);
+      final wantMarkers = Api.versionMarkers(title);
+      if (gotMarkers.length != wantMarkers.length ||
+          !gotMarkers.containsAll(wantMarkers)) {
+        continue;
       }
-      if (artist.isNotEmpty && _artistOverlap(song.artist, artist)) {
+      var score = 4;
+      if (artist.isNotEmpty) {
+        // Lead artist must be on both sides.
+        final wantNames =
+            Api.splitArtists(artist).map(_norm).where((e) => e.isNotEmpty).toList();
+        final gotNames = Api.splitArtists(song.artist)
+            .map(_norm)
+            .where((e) => e.isNotEmpty)
+            .toList();
+        if (wantNames.isEmpty ||
+            gotNames.isEmpty ||
+            !wantNames.contains(gotNames.first) ||
+            !gotNames.contains(wantNames.first)) {
+          continue;
+        }
         score += 3;
-      }
-      if (_norm(line).contains(_norm(song.artist)) && song.artist.isNotEmpty) {
-        score += 1;
       }
       if (score > bestScore) {
         bestScore = score;
@@ -1451,21 +1452,6 @@ class ApiExtra {
         '',
       );
 
-  static bool _artistOverlap(String a, String b) {
-    final left =
-        a.split(RegExp(r'[/、,&]')).map(_norm).where((e) => e.isNotEmpty);
-    final right = b
-        .split(RegExp(r'[/、,&]'))
-        .map(_norm)
-        .where((e) => e.isNotEmpty)
-        .toSet();
-    return left.any(
-      (name) => right.any(
-        (other) =>
-            name == other || name.contains(other) || other.contains(name),
-      ),
-    );
-  }
 }
 
 /// Artist hero artwork from the Apple Music catalog: the

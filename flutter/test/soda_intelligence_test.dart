@@ -118,13 +118,65 @@ void main() {
       expect(soda30Dedupe([studio, live, backing, cover]).length, 4);
     });
 
-    test('duration apart by more than eight seconds does not merge', () {
+    test('duration apart by more than five seconds does not merge', () {
       final a = song('1', name: '晴天', artist: '周杰伦', durationMS: 240000);
-      final near = song('2', name: '晴天', artist: '周杰伦', durationMS: 247000);
-      final far = song('3', name: '晴天', artist: '周杰伦', durationMS: 260000);
+      final near = song('2', name: '晴天', artist: '周杰伦', durationMS: 245000);
+      final past = song('3', name: '晴天', artist: '周杰伦', durationMS: 247000);
+      final far = song('4', name: '晴天', artist: '周杰伦', durationMS: 260000);
       expect(sameIdentity(a, near), isTrue);
+      // The old eight-second window is gone.
+      expect(sameIdentity(a, past), isFalse);
       expect(sameIdentity(a, far), isFalse);
+      expect(soda30Dedupe([a, near]).length, 1);
+      expect(soda30Dedupe([a, past]).length, 2);
       expect(soda30Dedupe([a, far]).length, 2);
+    });
+
+    test('unknown duration never merges', () {
+      final a = song('1', name: '晴天', artist: '周杰伦', durationMS: 240000);
+      final unknown = song('2', name: '晴天', artist: '周杰伦', durationMS: 0);
+      final bothUnknown =
+          song('3', name: '晴天', artist: '周杰伦', durationMS: 0);
+      expect(identityKey(a), identityKey(unknown));
+      expect(sameIdentity(a, unknown), isFalse);
+      expect(sameIdentity(unknown, a), isFalse);
+      expect(sameIdentity(unknown, bothUnknown), isFalse);
+      expect(soda30Dedupe([a, unknown]).length, 2);
+    });
+
+    test('distinguishing brackets stay in the identity key', () {
+      final plain = song('1', name: '晴天', artist: '周杰伦');
+      final part2 = song('2', name: '晴天 (Part 2)', artist: '周杰伦');
+      final part1 = song('3', name: '晴天 (Part 1)', artist: '周杰伦');
+      final upper = song('4', name: '晴天 (上)', artist: '周杰伦');
+      final lower = song('5', name: '晴天 (下)', artist: '周杰伦');
+      final theme = song('6', name: '晴天 (主题曲)', artist: '周杰伦');
+      final full = song('7', name: '晴天 (完整版)', artist: '周杰伦');
+      final year = song('8', name: '晴天 (2011)', artist: '周杰伦');
+      for (final other in [part2, upper, lower, theme, full, year]) {
+        expect(identityKey(other), isNot(identityKey(plain)),
+            reason: other.name);
+        expect(sameIdentity(plain, other), isFalse, reason: other.name);
+      }
+      expect(identityKey(part2), isNot(identityKey(part1)));
+      expect(identityKey(upper), isNot(identityKey(lower)));
+      // The same distinguishing bracket on another line merges.
+      final part2OtherLine =
+          song('9', name: '晴天 (Part 2)', artist: '周杰伦', line: Line.two);
+      expect(sameIdentity(part2, part2OtherLine), isTrue);
+      // Decoration brackets do not split identity.
+      final decorated =
+          song('10', name: '晴天 (Official Audio)', artist: '周杰伦');
+      final featuring = song('11', name: '晴天 (feat. 温岚)', artist: '周杰伦');
+      expect(identityKey(decorated), identityKey(plain));
+      expect(sameIdentity(plain, decorated), isTrue);
+      expect(sameIdentity(plain, featuring), isTrue);
+      // Lead artist and markers are part of the key.
+      final otherLead = song('12', name: '晴天', artist: '温岚');
+      expect(identityKey(otherLead), isNot(identityKey(plain)));
+      final radio = song('13', name: '晴天 (电台版)', artist: '周杰伦');
+      expect(identityKey(radio), isNot(identityKey(plain)));
+      expect(sameIdentity(plain, radio), isFalse);
     });
   });
 

@@ -39,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 192;
+const sodaBuild = 193;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -885,6 +885,92 @@ class Api {
     return completer.future;
   }
 
+  /// How long a weak match that lands first is held so an
+  /// exact (tier 1) match from another line can still win:
+  /// tier 2 holds about 1.5 s, tier 3 about 2.5 s.
+  @visibleForTesting
+  static const tier2Hold = Duration(milliseconds: 1500);
+  @visibleForTesting
+  static const tier3Hold = Duration(milliseconds: 2500);
+
+  /// Cross-line race by match quality, not by speed alone: a
+  /// tier 1 stream wins the moment it lands; a weaker one is
+  /// held for its tier window while a better tier is still
+  /// pending, and released at once when nothing better can
+  /// still arrive (every better attempt has failed, or none
+  /// was ever in the race). A better weak match replaces a
+  /// held weaker one and starts its own hold window.
+  static Future<ResolvedStream> _raceByMatchTier(
+    List<({int tier, Future<ResolvedStream> Function() run})> attempts, {
+    Duration? tier2HoldOverride,
+    Duration? tier3HoldOverride,
+  }) {
+    if (attempts.isEmpty) throw Exception('没有可用的解析线路');
+    final completer = Completer<ResolvedStream>();
+    final pendingTiers = [for (final a in attempts) a.tier];
+    ({int tier, ResolvedStream stream})? held;
+    Timer? holdTimer;
+    Object? lastError;
+
+    void finish(ResolvedStream stream) {
+      holdTimer?.cancel();
+      if (!completer.isCompleted) completer.complete(stream);
+    }
+
+    void releaseIfNothingBetterPending() {
+      final current = held;
+      if (current == null || completer.isCompleted) return;
+      if (pendingTiers.every((tier) => tier >= current.tier)) {
+        finish(current.stream);
+      }
+    }
+
+    for (final attempt in attempts) {
+      attempt.run().then((stream) {
+        pendingTiers.remove(attempt.tier);
+        if (completer.isCompleted) return;
+        if (attempt.tier <= 1) {
+          finish(stream);
+          return;
+        }
+        if (held == null || attempt.tier < held!.tier) {
+          held = (tier: attempt.tier, stream: stream);
+          holdTimer?.cancel();
+          final hold = attempt.tier >= 3
+              ? (tier3HoldOverride ?? tier3Hold)
+              : (tier2HoldOverride ?? tier2Hold);
+          holdTimer = Timer(hold, () {
+            final current = held;
+            if (current != null) finish(current.stream);
+          });
+        }
+        releaseIfNothingBetterPending();
+      }).catchError((Object e) {
+        pendingTiers.remove(attempt.tier);
+        lastError = e;
+        if (completer.isCompleted) return;
+        releaseIfNothingBetterPending();
+        if (pendingTiers.isEmpty && held == null) {
+          holdTimer?.cancel();
+          completer.completeError(lastError ?? Exception('解析失败'));
+        }
+      });
+    }
+    return completer.future;
+  }
+
+  @visibleForTesting
+  static Future<ResolvedStream> raceByMatchTierForTest(
+    List<({int tier, Future<ResolvedStream> Function() run})> attempts, {
+    Duration? tier2Hold,
+    Duration? tier3Hold,
+  }) =>
+      _raceByMatchTier(
+        attempts,
+        tier2HoldOverride: tier2Hold,
+        tier3HoldOverride: tier3Hold,
+      );
+
   /// One preview rule for every line, by playable-length
   /// ratio first; a low-bitrate full song passes.
   @visibleForTesting
@@ -1466,9 +1552,77 @@ class Api {
       if (word('piano')) '钢琴版',
       if (word('guitar')) '吉他版',
       if (word('sped') || lowered.contains('加速版')) 'sped-up',
-      if (word('slowed') || word('nightcore')) 'slowed',
+      // Slowed + reverb is its own cut: it must not pass as
+      // a plain slowed take, nor the other way round.
+      if (word('slowed') && word('reverb')) 'slowed-reverb',
+      if ((word('slowed') && !word('reverb')) || word('nightcore')) 'slowed',
+      if (word('reverb') && !word('slowed')) 'reverb',
       if (word('extended')) 'extended',
+      // Chinese and English names for one version share one
+      // marker, so the same cut filed either way still meets.
+      if (word('radio') || lowered.contains('电台版')) 'radio',
+      if (lowered.contains('完整版') || word('full version')) 'full-version',
+      if (lowered.contains('专辑版') || word('album version'))
+        'album-version',
+      if (lowered.contains('单曲版') || word('single version'))
+        'single-version',
+      if (lowered.contains('原版') || word('original version'))
+        'original-version',
+      if (lowered.contains('对唱') || word('duet')) 'duet',
+      // Each screen role is its own marker: a theme song is
+      // not the ending theme of the same show.
+      for (final w in const ['主题曲', '插曲', '片尾曲', '片头曲', '推广曲', '宣传曲'])
+        if (lowered.contains(w)) w,
+      if (word('unplugged')) 'acoustic',
+      if (word('stripped')) 'stripped',
+      if (word('explicit')) 'explicit',
+      if (word('clean version') || lowered.contains('洁净版')) 'clean-version',
+      if (word('lofi') || word('lo-fi')) 'lofi',
+      if (word('8d')) '8d',
+      if (lowered.contains('剪辑版')) 'edit',
+      if (lowered.contains('节选')) 'clip',
     };
+  }
+
+  /// A bracket that only decorates: featuring credits and
+  /// remaster / official / lyric / audio / video tags. A
+  /// bracket carrying distinguishing information (Part 2,
+  /// 上 / 下, a year, 主题曲, 完整版) is not decoration and
+  /// stays in the compared title.
+  static bool _isDecorationBracket(String segment) {
+    final lowered = segment.toLowerCase();
+    bool word(String value) =>
+        RegExp('(?<![a-z0-9])$value(?![a-z0-9])').hasMatch(lowered);
+    return word('feat') ||
+        word('ft') ||
+        word('featuring') ||
+        lowered.contains('remaster') ||
+        word('official') ||
+        word('lyric') ||
+        word('lyrics') ||
+        word('audio') ||
+        word('video') ||
+        word('mv') ||
+        word('hd') ||
+        word('4k') ||
+        word('uhd') ||
+        word('visualizer') ||
+        lowered.contains('歌词版') ||
+        lowered.contains('官方版') ||
+        lowered.contains('高清版');
+  }
+
+  /// Drops decoration brackets only; distinguishing
+  /// brackets stay, so "歌 (Part 2)" never cleans down to
+  /// the same title as "歌".
+  static String _stripDecorationBrackets(String title) {
+    return title.replaceAllMapped(
+      RegExp(r'\([^)]*\)|\[[^\]]*\]|【[^】]*】|（[^）]*）'),
+      (match) {
+        final segment = match.group(0)!;
+        return _isDecorationBracket(segment) ? '' : segment;
+      },
+    );
   }
 
   static String _cleanTitle(String name, String artist) {
@@ -1482,14 +1636,14 @@ class Api {
         break;
       }
     }
+    title = _stripDecorationBrackets(title);
     for (final pattern in [
-      r'\([^)]*\)',
-      r'\[[^\]]*\]',
-      r'【[^】]*】',
       r'\s*[-–—]\s*(remaster.*|official.*|music video.*|lyric.*|audio.*|mv|hd|4k|live at.*)$',
       r'\s+(feat\.?|ft\.?|featuring)\s+.*$',
       r'\s+(official\s+)?(music\s+)?(video|audio|mv|lyrics?|visualizer)\s*$',
-      r'\s+(歌词版|官方版|高清版|完整版)\s*$',
+      // 完整版 is a different cut, never stripped; only the
+      // decoration suffixes go.
+      r'\s+(歌词版|官方版|高清版)\s*$',
     ]) {
       title = title.replaceAll(
         RegExp(pattern, caseSensitive: false),
@@ -1502,37 +1656,65 @@ class Api {
   }
 
   @visibleForTesting
+  static String cleanTitleForTest(String name, String artist) =>
+      _cleanTitle(name, artist);
+
+  @visibleForTesting
   static String normalizeTitle(String value) => value.toLowerCase().replaceAll(
       RegExp(r'[\s\-—_·・,，。!！?？:：;；'
           "'"
           r'"“”‘’()（）\[\]【】]'),
       '');
 
+  /// Which match tier a candidate earns, or null for a
+  /// different recording. Title (distinguishing brackets
+  /// kept), version markers and the lead artist must all
+  /// agree; the length gap then sets the tier: tier 1
+  /// within 3 s, tier 2 within 5 s, tier 3 within 10 s.
+  /// An unknown length on either side earns no tier at
+  /// all: title and artist alone cannot tell a full cut
+  /// from an edit, so it never substitutes.
   @visibleForTesting
-  static bool sameRecording(Song candidate, Song want) {
+  static int? matchTier(Song candidate, Song want) {
     if (normalizeTitle(_cleanTitle(candidate.name, want.artist)) !=
         normalizeTitle(_cleanTitle(want.name, want.artist))) {
-      return false;
+      return null;
     }
     final a = versionMarkers(candidate.name);
     final b = versionMarkers(want.name);
-    if (a.length != b.length || !a.containsAll(b)) return false;
-    final wantArtists = splitArtists(want.artist).map(normalizeTitle).toSet();
-    final gotArtists =
-        splitArtists(candidate.artist).map(normalizeTitle).toSet();
+    if (a.length != b.length || !a.containsAll(b)) return null;
+    // The lead singer must meet on both sides: each side's
+    // first credited name has to appear in the other side's
+    // credits. A duet filed in the other order still meets,
+    // and "A feat. B" meets a plain "A"; but a candidate
+    // credited only to the featured singer never stands in
+    // for the lead. No artist on the wanted side is no
+    // evidence either way and does not block on its own.
+    final wantArtists = splitArtists(want.artist)
+        .map(normalizeTitle)
+        .where((e) => e.isNotEmpty)
+        .toList();
+    final gotArtists = splitArtists(candidate.artist)
+        .map(normalizeTitle)
+        .where((e) => e.isNotEmpty)
+        .toList();
     if (wantArtists.isNotEmpty &&
-        wantArtists.intersection(gotArtists).isEmpty) {
-      return false;
+        (gotArtists.isEmpty ||
+            !wantArtists.contains(gotArtists.first) ||
+            !gotArtists.contains(wantArtists.first))) {
+      return null;
     }
-    if (want.durationMS > 0 && candidate.durationMS > 0) {
-      final diff = (candidate.durationMS - want.durationMS).abs();
-      // Tier 3: exact title + exact artist + same version
-      // words may differ by up to 18 s; beyond 8 s the
-      // artist must agree exactly (checked above).
-      if (diff > 18000) return false;
-    }
-    return true;
+    if (want.durationMS <= 0 || candidate.durationMS <= 0) return null;
+    final diff = (candidate.durationMS - want.durationMS).abs();
+    if (diff <= 3000) return 1;
+    if (diff <= 5000) return 2;
+    if (diff <= 10000) return 3;
+    return null;
   }
+
+  @visibleForTesting
+  static bool sameRecording(Song candidate, Song want) =>
+      matchTier(candidate, want) != null;
 
   static Future<ResolvedStream> _crossResolve(
       Song song, Quality quality) async {
@@ -1551,26 +1733,38 @@ class Api {
         _kugou(keyword).catchError((_) => <Song>[]),
         _kuwo(keyword).catchError((_) => <Song>[]),
       ]);
-      final candidates = <Song>[];
+      final candidates = <({Song song, int tier, int diff})>[];
       for (final candidate in groups.expand((e) => e)) {
         final key = '${candidate.line.name}:${candidate.handle}';
         if (!tried.add(key)) continue;
-        if (sameRecording(candidate, song)) candidates.add(candidate);
+        final tier = matchTier(candidate, song);
+        if (tier != null) {
+          candidates.add((
+            song: candidate,
+            tier: tier,
+            diff: (candidate.durationMS - song.durationMS).abs(),
+          ));
+        }
       }
       if (candidates.isEmpty) continue;
+      // Best match first: tier, then the smaller length gap.
       candidates.sort((a, b) {
-        int diff(Song s) => song.durationMS > 0 && s.durationMS > 0
-            ? (s.durationMS - song.durationMS).abs()
-            : 999999;
-        return diff(a).compareTo(diff(b));
+        final byTier = a.tier.compareTo(b.tier);
+        return byTier != 0 ? byTier : a.diff.compareTo(b.diff);
       });
       try {
-        return await _raceFirst([
+        // Exact matches win at once; a weaker match that
+        // lands first is held for its tier window instead
+        // of beating a slower exact recording on speed.
+        return await _raceByMatchTier([
           for (final candidate in candidates.take(8))
-            () => candidate.handle.startsWith('kw:')
-                ? _resolveKuwo(candidate.handle.substring(3), quality,
-                    durationMS: candidate.durationMS)
-                : _nativeResolve(candidate, quality),
+            (
+              tier: candidate.tier,
+              run: () => candidate.song.handle.startsWith('kw:')
+                  ? _resolveKuwo(candidate.song.handle.substring(3), quality,
+                      durationMS: candidate.song.durationMS)
+                  : _nativeResolve(candidate.song, quality),
+            ),
         ]);
       } catch (e) {
         last = e;

@@ -496,11 +496,13 @@ const _versionWords = [
 
 /// Title with version words taken out, so the studio cut and
 /// its live cut share a base while the markers below keep
-/// them apart as different recordings.
+/// them apart as different recordings. Only decoration
+/// brackets go (the same rule as the matcher's title
+/// cleaning): a bracket that distinguishes one recording
+/// from another (Part 2, 上 / 下, a year, 主题曲, 完整版)
+/// stays in the base, and so in the identity key.
 String _baseTitle(String name) {
-  var title = name.toLowerCase();
-  // Bracketed tails usually carry the version note.
-  title = title.replaceAll(RegExp(r'[\(（\[【][^\)）\]】]*[\)）\]】]'), ' ');
+  var title = Api._stripDecorationBrackets(name.toLowerCase());
   for (final word in _versionWords) {
     title = title.replaceAll(word, ' ');
   }
@@ -519,19 +521,20 @@ String identityKey(Song song) {
 }
 
 /// Same recording: same identity, and durations that agree
-/// within eight seconds when both are known. A longer or
-/// shorter cut is a different recording and stays separate.
+/// within five seconds. An unknown duration on either side
+/// never merges: without a length there is no evidence the
+/// two are the same cut. A longer or shorter cut is a
+/// different recording and stays separate.
 bool sameIdentity(Song a, Song b) {
   if (identityKey(a) != identityKey(b)) return false;
-  if (a.durationMS > 0 && b.durationMS > 0) {
-    return (a.durationMS - b.durationMS).abs() <= 8000;
-  }
-  return true;
+  if (a.durationMS <= 0 || b.durationMS <= 0) return false;
+  return (a.durationMS - b.durationMS).abs() <= 5000;
 }
 
 /// Drops exact repeats and the same recording on another
 /// line, keeping the first (best-ranked) one. Different
-/// versions and cuts more than eight seconds apart stay.
+/// versions, cuts more than five seconds apart, and pairs
+/// with an unknown duration stay.
 List<Song> soda30Dedupe(Iterable<Song> songs,
     {Set<String> excludeIds = const {}}) {
   final seenIds = <String>{};
@@ -544,10 +547,9 @@ List<Song> soda30Dedupe(Iterable<Song> songs,
     var duplicate = false;
     for (var i = 0; i < out.length; i++) {
       if (keptKeys[i] != key) continue;
-      final kept = out[i];
-      if (kept.durationMS <= 0 ||
-          song.durationMS <= 0 ||
-          (kept.durationMS - song.durationMS).abs() <= 8000) {
+      // Same rule as sameIdentity: both lengths known and
+      // within five seconds, or the pair stays separate.
+      if (sameIdentity(out[i], song)) {
         duplicate = true;
         break;
       }
