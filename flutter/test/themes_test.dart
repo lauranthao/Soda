@@ -52,7 +52,8 @@ void main() {
         greaterThan(palette.accent.computeLuminance()));
     expect(palette.accentDeep.computeLuminance(),
         lessThan(palette.accent.computeLuminance()));
-    expect(palette.accentGradient.colors.length, 3);
+    expect(palette.accentGradient.colors,
+        [palette.accent, palette.accent]);
     expect(palette.accentSoft, palette.mini);
   });
 
