@@ -11,7 +11,7 @@
 [English](README.en.md) · [官网](https://lauranthao.github.io/Soda/) · [下载最新版](https://github.com/lauranthao/Soda/releases) · [功能](#功能) · [安装](#安装)
 
 ![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.1%20build%20191-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.1%20build%20192-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -146,7 +146,7 @@ Soda 同时提供安卓版与 Windows 版，与 iOS 版同功能、同界面、�
 
 | 平台 | 安装包 | 安装 |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build191.ipa` | TrollStore 直接安装，或自签工具签名后安装 |
+| iOS | `Soda-0.1.1-build192.ipa` | TrollStore 直接安装，或自签工具签名后安装 |
 | 安卓 | `Soda-android.apk` | 下载后直接安装 APK |
 | Windows | `Soda-windows.zip` | 解压后运行里面的程序 |
 

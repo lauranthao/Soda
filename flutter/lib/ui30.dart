@@ -69,7 +69,7 @@ abstract final class SodaType {
   static TextStyle largeTitle(Color color) => TextStyle(
         fontSize: 34,
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.8,
+        letterSpacing: -0.6,
         height: 1.12,
         color: color,
       );
@@ -112,9 +112,8 @@ abstract final class SodaType {
       );
 
   static TextStyle eyebrow(Color color) => TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w700,
-        letterSpacing: 1.6,
+        fontSize: 13,
+        fontWeight: FontWeight.w600,
         color: color,
       );
 }
@@ -204,14 +203,14 @@ class _SodaSurfaceState extends State<SodaSurface> {
             ? null
             : [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: dark ? 0.28 : 0.06),
+                  color: Colors.black.withValues(alpha: dark ? 0.22 : 0.04),
                   blurRadius: lift ? 10 : 6,
                   offset: Offset(0, lift ? 4 : 2),
                 ),
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: dark ? 0.34 : 0.09),
-                  blurRadius: lift ? 30 : 20,
-                  offset: Offset(0, lift ? 14 : 8),
+                  color: Colors.black.withValues(alpha: dark ? 0.26 : 0.06),
+                  blurRadius: lift ? 24 : 16,
+                  offset: Offset(0, lift ? 10 : 6),
                 ),
               ],
       ),
@@ -225,9 +224,9 @@ class _SodaSurfaceState extends State<SodaSurface> {
               ? [
                   BoxShadow(
                     color:
-                        Colors.black.withValues(alpha: dark ? 0.30 : 0.08),
-                    blurRadius: 24,
-                    offset: const Offset(0, 10),
+                        Colors.black.withValues(alpha: dark ? 0.24 : 0.06),
+                    blurRadius: 20,
+                    offset: const Offset(0, 8),
                   ),
                 ]
               : null,
@@ -235,7 +234,7 @@ class _SodaSurfaceState extends State<SodaSurface> {
         child: ClipRRect(
           borderRadius: radius,
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
             child: surface,
           ),
         ),
@@ -302,7 +301,7 @@ class _SodaPressableState extends State<SodaPressable> {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final accent = context.sodaAccent;
     final enabled = widget.onTap != null;
-    final scale = _pressed && !SodaMotion.reduced(context) ? 0.97 : 1.0;
+    final scale = _pressed && !SodaMotion.reduced(context) ? 0.98 : 1.0;
     return Semantics(
       button: true,
       enabled: enabled,
@@ -402,16 +401,16 @@ class SodaPillButton extends StatelessWidget {
               : (dark ? Colors.white : Colors.black).withValues(alpha: 0.07),
           border: Border.all(
             color: primary
-                ? Colors.white.withValues(alpha: 0.28)
+                ? Colors.transparent
                 : scheme.onSurface.withValues(alpha: 0.08),
             width: 0.5,
           ),
           boxShadow: primary
               ? [
                   BoxShadow(
-                    color: context.sodaAccent.withValues(alpha: 0.32),
-                    blurRadius: 16,
-                    offset: const Offset(0, 6),
+                    color: context.sodaAccent.withValues(alpha: 0.18),
+                    blurRadius: 10,
+                    offset: const Offset(0, 3),
                   ),
                 ]
               : null,
@@ -525,7 +524,7 @@ class SodaSegmented<T> extends StatelessWidget {
               child: AnimatedContainer(
                 duration: SodaMotion.of(context, SodaMotion.fast),
                 curve: SodaMotion.enter,
-                constraints: const BoxConstraints(minHeight: 36, minWidth: 64),
+                constraints: const BoxConstraints(minHeight: 44, minWidth: 64),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
                 decoration: BoxDecoration(
@@ -534,8 +533,8 @@ class SodaSegmented<T> extends StatelessWidget {
                   boxShadow: option == value
                       ? [
                           BoxShadow(
-                            color: context.sodaAccent.withValues(alpha: 0.28),
-                            blurRadius: 10,
+                            color: context.sodaAccent.withValues(alpha: 0.16),
+                            blurRadius: 8,
                             offset: const Offset(0, 3),
                           ),
                         ]

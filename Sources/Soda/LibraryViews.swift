@@ -303,7 +303,7 @@ struct LibraryView: View {
     }
     private func libraryRow(_ title: String, icon: String, color: Color, count: Int?) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+            Image(systemName: icon).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                 .frame(width: 32, height: 32)
                 .background(LinearGradient(colors: [color.opacity(0.85), color],
                                            startPoint: .topLeading, endPoint: .bottomTrailing),
@@ -1010,7 +1010,7 @@ struct SongListView: View {
                 }
             } label: {
                 Image(systemName: playingHere ? "pause.fill" : "play.fill")
-                    .font(.system(size: 32, weight: .semibold))
+                    .font(.title.weight(.semibold))
                     .foregroundStyle(.black.opacity(0.82))
                     .offset(x: playingHere ? 0 : 3)
                     .frame(width: 80, height: 80)
@@ -1548,11 +1548,11 @@ struct MiniPlayer: View {
                             .tint(.primary).controlSize(.small)
                     } else if #available(iOS 17.0, *) {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.headline)
                             .contentTransition(.symbolEffect(.replace))
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.headline)
                     }
                 }
                 .foregroundStyle(.primary)
@@ -1563,7 +1563,7 @@ struct MiniPlayer: View {
             if !inline {
                 Button { player.next() } label: {
                     Image(systemName: "forward.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
@@ -1666,7 +1666,7 @@ struct ArtistInfoSheet: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 0) {
                             Text(name)
-                                .font(.system(size: 34, weight: .bold))
+                                .font(.largeTitle.bold())
                                 .foregroundStyle(.white)
                                 .accessibilityAddTraits(.isHeader)
                             if let genre, !genre.isEmpty {

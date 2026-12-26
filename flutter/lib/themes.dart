@@ -450,10 +450,10 @@ class SodaPalette extends ThemeExtension<SodaPalette> {
         .toColor();
   }
 
+  // Solid accent fills, matching iOS: one accent, no heavy
+  // gradient on controls. Name kept for call-site stability.
   LinearGradient get accentGradient => LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [accentLight, spec.accent, accentDeep],
+        colors: [spec.accent, spec.accent],
       );
 
   @override

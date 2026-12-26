@@ -27,8 +27,11 @@ var sodaMuted: Color {
     return palette.accentRGB.mixed(with: palette.backgroundRGB,
                                    amount: 0.25).color
 }
+/// Accent fills are solid, per HIG restraint: one accent,
+/// no heavy gradient on controls. The name stays so every
+/// call site follows without churn.
 var sodaGradient: LinearGradient {
-    LinearGradient(colors: [sodaLight, sodaColor, sodaDeep],
+    LinearGradient(colors: [sodaColor, sodaColor],
                    startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
@@ -126,7 +129,7 @@ struct SodaSectionHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .center, spacing: 8) {
-                Text(title).font(.title2.bold()).tracking(-0.55).lineLimit(1).minimumScaleFactor(0.7)
+                Text(title).font(.title2.bold()).tracking(-0.35).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
                 if let actionTitle, let action {
                     // A soft pill, not bare caption text: the
@@ -227,7 +230,7 @@ struct DetailHero<Actions: View>: View {
             }
             VStack(spacing: 0) {
                 Text(title)
-                    .font(.system(size: 40, weight: .bold))
+                    .font(.largeTitle.bold())
                     .tracking(-0.6)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
@@ -495,7 +498,7 @@ struct PlayShuffleActions: View {
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.primary)
                     .frame(width: 56, height: 56)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .background(SodaMaterial.floating, in: Circle())
                     .overlay(Circle().strokeBorder(
                         Color.primary.opacity(0.10),
                         lineWidth: SodaElevation.hairline))
@@ -561,11 +564,25 @@ enum SodaThemeTokens {
 enum SodaSpacing { static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: CGFloat = 16, xl: CGFloat = 20, xxl: CGFloat = 24, xxxl: CGFloat = 32 }
 enum SodaRadius { static let control: CGFloat = 10, card: CGFloat = 18, cover: CGFloat = 24, sheet: CGFloat = 22 }
 enum SodaTypography {
+    // Semantic text styles only: hierarchy by size and
+    // weight, Dynamic Type follows automatically.
     static let pageTitle = Font.system(.largeTitle, design: .default, weight: .bold)
     static let sectionTitle = Font.system(.title2, design: .default, weight: .bold)
     static let songTitle = Font.system(.headline, design: .default, weight: .semibold)
     static let body = Font.system(.body)
+    static let callout = Font.system(.callout)
+    static let subheadline = Font.system(.subheadline)
+    static let footnote = Font.system(.footnote)
     static let caption = Font.system(.caption)
+}
+/// Material hierarchy: glass only where it explains depth.
+/// Floating controls ultra-thin, cards that float over
+/// artwork regular, sheets thick for readability. Primary
+/// content stays on solid theme surfaces.
+enum SodaMaterial {
+    static let floating: Material = .ultraThinMaterial
+    static let card: Material = .regularMaterial
+    static let sheet: Material = .thickMaterial
 }
 struct SodaCard<Content: View>: View {
     @Environment(\.sodaPalette) private var sodaPalette
@@ -699,14 +716,12 @@ struct SodaPageHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SodaSpacing.sm) {
             Text(eyebrow)
-                .font(.caption.weight(.bold))
-                .tracking(2.2)
-                .foregroundStyle(eyebrowInk ?? sodaAccentText)
-                .textCase(.uppercase)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(eyebrowInk ?? sodaPalette.secondary)
                 .lineLimit(1)
             Text(title)
                 .font(SodaTypography.pageTitle)
-                .tracking(-1.1)
+                .tracking(-0.6)
                 .foregroundStyle(titleInk ?? sodaPalette.text)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -799,24 +814,13 @@ struct SodaQuickAction: View {
                     : SodaThemeTokens.separator(scheme),
                 lineWidth: 0.6)
         }
-        .overlay(alignment: .topTrailing) {
-            if !emphasized {
-                Circle()
-                    .fill(sodaColor.opacity(scheme == .dark ? 0.10 : 0.065))
-                    .frame(width: 84, height: 84)
-                    .blur(radius: 24)
-                    .offset(x: 22, y: -28)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
         .clipShape(shape)
         .shadow(
-            color: emphasized ? sodaDeep.opacity(0.20)
+            color: emphasized ? sodaDeep.opacity(0.12)
                 : Color.black.opacity(scheme == .dark
                     ? SodaElevation.cardShadowOpacity : 0.04),
-            radius: emphasized ? 16 : SodaElevation.cardShadowRadius,
-            x: 0, y: emphasized ? 8 : SodaElevation.cardShadowY)
+            radius: emphasized ? 12 : SodaElevation.cardShadowRadius,
+            x: 0, y: emphasized ? 4 : SodaElevation.cardShadowY)
         .contentShape(shape)
     }
 }
@@ -905,7 +909,7 @@ enum SodaMotion {
         }
     }
     static func pressedScale(reduceMotion: Bool, isPressed: Bool) -> CGFloat {
-        isPressed && !reduceMotion ? 0.97 : 1
+        isPressed && !reduceMotion ? 0.98 : 1
     }
     /// Interactive spring for finger-driven surfaces: follows
     /// the release velocity instead of a fixed ease, and
@@ -964,12 +968,12 @@ extension SodaLayout {
 }
 
 enum SodaElevation {
-    static let cardShadowOpacity: Double = 0.045
-    static let cardShadowRadius: CGFloat = 18
-    static let cardShadowY: CGFloat = 8
-    static let floatingShadowOpacity: Double = 0.13
-    static let floatingShadowRadius: CGFloat = 28
-    static let floatingShadowY: CGFloat = 12
+    static let cardShadowOpacity: Double = 0.03
+    static let cardShadowRadius: CGFloat = 12
+    static let cardShadowY: CGFloat = 4
+    static let floatingShadowOpacity: Double = 0.10
+    static let floatingShadowRadius: CGFloat = 20
+    static let floatingShadowY: CGFloat = 8
     static let hairline: CGFloat = 0.5
 }
 
@@ -982,7 +986,7 @@ struct SodaPressButtonStyle: ButtonStyle {
             .scaleEffect(SodaMotion.pressedScale(
                 reduceMotion: reduceMotion,
                 isPressed: configuration.isPressed))
-            .opacity(configuration.isPressed ? 0.82 : 1)
+            .opacity(configuration.isPressed ? 0.88 : 1)
             .animation(SodaMotion.animation(reduceMotion: reduceMotion,
                                             kind: .press),
                        value: configuration.isPressed)
@@ -1045,8 +1049,8 @@ struct SodaButton: View {
             .overlay(Capsule().strokeBorder(border,
                                             lineWidth: SodaElevation.hairline))
             .shadow(color: kind == .primary && isEnabled
-                        ? sodaColor.opacity(0.22) : .clear,
-                    radius: 10, y: 4)
+                        ? sodaColor.opacity(0.14) : .clear,
+                    radius: 8, y: 3)
             .opacity(isEnabled ? 1 : 0.45)
             .contentShape(Capsule())
         }
@@ -1074,7 +1078,7 @@ struct SodaButton: View {
     }
     private var border: Color {
         switch kind {
-        case .primary, .destructive: return .white.opacity(0.28)
+        case .primary, .destructive: return .clear
         case .secondary, .ghost: return SodaThemeTokens.separator(scheme)
         }
     }
@@ -1100,8 +1104,8 @@ struct SodaIconButton: View {
                 .background {
                     if filled {
                         Circle().fill(sodaGradient)
-                            .shadow(color: sodaColor.opacity(0.26),
-                                    radius: 10, y: 4)
+                            .shadow(color: sodaColor.opacity(0.16),
+                                    radius: 8, y: 3)
                     } else if isActive {
                         Circle().fill(SodaThemeTokens.accentSoft
                             .opacity(scheme == .dark ? 0.28 : 0.85))
@@ -1339,8 +1343,8 @@ struct SodaSegmentedControl: View {
                                 Capsule().fill(sodaGradient)
                                     .matchedGeometryEffect(id: "segment",
                                                            in: indicator)
-                                    .shadow(color: sodaColor.opacity(0.22),
-                                            radius: 8, y: 3)
+                                    .shadow(color: sodaColor.opacity(0.14),
+                                            radius: 6, y: 2)
                             }
                         }
                         .contentShape(Capsule())
@@ -1405,10 +1409,18 @@ enum SodaSheetSize {
 
 private struct SodaBottomSheetModifier: ViewModifier {
     var size: SodaSheetSize
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .presentationDetents(size.detents)
-            .presentationDragIndicator(.visible)
+        if #available(iOS 16.4, *) {
+            content
+                .presentationDetents(size.detents)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(SodaMaterial.sheet)
+        } else {
+            content
+                .presentationDetents(size.detents)
+                .presentationDragIndicator(.visible)
+        }
     }
 }
 

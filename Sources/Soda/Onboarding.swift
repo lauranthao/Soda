@@ -40,7 +40,7 @@ struct OnboardingView: View {
                 ForEach(Array(pages.enumerated()), id: \.offset) { index, item in
                     VStack(spacing: 18) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 44, weight: .semibold))
+                            .font(.largeTitle.weight(.semibold))
                             .foregroundStyle(sodaOnAccent)
                             .frame(width: 104, height: 104)
                             .background(sodaGradient, in: Circle())
