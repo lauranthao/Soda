@@ -1094,11 +1094,11 @@ enum SearchService {
                 out.loadFailed = failed
                 return out
             }
-            var loaded = await neteaseLyrics(id: fallback.handle)
-            if loaded.isEmpty, !loaded.isInstrumental {
-                loaded.loadFailed = loaded.loadFailed || failed
+            var fallbackLoaded = await neteaseLyrics(id: fallback.handle)
+            if fallbackLoaded.isEmpty, !fallbackLoaded.isInstrumental {
+                fallbackLoaded.loadFailed = fallbackLoaded.loadFailed || failed
             }
-            return loaded
+            return fallbackLoaded
         }
         var loaded = await neteaseLyrics(id: match.handle)
         if loaded.isEmpty, !loaded.isInstrumental {
