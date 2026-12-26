@@ -7,6 +7,11 @@ on:
       - 'flutter/**'
       - '.github/workflows/flutter-build.yml'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to attach assets to (empty: derive from flutter/pubspec.yaml version)'
+        required: false
+        type: string
   pull_request:
     paths:
       - 'flutter/**'
@@ -42,7 +47,7 @@ jobs:
       - run: flutter analyze
       # Golden screenshots depend on the host CJK font rendering and fail
       # on CI font differences; run them locally, skip them here.
-      - run: flutter test test/widget_test.dart test/ui30_test.dart test/themes_test.dart test/soda40_test.dart test/player_download_test.dart test/android_windows_test.dart test/share_link_test.dart test/audit_gaps_test.dart test/plan3060_test.dart test/plan_audit_test.dart test/soda30_test.dart test/soda60_test.dart test/soda_intelligence_test.dart
+      - run: flutter test test/widget_test.dart test/ui30_test.dart test/themes_test.dart test/soda40_test.dart test/player_download_test.dart test/android_windows_test.dart test/share_link_test.dart test/audit_gaps_test.dart test/plan3060_test.dart test/plan_audit_test.dart test/soda30_test.dart test/soda60_test.dart test/soda_intelligence_test.dart test/build194_flutter_test.dart
       - name: Build APK (安卓版)
         shell: bash
         run: |
@@ -80,6 +85,21 @@ jobs:
           cache: false
       - run: flutter pub get
       - run: flutter analyze
+      - name: Fix Windows version information
+        shell: pwsh
+        run: |
+          # Runner.rc still carries the template identity;
+          # stamp the real publisher/product at build time.
+          $rc = 'windows/runner/Runner.rc'
+          $text = Get-Content $rc -Raw
+          $text = $text -replace 'VALUE "CompanyName", "[^"]*"', 'VALUE "CompanyName", "HAo Studio"'
+          $text = $text -replace 'VALUE "ProductName", "[^"]*"', 'VALUE "ProductName", "Soda"'
+          $text = $text -replace 'VALUE "FileDescription", "[^"]*"', 'VALUE "FileDescription", "Soda"'
+          $text = $text -replace 'VALUE "LegalCopyright", "[^"]*"', 'VALUE "LegalCopyright", "Copyright (C) 2026 HAo Studio. All rights reserved."'
+          $text = $text -replace 'VALUE "InternalName", "[^"]*"', 'VALUE "InternalName", "Soda"'
+          $text = $text -replace 'VALUE "OriginalFilename", "[^"]*"', 'VALUE "OriginalFilename", "soda.exe"'
+          Set-Content -Encoding utf8 $rc $text
+          Select-String -Path $rc -Pattern 'CompanyName|ProductName|FileDescription|LegalCopyright'
       - name: Build Windows (Windows版)
         shell: bash
         run: |
@@ -92,9 +112,59 @@ jobs:
             echo "::error title=Windows build failed::$msg"
           fi
           exit $code
+      - name: Bundle VC++ runtime and NOTICE
+        shell: pwsh
+        run: |
+          $release = 'build/windows/x64/runner/Release'
+          # The runner exe needs the VC++ runtime on machines
+          # without the redistributable installed. Take the
+          # DLLs from this runner's own VS install; if they
+          # cannot be found the job fails loudly instead of
+          # shipping a zip that will not start.
+          $names = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+          $roots = @(
+            'C:\Program Files\Microsoft Visual Studio\2022',
+            'C:\Program Files (x86)\Microsoft Visual Studio\2022'
+          ) | Where-Object { Test-Path $_ }
+          foreach ($name in $names) {
+            $found = $null
+            foreach ($root in $roots) {
+              $found = Get-ChildItem -Path $root -Recurse -Filter $name -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match 'VC\\Redist\\MSVC\\[^\\]+\\x64\\' } |
+                Select-Object -First 1
+              if ($found) { break }
+            }
+            if (-not $found) {
+              Write-Error "VC++ runtime $name not found on runner; refusing to ship an incomplete zip"
+              exit 1
+            }
+            Copy-Item $found.FullName (Join-Path $release $name)
+            Write-Host "bundled $name from $($found.FullName)"
+          }
+          @"
+          Soda
+          Copyright (C) 2026 HAo Studio. All rights reserved.
+
+          Soda uses open-source components. Their licences are
+          listed in the app under Settings - Open Source
+          Licences.
+          "@ | Set-Content -Encoding utf8 (Join-Path $release 'NOTICE.txt')
+          Get-ChildItem $release | Select-Object Name, Length
       - name: Zip Windows build
         shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Soda-windows.zip
+        run: |
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Soda-windows.zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path Soda-windows.zip))
+          $entries = $zip.Entries | ForEach-Object { $_.Name }
+          $zip.Dispose()
+          foreach ($name in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'NOTICE.txt')) {
+            if ($entries -notcontains $name) {
+              Write-Error "$name missing from Soda-windows.zip"
+              exit 1
+            }
+          }
+          Write-Host "zip verified: $($entries -join ', ')"
       - uses: actions/upload-artifact@v4
         with:
           name: Soda-windows-zip
@@ -103,12 +173,13 @@ jobs:
 
   release-assets:
     name: 补安卓 Windows 到发行页
-    if: contains(github.event.head_commit.message, '[release-assets]')
+    if: contains(github.event.head_commit.message, '[release-assets]') || inputs.release_tag != ''
     needs: [android, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: Soda-android-apk
@@ -118,12 +189,24 @@ jobs:
       - name: Verify and upload to existing release
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
         run: |
           set -e
+          # Version comes from the workflow input when given,
+          # otherwise from flutter/pubspec.yaml (0.1.1+193 ->
+          # tag v0.1.1-build193). Nothing is hard-coded to a
+          # past build.
+          version=$(sed -n 's/^version:[[:space:]]*//p' flutter/pubspec.yaml | head -1 | tr -d '[:space:]')
+          base=${version%%+*}
+          build=${version##*+}
+          tag=${INPUT_TAG:-v${base}-build${build}}
+          echo "pubspec version=$version tag=$tag"
+          apk="Soda-${base}-build${build}.apk"
+          win="Soda-${base}-build${build}-windows.zip"
           ls -l
-          mv app-release.apk Soda-0.1.1-build191.apk
-          mv Soda-windows.zip Soda-0.1.1-build191-windows.zip
-          unzip -t Soda-0.1.1-build191.apk > /dev/null
-          unzip -l Soda-0.1.1-build191-windows.zip | head -20
-          sha256sum Soda-0.1.1-build191.apk Soda-0.1.1-build191-windows.zip
-          gh release upload v0.1.1-build191 Soda-0.1.1-build191.apk Soda-0.1.1-build191-windows.zip --repo lauranthao/Soda --clobber
+          mv app-release.apk "$apk"
+          mv Soda-windows.zip "$win"
+          unzip -t "$apk" > /dev/null
+          unzip -l "$win" | head -20
+          sha256sum "$apk" "$win"
+          gh release upload "$tag" "$apk" "$win" --repo lauranthao/Soda --clobber
