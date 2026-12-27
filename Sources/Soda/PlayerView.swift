@@ -19,14 +19,14 @@ private struct AppleControlMetrics {
         let heightScale = min(1.14, max(0.78, height / 740))
         scale = min(widthScale, heightScale)
     }
-    var progressHeight: CGFloat { 52 * scale }
-    var progressGap: CGFloat { 24 * scale }
+    var progressHeight: CGFloat { 60 * scale }
+    var progressGap: CGFloat { 18 * scale }
     var transportHeight: CGFloat { 82 * scale }
     var transportGap: CGFloat { 36 * scale }
     var volumeHeight: CGFloat { 32 * scale }
     var utilityGap: CGFloat { 4 * scale }
     var utilityHeight: CGFloat { 50 * scale }
-    var trackHeight: CGFloat { 7 * scale }
+    var trackHeight: CGFloat { 6 * scale }
     var totalHeight: CGFloat { 280 * scale }
     var controlsHeight: CGFloat {
         progressHeight + progressGap + transportHeight + transportGap
@@ -136,9 +136,9 @@ private struct RoutePicker: UIViewRepresentable {
 
 private enum AppleSliderStyle {
     static let trackHeight: CGFloat = 5
-    static let trackOpacity: Double = 0.25
-    static let draggingThumbDiameter: CGFloat = 13
-    static let hoveringThumbDiameter: CGFloat = 11
+    static let trackOpacity: Double = 0.32
+    static let draggingThumbDiameter: CGFloat = 17
+    static let hoveringThumbDiameter: CGFloat = 13
     static let thumbShadowOpacity: Double = 0.3
     static let thumbShadowRadius: CGFloat = 2
     static let thumbShadowOffset: CGFloat = 1
@@ -315,20 +315,37 @@ enum PlayerStyle: String, CaseIterable, Identifiable {
 struct DiscSpin<Content: View>: View {
     let spinning: Bool
     @ViewBuilder var content: () -> Content
-    @State private var angle: Double = 0
+    // Phase is kept across pause/resume: the record stops where
+    // it is and picks up from the same angle, like a real deck.
+    // Rotation is computed from the display clock (45 degrees a
+    // second, one revolution in eight seconds) instead of a
+    // 20 Hz timer stepping 2.25 degrees at a time.
+    @State private var baseAngle: Double = 0
+    @State private var startDate: Date?
+
+    private func angle(at date: Date) -> Double {
+        guard spinning, let startDate else { return baseAngle }
+        let turned = baseAngle + date.timeIntervalSince(startDate) * 45
+        return turned.truncatingRemainder(dividingBy: 360)
+    }
 
     var body: some View {
-        content()
-            .rotationEffect(.degrees(angle))
-            .task(id: spinning) {
-                guard spinning else { return }
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: .milliseconds(50)) }
-                    catch { return }
-                    // Keep the animation phase bounded during long sessions.
-                    angle = (angle + 2.25).truncatingRemainder(dividingBy: 360)
-                }
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0,
+                                paused: !spinning)) { timeline in
+            content()
+                .rotationEffect(.degrees(angle(at: timeline.date)))
+        }
+        .onAppear {
+            if spinning { startDate = Date() }
+        }
+        .onChange(of: spinning) { nowSpinning in
+            if nowSpinning {
+                startDate = Date()
+            } else {
+                baseAngle = angle(at: Date())
+                startDate = nil
             }
+        }
     }
 }
 
@@ -379,6 +396,7 @@ struct PlayerView: View {
     @EnvironmentObject var library: Library
     @Environment(\.dismiss) var dismiss
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) var reduceTransparency
 
     // Apple-mode structure: one page, three panels
     // (lyrics / queue / comments) behind the controls. The artwork
@@ -444,6 +462,14 @@ struct PlayerView: View {
     private var glassRim: LinearGradient {
         LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.06), .primary.opacity(0.05)],
                        startPoint: .top, endPoint: .bottom)
+    }
+    /// Glass card fill that turns near-solid when the system
+    /// asks for reduced transparency, so text over artwork
+    /// stays legible instead of floating on a clear blur.
+    private var playerCardFill: AnyShapeStyle {
+        reduceTransparency
+            ? AnyShapeStyle(Color.black.opacity(0.72))
+            : AnyShapeStyle(.ultraThinMaterial)
     }
     private var onDarkGlassFill: LinearGradient {
         LinearGradient(colors: [.white.opacity(0.16), .white.opacity(0.07)],
@@ -737,15 +763,6 @@ struct PlayerView: View {
             .transition(.opacity)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.6),
                        value: song.id)
-            .task(id: song.id) {
-                if let colour = await CoverColourCache.shared
-                    .colour(for: song), player.current?.id == song.id {
-                    withAnimation(reduceMotion ? nil
-                                  : .easeInOut(duration: 0.6)) {
-                        coverBackdropColour = colour
-                    }
-                }
-            }
         }
     }
 
@@ -784,7 +801,10 @@ struct PlayerView: View {
         .onAppear { backdropDrift = backdropShouldDrift }
         .onChange(of: scenePhase) { _ in backdropDrift = backdropShouldDrift }
         .onChange(of: reduceMotion) { _ in backdropDrift = backdropShouldDrift }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.6),
+        .animation(backdropDrift && !reduceMotion
+                   ? .easeInOut(duration: 14)
+                       .repeatForever(autoreverses: true)
+                   : nil,
                    value: backdropDrift)
     }
 
@@ -1057,7 +1077,7 @@ struct PlayerView: View {
                         .overlay(Circle().strokeBorder(glassRim, lineWidth: 0.5))
                     Text("纯音乐，请欣赏")
                         .font(.system(size: 15))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.white.opacity(0.72))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !player.lyrics.isEmpty {
@@ -1092,7 +1112,7 @@ struct PlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text("暂无歌词")
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.white.opacity(0.68))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .queue:
@@ -1142,9 +1162,13 @@ struct PlayerView: View {
                     Button("清空队列") { showClearQueueConfirm = true }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.85))
+                        .frame(minHeight: SodaLayout.touchTarget)
+                        .contentShape(Rectangle())
                 }
                 Button(editingQueue ? "完成" : "编辑队列") { editingQueue.toggle() }
                     .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
+                    .frame(minHeight: SodaLayout.touchTarget)
+                    .contentShape(Rectangle())
             }
             if editingQueue {
                 List {
@@ -1222,15 +1246,15 @@ struct PlayerView: View {
             Label(label, systemImage: icon)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(active ? Color.black.opacity(0.85) : .white.opacity(0.8))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 14)
+                .frame(minHeight: SodaLayout.touchTarget)
                 .background(active ? AnyShapeStyle(Color.white.opacity(0.85))
                                    : AnyShapeStyle(onDarkGlassFill),
                             in: Capsule())
                 .overlay(Capsule().strokeBorder(glassRim, lineWidth: 0.5))
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerPressButtonStyle())
         .accessibilityLabel(label)
         .accessibilityValue(active ? "已开启" : "")
     }
@@ -1255,7 +1279,7 @@ struct PlayerView: View {
                         .lineLimit(1)
                     Text(song.artist)
                         .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(.white.opacity(0.72))
                         .lineLimit(1)
                 }
                 Spacer()
@@ -1266,7 +1290,7 @@ struct PlayerView: View {
                 }
                 Text(song.durationText)
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.white.opacity(0.65))
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
@@ -1280,7 +1304,7 @@ struct PlayerView: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerPressButtonStyle())
     }
 
     private func commentsPanel(_ song: Song) -> some View {
@@ -1298,7 +1322,7 @@ struct PlayerView: View {
                         .overlay(Circle().strokeBorder(glassRim, lineWidth: 0.5))
                     Text("暂无评论")
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.45))
+                        .foregroundStyle(.white.opacity(0.68))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -1318,14 +1342,14 @@ struct PlayerView: View {
                                         Spacer()
                                         Label("\(comment.liked)", systemImage: "hand.thumbsup")
                                             .font(.caption)
-                                            .foregroundStyle(.white.opacity(0.6))
+                                            .foregroundStyle(.white.opacity(0.72))
                                     }
                                     Text(comment.content)
                                         .font(.body)
                                         .foregroundStyle(.white.opacity(0.9))
                                     Text(comment.timeText)
                                         .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.45))
+                                        .foregroundStyle(.white.opacity(0.65))
                                 }
                             }
                         }
@@ -1349,7 +1373,7 @@ struct PlayerView: View {
     private func artworkPlaceholder(side: CGFloat, expanded: Bool) -> some View {
         Color.clear
             .frame(width: side, height: side)
-            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .onTapGesture {
                 registerControlsActivity()
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
@@ -1379,7 +1403,7 @@ struct PlayerView: View {
                                 width: coverSize, height: coverSize)
         let frame = expanded ? largeFrame
             : CGRect(x: (width - controlsWidth) / 2, y: 0, width: 72, height: 72)
-        let pausedInset = expanded && !player.isPlaying ? frame.width * (1 - 0.74) / 2 : 0
+        let pausedInset = expanded && !player.isPlaying ? frame.width * (1 - 0.86) / 2 : 0
         let displayed = frame.insetBy(dx: pausedInset, dy: pausedInset)
         return artwork(song, side: displayed.width, expanded: expanded)
             .position(x: displayed.midX, y: displayed.midY)
@@ -1389,9 +1413,9 @@ struct PlayerView: View {
             .accessibilityHidden(true)
     }
 
-    // Artwork card: square, radius 12, placeholder white 0.06 +
+    // Artwork card: square, radius 16, placeholder white 0.06 +
     // music.note 48pt, shadow by play state (playing 0.34/26/15,
-    // paused 0.18/14/8), paused shrink to 0.74, bounce on play.
+    // paused 0.18/16/10), paused shrink to 0.86, bounce on play.
     private func artwork(_ song: Song, side: CGFloat, expanded: Bool) -> some View {
         let displayed = side
         return ZStack {
@@ -1416,8 +1440,8 @@ struct PlayerView: View {
         }
         .frame(width: displayed, height: displayed)
         .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .strokeBorder(glassRim, lineWidth: 0.5))
         .background {
             if expanded {
@@ -1433,12 +1457,12 @@ struct PlayerView: View {
                     .offset(y: 18)
             }
         }
-        .shadow(color: .black.opacity(expanded ? (player.isPlaying ? 0.34 : 0.18) : 0),
-                radius: expanded ? (player.isPlaying ? 26 : 14) : 0,
-                y: expanded ? (player.isPlaying ? 15 : 8) : 0)
+        .shadow(color: .black.opacity(expanded ? (player.isPlaying ? 0.32 : 0.18) : 0),
+                radius: expanded ? (player.isPlaying ? 30 : 16) : 0,
+                y: expanded ? (player.isPlaying ? 18 : 10) : 0)
         // The cover settles back while paused.
         // Paused shrink lives in sharedArtwork's frame inset
-        // (0.74); a second 0.8 here shrank the cover twice.
+        // (0.86); a second shrink here shrank the cover twice.
         .scaleEffect(expanded ? bounceScale : 1)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: song.id)
         .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.72), value: player.isPlaying)
@@ -1760,7 +1784,7 @@ struct PlayerView: View {
                     .shadow(color: .black.opacity(0.4), radius: 10, y: 5)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerPressButtonStyle())
             .accessibilityLabel("回到封面")
             VStack(alignment: .leading, spacing: 3) {
                 Text(song.name)
@@ -1837,7 +1861,7 @@ struct PlayerView: View {
                     Text("暂无歌词")
                         .font(.system(size: 15,
                                       design: styledSerif ? .serif : .default))
-                        .foregroundStyle(styledInk.opacity(0.5))
+                        .foregroundStyle(styledInk.opacity(0.68))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             case .queue:
@@ -1860,7 +1884,7 @@ struct PlayerView: View {
         switch playerStyle {
         case .fullscreen, .glass:
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(.ultraThinMaterial)
+                .fill(playerCardFill)
                 .overlay(LinearGradient(
                     colors: [.black.opacity(0.22), .black.opacity(0.10)],
                     startPoint: .top, endPoint: .bottom)
@@ -1894,7 +1918,7 @@ struct PlayerView: View {
             HStack(spacing: 0) {
                 styledUtilityButton(
                     icon: "photo", label: "封面",
-                    color: styledInk.opacity(0.55), s: s,
+                    color: styledInk.opacity(0.7), s: s,
                     glassCircle: playerStyle == .glass) {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
                         panel = .lyrics
@@ -1903,7 +1927,7 @@ struct PlayerView: View {
                 }
                 styledUtilityButton(
                     icon: "quote.bubble", label: "歌词",
-                    color: panel == .lyrics ? styledAccent : styledInk.opacity(0.55),
+                    color: panel == .lyrics ? styledAccent : styledInk.opacity(0.7),
                     s: s, glassCircle: playerStyle == .glass) {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
                         panel = .lyrics
@@ -1912,7 +1936,7 @@ struct PlayerView: View {
                 }
                 styledUtilityButton(
                     icon: "list.bullet", label: "播放列表",
-                    color: panel == .queue ? styledAccent : styledInk.opacity(0.55),
+                    color: panel == .queue ? styledAccent : styledInk.opacity(0.7),
                     s: s, glassCircle: playerStyle == .glass) {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
                         panel = .queue
@@ -1920,7 +1944,7 @@ struct PlayerView: View {
                 }
                 styledUtilityButton(
                     icon: "text.bubble", label: "评论",
-                    color: panel == .comments ? styledAccent : styledInk.opacity(0.55),
+                    color: panel == .comments ? styledAccent : styledInk.opacity(0.7),
                     s: s, glassCircle: playerStyle == .glass) {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
                         panel = .comments
@@ -1937,7 +1961,7 @@ struct PlayerView: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 8 * s)
                     .padding(.bottom, 10 * s)
-                    .background(.ultraThinMaterial,
+                    .background(playerCardFill,
                                 in: RoundedRectangle(cornerRadius: 28,
                                                      style: .continuous))
                     .overlay {
@@ -1983,7 +2007,7 @@ struct PlayerView: View {
                 }
                 .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerPressButtonStyle())
             .accessibilityLabel("收起播放页")
             Spacer(minLength: 8)
             center()
@@ -2092,6 +2116,12 @@ struct PlayerView: View {
                         .shadow(color: playFill.opacity(0.35), radius: 18, y: 6)
                     if player.isLoading {
                         ProgressView().tint(playGlyph).scaleEffect(1.3)
+                    } else if #available(iOS 17.0, *) {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 26 * s, weight: .semibold))
+                            .foregroundStyle(playGlyph)
+                            .offset(x: player.isPlaying ? 0 : 2)
+                            .contentTransition(.symbolEffect(.replace))
                     } else {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 26 * s, weight: .semibold))
@@ -2164,7 +2194,7 @@ struct PlayerView: View {
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerPressButtonStyle())
         .accessibilityLabel(label.isEmpty ? icon : label)
     }
 
@@ -2204,7 +2234,7 @@ struct PlayerView: View {
             }
             .frame(width: 48, height: 48).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerPressButtonStyle())
         .accessibilityLabel(library.isLiked(song) ? "取消喜欢" : "我喜欢")
     }
 
@@ -2440,7 +2470,7 @@ struct PlayerView: View {
                         .foregroundStyle(cream)
                     Text("黑胶唱片 · \(player.actualQualityLabel)")
                         .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.white.opacity(0.72))
                 }
             }
             .padding(.horizontal, 18)
@@ -2462,7 +2492,7 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             VStack(spacing: 7) {
                 Text(song.name)
-                    .font(.system(size: 38 * s, weight: .medium, design: .serif))
+                    .font(.system(size: 38 * s, weight: .medium, design: .serif)).tracking(-0.6)
                     .foregroundStyle(cream)
                     .lineLimit(1).minimumScaleFactor(0.6)
                 HStack(spacing: 0) {
@@ -2539,7 +2569,7 @@ struct PlayerView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(song.name)
-                        .font(.system(size: 38 * s, weight: .semibold, design: .serif))
+                        .font(.system(size: 38 * s, weight: .semibold, design: .serif)).tracking(-0.6)
                         .lineLimit(1).minimumScaleFactor(0.6)
                     artistButton(song,
                                  font: .system(size: 18 * s, design: .serif).italic(),
@@ -2553,7 +2583,7 @@ struct PlayerView: View {
                         .font(.system(size: 20, weight: .medium))
                         .frame(width: 48, height: 48).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PlayerPressButtonStyle())
                 .accessibilityLabel("分享")
             }
             .padding(.horizontal, 24)
@@ -2569,7 +2599,7 @@ struct PlayerView: View {
                                             color: .white, s: s) {
                             showLyricsFromArtwork()
                         }
-                        styledUtilityButton(icon: "list.bullet", label: "播放队列",
+                        styledUtilityButton(icon: "list.bullet", label: "播放列表",
                                             color: .white, s: s) {
                             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
                                 panel = .queue
@@ -2607,7 +2637,7 @@ struct PlayerView: View {
                 }
                 .padding(.top, 38 * s)
                 .padding(.bottom, 14 * s)
-                .background(.ultraThinMaterial,
+                .background(playerCardFill,
                             in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                 // Sheen and rim are decoration only: as plain
                 // overlays they cover the whole card and swallow
@@ -2751,7 +2781,7 @@ struct PlayerView: View {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(song.name)
-                        .font(.system(size: 26 * s, weight: .semibold))
+                        .font(.system(size: 26 * s, weight: .semibold)).tracking(-0.4)
                         .lineLimit(1).minimumScaleFactor(0.65)
                     HStack(spacing: 4) {
                         artistButton(song, font: .system(size: 16 * s),
@@ -2782,11 +2812,11 @@ struct PlayerView: View {
                             height: 64 * s)
                 .padding(.horizontal, 14)
             HStack(spacing: 0) {
-                styledUtilityButton(icon: "mic", label: "歌词", color: cream, s: s) {
+                styledUtilityButton(icon: "quote.bubble", label: "歌词", color: cream, s: s) {
                     showLyricsFromArtwork()
                 }
-                airplayUtility(label: "隔空播放", color: cream, s: s)
-                styledUtilityButton(icon: "list.bullet", label: "播放队列",
+                airplayUtility(label: "AirPlay", color: cream, s: s)
+                styledUtilityButton(icon: "list.bullet", label: "播放列表",
                                     color: cream, s: s) {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
                         panel = .queue
@@ -2858,7 +2888,7 @@ struct PlayerView: View {
             ZStack {
                 VStack(spacing: 5) {
                     Text(song.name)
-                        .font(.system(size: 34 * s, weight: .medium, design: .serif))
+                        .font(.system(size: 34 * s, weight: .medium, design: .serif)).tracking(-0.5)
                         .foregroundStyle(cream)
                         .lineLimit(1).minimumScaleFactor(0.6)
                     artistButton(song, font: .system(size: 17 * s),
@@ -2884,7 +2914,7 @@ struct PlayerView: View {
                             accent: gold, height: 70 * s)
                 .padding(.horizontal, 14)
             HStack(spacing: 0) {
-                styledUtilityButton(icon: "music.note.list", label: "歌词",
+                styledUtilityButton(icon: "quote.bubble", label: "歌词",
                                     color: cream, s: s) {
                     showLyricsFromArtwork()
                 }
@@ -3016,18 +3046,12 @@ struct PlayerView: View {
                     .task(id: player.isPlaying && player.dynamicCover && !reduceMotion) {
                         await breathe()
                     }
-                LinearGradient(colors: [.clear, .black.opacity(0.42)],
+                LinearGradient(colors: [.clear, .black.opacity(0.18)],
                                startPoint: .center, endPoint: .bottom)
                     .frame(width: coverSide, height: coverSide)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(song.name)
-                        .font(.system(size: 24, weight: .medium, design: .serif))
-                    Text(song.artist.uppercased())
-                        .font(.system(size: 9)).tracking(2.4).opacity(0.9)
-                }
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .padding(16)
+                // No title printed on the cover: the title
+                // block below already carries it, and the
+                // duplication read as a caption sticker.
             }
             .frame(width: coverSide, height: coverSide)
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -3041,7 +3065,7 @@ struct PlayerView: View {
             ZStack {
                 VStack(spacing: 6) {
                     Text(song.name)
-                        .font(.system(size: 36 * s, weight: .semibold))
+                        .font(.system(size: 36 * s, weight: .semibold)).tracking(-0.6)
                         .lineLimit(1).minimumScaleFactor(0.6)
                     artistButton(song, font: .system(size: 18 * s),
                                  color: .white.opacity(0.88))
@@ -3077,7 +3101,7 @@ struct PlayerView: View {
                 .padding(.horizontal, 24)
                 .padding(.top, 14 * s)
             HStack(spacing: 0) {
-                styledUtilityButton(icon: "music.note.list", label: "歌词",
+                styledUtilityButton(icon: "quote.bubble", label: "歌词",
                                     color: .white, s: s, glassCircle: true) {
                     showLyricsFromArtwork()
                 }
@@ -3091,7 +3115,7 @@ struct PlayerView: View {
                                     color: .white, s: s, glassCircle: true) {
                     if let song = player.current { SodaShare.present(.song(song)) }
                 }
-                airplayUtility(label: "隔空播放", color: .white, s: s,
+                airplayUtility(label: "AirPlay", color: .white, s: s,
                                glassCircle: true)
             }
             .padding(.horizontal, 26)
@@ -3165,7 +3189,7 @@ struct PlayerView: View {
                 Button {
                     if let name = names.first { openArtist(name, from: song) }
                 } label: { label }
-                .buttonStyle(.plain)
+                .buttonStyle(PlayerPressButtonStyle())
             }
         }
         .disabled(resolvingArtist || song.platform == .local || names.isEmpty)
@@ -3326,7 +3350,7 @@ struct PlayerView: View {
                     .foregroundStyle(.white.opacity(0.9))
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PlayerPressButtonStyle())
             .accessibilityLabel("我喜欢")
             Menu {
                 moreMenuItems(song, includeAddPlaylist: false)
@@ -3441,7 +3465,7 @@ private struct PlayerScrubber: View {
                          : "−" + Self.timeText(max(player.duration - value, 0)))
                 }
                 .font(.system(size: timeSize).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.55))
+                .foregroundStyle(.white.opacity(0.72))
             }
             .frame(height: metrics.progressHeight)
         }
@@ -3466,7 +3490,9 @@ private struct PlayerScrubber: View {
                     .font(.system(size: 11, weight: .semibold))
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 11).padding(.vertical, 5)
+            .padding(.horizontal, 12)
+            .frame(minHeight: SodaLayout.touchTarget)
+            .contentShape(Capsule())
             .background {
                 Capsule().fill(.ultraThinMaterial)
                 Capsule().fill(LinearGradient(
@@ -3567,7 +3593,7 @@ extension PlayerView {
                 .layoutPriority(1)
                 .accessibilityLabel("音量")
         }
-        .foregroundStyle(.white.opacity(0.6))
+        .foregroundStyle(.white.opacity(0.75))
     }
 
     private var utilityBar: some View {
@@ -3609,20 +3635,21 @@ extension PlayerView {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(selected ? .white : .white.opacity(0.6))
+                .foregroundStyle(selected ? .white : .white.opacity(0.75))
                 .frame(width: 44, height: 44)
                 .background {
                     if selected {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        Capsule()
                             .fill(onDarkGlassFill)
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .overlay(Capsule()
                                 .strokeBorder(glassRim, lineWidth: 0.5))
-                            .padding(4)
+                            .padding(.horizontal, 2)
+                            .padding(.vertical, 4)
                     }
                 }
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerPressButtonStyle())
         .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: selected)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
@@ -3634,12 +3661,30 @@ extension PlayerView {
     }
 }
 
+/// Instant press feedback for player buttons: the control
+/// answers on touch-down with a small scale and dim, then
+/// springs back, instead of sitting inert until release.
+private struct PlayerPressButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.96
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion
+                         ? scale : 1)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(reduceMotion ? nil
+                       : .easeOut(duration: configuration.isPressed
+                                  ? 0.1 : 0.22),
+                       value: configuration.isPressed)
+    }
+}
+
 private struct TransportButtonStyle: ButtonStyle {
     var diameter: CGFloat = 44
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.9 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
             .background {
                 Circle()
                     .fill(Color.white.opacity(configuration.isPressed ? 0.1 : 0))

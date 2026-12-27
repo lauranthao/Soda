@@ -39,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 194;
+const sodaBuild = 195;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -9465,7 +9465,9 @@ class _PlayerPageState extends State<PlayerPage> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       _titleRow(context, song),
-                      const SizedBox(height: 14),
+                      // Artist row now carries its 44pt target;
+                      // keep the visual gap to the scrubber tight.
+                      const SizedBox(height: 4),
                       _scrubber(context),
                       const SizedBox(height: 24),
                       _transport(context),
@@ -9577,14 +9579,18 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Widget _artwork(Song song, double side) {
     final playing = widget.player.playing;
+    // Player artwork corner matches iOS; list covers keep
+    // SodaLayout.coverRadius.
+    const radius = 16.0;
     return AnimatedScale(
-      // Paused artwork settles back a touch; reduced motion snaps.
-      scale: playing ? 1 : 0.955,
+      // Paused artwork settles back, same 0.86 as iOS;
+      // reduced motion snaps (SodaMotion.of zeroes duration).
+      scale: playing ? 1 : 0.86,
       duration: SodaMotion.of(context, SodaMotion.slow),
       curve: SodaMotion.emphasized,
       child: Container(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(SodaLayout.coverRadius),
+          borderRadius: BorderRadius.circular(radius),
           boxShadow: [
             BoxShadow(
               color:
@@ -9602,7 +9608,7 @@ class _PlayerPageState extends State<PlayerPage> {
         child: Cover(
           url: song.cover,
           size: side,
-          radius: SodaLayout.coverRadius,
+          radius: radius,
         ),
       ),
     );
@@ -9640,23 +9646,36 @@ class _PlayerPageState extends State<PlayerPage> {
                   letterSpacing: -0.3,
                 ),
               ),
-              const SizedBox(height: 2),
               Semantics(
                 button: true,
                 label: '打开歌手 ${song.artist}',
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: () => _openArtist(context, song),
-                  child: Text(
-                    song.album.isEmpty
-                        ? song.artist
-                        : '${song.artist} · ${song.album}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w500,
-                      color: scheme.onSurfaceVariant,
+                child: ConstrainedBox(
+                  // Full 44pt touch target; text stays top-aligned
+                  // where it was, extra hit area falls below it.
+                  constraints: const BoxConstraints(
+                      minHeight: SodaLayout.touchTarget),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => _openArtist(context, song),
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          song.album.isEmpty
+                              ? song.artist
+                              : '${song.artist} · ${song.album}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            // Small text takes slight positive tracking.
+                            letterSpacing: 0.1,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -9691,9 +9710,15 @@ class _PlayerPageState extends State<PlayerPage> {
             : (player.position.inMilliseconds / total).clamp(0.0, 1.0));
     final timeStyle = TextStyle(
       fontSize: 11,
+      fontWeight: FontWeight.w500,
       fontFeatures: const [FontFeature.tabularFigures()],
-      color: scheme.onSurfaceVariant,
+      // Stepped up from onSurfaceVariant toward onSurface so the
+      // times stay legible in both themes, never fainter.
+      color: Color.lerp(scheme.onSurfaceVariant, scheme.onSurface, 0.45),
     );
+    // Hover (pointer) and scrubbing (touch) both thicken the
+    // track a step; resting state stays slim like the volume row.
+    final active = scrubHover || scrubValue != null;
     return Column(
       children: [
         MouseRegion(
@@ -9701,10 +9726,10 @@ class _PlayerPageState extends State<PlayerPage> {
           onExit: (_) => setState(() => scrubHover = false),
           child: SliderTheme(
             data: SliderTheme.of(context).copyWith(
-              trackHeight: scrubHover ? 9 : 7,
+              trackHeight: active ? 7 : 5,
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
               thumbShape:
-                  RoundSliderThumbShape(enabledThumbRadius: scrubHover ? 9 : 7),
+                  RoundSliderThumbShape(enabledThumbRadius: active ? 8 : 6),
               activeTrackColor: scheme.onSurface,
               inactiveTrackColor: scheme.onSurface.withValues(alpha: 0.18),
               thumbColor: scheme.onSurface,
@@ -10017,7 +10042,11 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
       ],
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
+        // 44pt touch target; vertical padding centres the label
+        // in the taller pill.
+        constraints:
+            const BoxConstraints(minHeight: SodaLayout.touchTarget),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 14),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(999),
           color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.55),

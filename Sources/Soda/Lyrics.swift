@@ -1052,7 +1052,7 @@ struct LyricRowLayout<Content: View>: View {
                         .foregroundStyle(tint.opacity(0.8))
                 } else if isNext {
                     Text("下一句").font(.caption2.weight(.semibold)).tracking(2)
-                        .foregroundStyle(tint.opacity(0.45))
+                        .foregroundStyle(tint.opacity(0.65))
                 }
                 content()
                 if isActive {
@@ -1067,7 +1067,7 @@ struct LyricRowLayout<Content: View>: View {
                 if isActive {
                     Text(String(format: "%d:%02d", Int(line.time) / 60, Int(line.time) % 60))
                         .font(.caption.monospacedDigit()).tracking(1)
-                        .foregroundStyle(tint.opacity(0.55))
+                        .foregroundStyle(tint.opacity(0.7))
                 }
                 content()
             }
@@ -1113,11 +1113,11 @@ struct LyricRowLayout<Content: View>: View {
                     .frame(width: 22, height: 22)
                     Text(String(format: "TRACK %02d", index + 1))
                         .font(.caption2.weight(.bold).monospacedDigit()).tracking(1.5)
-                        .foregroundStyle(amber.opacity(isActive ? 1 : 0.5))
+                        .foregroundStyle(amber.opacity(isActive ? 1 : 0.65))
                     Spacer()
                     Text(String(format: "%d:%02d", Int(line.time) / 60, Int(line.time) % 60))
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(tint.opacity(0.45))
+                        .foregroundStyle(tint.opacity(0.65))
                 }
                 content()
                 Rectangle().fill(tint.opacity(0.12)).frame(height: 0.5)
