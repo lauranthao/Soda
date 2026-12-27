@@ -826,6 +826,16 @@ final class EQSnapshotTests: XCTestCase {
         XCTAssertTrue(timeout.isCancelled)
     }
 
+    func testEQAttachRaceDeliversEarlyCompletionWhenWaiterInstallsLater() async {
+        let gate = EQAttachRace()
+        gate.finish(attached: true, timedOut: false)
+        let attached = await withCheckedContinuation { continuation in
+            gate.install(continuation)
+        }
+        XCTAssertTrue(attached)
+        XCTAssertFalse(gate.didTimeout)
+    }
+
     func testEQAttachSuccessCancelsTimeoutTask() async {
         let gate = EQAttachRace()
         let attach = Task {}
