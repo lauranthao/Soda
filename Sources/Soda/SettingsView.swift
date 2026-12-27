@@ -185,7 +185,7 @@ struct SettingsView: View {
     @State private var scriptLink = ""
     @State private var scriptPaste = ""
     @State private var importingScript = false
-    @State private var showScriptImporter = false
+    @StateObject private var scriptPicker = SodaScriptPicker()
     @State private var pendingScript: (text: String, name: String)?
     @State private var duplicateScriptName: String?
     @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
@@ -304,7 +304,7 @@ struct SettingsView: View {
                         .font(.caption).foregroundStyle(sodaPalette.secondary)
                     HStack(spacing: 10) {
                         Button {
-                            showScriptImporter = true
+                            scriptPicker.present { urls in importScriptFiles(urls) }
                         } label: {
                             Label("导入文件", systemImage: "doc.badge.plus")
                                 .frame(maxWidth: .infinity).frame(minHeight: 44)
@@ -729,33 +729,6 @@ struct SettingsView: View {
                 .padding(24)
                 .sodaBottomSheet(.compact)
             }
-            .fileImporter(isPresented: $showScriptImporter,
-                          allowedContentTypes: [.item],
-                          allowsMultipleSelection: false) { result in
-                switch result {
-                case .failure(let error):
-                    message = "导入失败：\(error.localizedDescription)"
-                    return
-                case .success(let urls):
-                    guard let url = urls.first else {
-                        message = "没有选中文件。"
-                        return
-                    }
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    let data: Data
-                    do { data = try LXScriptFiles.readCoordinatedData(url) }
-                    catch {
-                        message = "文件读不了：\(error.localizedDescription)"
-                        return
-                    }
-                    guard let text = LXScriptFiles.decodeText(data) else {
-                        message = "文件内容不是可读文本（\(data.count) 字节），换一份脚本再试。"
-                        return
-                    }
-                    importScriptText(text, name: url.deletingPathExtension().lastPathComponent)
-                }
-            }
             .confirmationDialog(
                 duplicateScriptName.map { "已经有一份叫「\($0)」的脚本" } ?? "",
                 isPresented: Binding(
@@ -792,6 +765,23 @@ struct SettingsView: View {
             .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
                 Button("好") { message = nil }
             } message: { Text(message ?? "") }
+        }
+    }
+    private func importScriptFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        for url in urls {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try LXScriptFiles.readCoordinatedData(url)
+                guard let text = LXScriptFiles.decodeText(data) else {
+                    message = "「\(url.lastPathComponent)」不是可读文本（\(data.count) 字节）。"
+                    continue
+                }
+                importScriptText(text, name: url.deletingPathExtension().lastPathComponent)
+            } catch {
+                message = "「\(url.lastPathComponent)」读不了：\(error.localizedDescription)"
+            }
         }
     }
     private func importScriptLink() {
@@ -1046,5 +1036,47 @@ struct SodaLicenseView: View {
         }
         .themeBackground()
         .floatingDetailBar(isDark: sodaPalette.isDark)
+    }
+}
+
+/// UIKit document picker for script files. SwiftUI fileImporter can leave
+/// script files unselectable on newer iOS; the UIKit picker with asCopy
+/// and multiple selection lets any file be picked and read afterwards.
+@MainActor
+final class SodaScriptPicker: ObservableObject {
+    private var delegate: Delegate?
+    func present(_ completion: @escaping @MainActor ([URL]) -> Void) {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.item, .data, .javaScript, .plainText],
+            asCopy: true)
+        picker.allowsMultipleSelection = true
+        let delegate = Delegate { [weak self] urls in
+            self?.delegate = nil
+            guard let urls, !urls.isEmpty else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                completion(urls)
+            }
+        }
+        self.delegate = delegate
+        picker.delegate = delegate
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        var top = (scene?.windows.first(where: \.isKeyWindow) ?? scene?.windows.first)?.rootViewController
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        top?.present(picker, animated: true)
+    }
+    private final class Delegate: NSObject, UIDocumentPickerDelegate {
+        let onFinish: @MainActor ([URL]?) -> Void
+        init(onFinish: @escaping @MainActor ([URL]?) -> Void) { self.onFinish = onFinish }
+        func documentPicker(_ controller: UIDocumentPickerViewController,
+                            didPickDocumentsAt urls: [URL]) {
+            MainActor.assumeIsolated { onFinish(urls) }
+        }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            MainActor.assumeIsolated { onFinish(nil) }
+        }
     }
 }
