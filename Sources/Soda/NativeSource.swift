@@ -112,7 +112,7 @@ struct NativeSourceConfig: Codable, Sendable {
     /// Hard ceiling for one whole resolve, all lines and
     /// hedges included, so a dead route can never leave the
     /// listener waiting through serial timeouts.
-    var resolveBudgetMS: Int = 15000
+    var resolveBudgetMS: Int = 8000
     var hedgeFastMS: Int = 0
     var hedgeNormalMS: Int = 0
     var wyLosslessHedgeMS: Int = 0
@@ -387,7 +387,7 @@ struct NativeSourceConfig: Codable, Sendable {
         copy.matchTier1Seconds = min(3, max(0, matchTier1Seconds))
         copy.matchTier2Seconds = min(5, max(copy.matchTier1Seconds, matchTier2Seconds))
         copy.matchTier3Seconds = min(10, max(copy.matchTier2Seconds, matchTier3Seconds))
-        copy.resolveBudgetMS = min(60_000, max(3_000, resolveBudgetMS))
+        copy.resolveBudgetMS = min(12_000, max(3_000, resolveBudgetMS))
         // Artist agreement has no configuration switch:
         // it is never loosened by a published value.
         copy.hedgeFastMS = 0

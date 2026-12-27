@@ -629,17 +629,6 @@ struct SettingsView: View {
             }
             .themeBackground()
             .floatingDetailBar(isDark: sodaPalette.isDark)
-            .onDisappear {
-                updateTask?.cancel()
-                updateTask = nil
-                sourceTask?.cancel()
-                sourceTask = nil
-                lineTask?.cancel()
-                lineTask = nil
-                checkingUpdate = false
-                updatingSource = false
-                checkingLines = false
-            }
             .tint(sodaMuted)
             .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: expandedSections)
             .sheet(isPresented: $showExportShare) {

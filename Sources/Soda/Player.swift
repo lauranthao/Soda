@@ -1931,7 +1931,7 @@ final class Player: ObservableObject {
                 && av === player
                 && player.currentItem === item
         }
-        for _ in 0..<50 {
+        for _ in 0..<15 {
             if item.status == .readyToPlay { break }
             if item.status == .failed { return false }
             guard stillBound() else { return false }
@@ -1965,7 +1965,7 @@ final class Player: ObservableObject {
                           to target: CMTime) async -> Bool {
         let box = SeekContinuationBox()
         let timeout = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
             box.resume(returning: false)
         }
         return await withTaskCancellationHandler {
@@ -2198,7 +2198,7 @@ final class Player: ObservableObject {
             }
         }
         timeControlObservation?.invalidate()
-        timeControlObservation = av?.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+        timeControlObservation = av?.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
             let status = player.timeControlStatus
             Task { @MainActor in
                 // Identity first: a previous deck reporting
@@ -2211,11 +2211,16 @@ final class Player: ObservableObject {
                         self.isLoading = true
                         self.holdStallAssertion()
                     }
-                } else if status == .playing || status == .paused {
-                    // Paused clears the spinner too: gating
-                    // this on wantsPlay left it spinning
-                    // forever after a stall-then-pause.
+                } else if status == .playing {
                     if !self.starting { self.isLoading = false }
+                } else if status == .paused {
+                    // Paused clears the spinner only when the
+                    // buffer is healthy; a stall-then-pause with
+                    // an empty buffer keeps the honest spinner.
+                    if !self.starting,
+                       player.currentItem?.isPlaybackLikelyToKeepUp ?? false {
+                        self.isLoading = false
+                    }
                 }
             }
         }
@@ -2224,6 +2229,17 @@ final class Player: ObservableObject {
         // already failed during the fade would otherwise never
         // report, and playback would sit dead on the new song.
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self, weak item] observed, _ in
+            if observed.status == .readyToPlay,
+               observed.isPlaybackLikelyToKeepUp {
+                Task { @MainActor in
+                    guard let self, let item,
+                          self.av?.currentItem === item,
+                          boundGeneration == self.startGeneration
+                    else { return }
+                    if !self.starting { self.isLoading = false }
+                }
+                return
+            }
             guard observed.status == .failed else { return }
             let reason = observed.error?.localizedDescription
             Task { @MainActor in

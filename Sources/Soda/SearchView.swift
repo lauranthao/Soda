@@ -172,26 +172,6 @@ struct SearchView: View {
                     runSearch()
                 }
             }
-            .onDisappear {
-                // Invalidate every in-flight response before cancelling.
-                // Some URLSession-backed services may still return after
-                // cancellation; the generation guard prevents a stale
-                // page from writing into state when this view is reopened.
-                generation += 1
-                debounceTask?.cancel()
-                debounceTask = nil
-                searchTasks.forEach { $0.cancel() }
-                searchTasks = []
-                loadMoreTask?.cancel()
-                loadMoreTask = nil
-                hotWordsTask?.cancel()
-                hotWordsTask = nil
-                loadingMore = false
-                // Leaving mid-search cancels the tasks; the
-                // flag must reset too or the page shows
-                // "搜索中" forever on return.
-                searching = false
-            }
         }
     }
     /// Input suggestions from history + hot words: prefix
@@ -341,7 +321,7 @@ struct SearchView: View {
                             .font(.caption).foregroundStyle(sodaPalette.secondary)
                     }
                     ForEach(foldedResults, id: \.key) { fold in
-                        SongRow(song: fold.main, list: results)
+                        SongRow(song: fold.main, list: foldedResults.map(\.main))
                             .transition(.opacity)
                             .onAppear {
                                 if hasMore, !loadingMore, !loadMoreStalled,
