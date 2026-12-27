@@ -946,6 +946,16 @@ struct SodaScriptPage: View {
     @State private var pendingScript: (text: String, name: String)?
     @State private var duplicateScriptName: String?
     @State private var message: String?
+    @State private var speedResults: [String: String] = [:]
+    @State private var speedMS: [String: Int] = [:]
+    @State private var testingIDs: Set<String> = []
+    @AppStorage("soda.scriptSortBySpeed") private var sortBySpeed = false
+    private var shownEntries: [LXScriptEntry] {
+        guard sortBySpeed else { return scriptStore.entries }
+        return scriptStore.entries.sorted {
+            (speedMS[$0.id] ?? Int.max) < (speedMS[$1.id] ?? Int.max)
+        }
+    }
     var body: some View {
         Form {
             Section {
@@ -988,11 +998,21 @@ struct SodaScriptPage: View {
             } header: { Text("导入") }
             .themeCardRow()
             Section {
+                if !scriptStore.entries.isEmpty {
+                    HStack(spacing: 10) {
+                        Button(testingIDs.isEmpty ? "全部测速" : "测速中…") {
+                            for entry in scriptStore.entries { testSpeed(entry) }
+                        }
+                        .disabled(!testingIDs.isEmpty)
+                        .frame(minHeight: 44)
+                        Toggle("按速度排序", isOn: $sortBySpeed)
+                    }
+                }
                 if scriptStore.entries.isEmpty {
                     Text("还没有导入脚本。")
                         .font(.caption).foregroundStyle(sodaPalette.secondary)
                 }
-                ForEach(scriptStore.entries) { entry in
+                ForEach(shownEntries) { entry in
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(isOn: Binding(
                             get: { entry.enabled },
@@ -1008,11 +1028,25 @@ struct SodaScriptPage: View {
                                     .lineLimit(1)
                             }
                         }
-                        Button("删除", role: .destructive) {
-                            scriptStore.delete(entry)
+                        HStack(spacing: 10) {
+                            Button(testingIDs.contains(entry.id) ? "测速中…" : "测速") {
+                                testSpeed(entry)
+                            }
+                            .disabled(testingIDs.contains(entry.id))
+                            .font(.caption)
+                            .frame(minHeight: 44)
+                            if let result = speedResults[entry.id] {
+                                Text(result)
+                                    .font(.caption)
+                                    .foregroundStyle(sodaPalette.secondary)
+                            }
+                            Spacer()
+                            Button("删除", role: .destructive) {
+                                scriptStore.delete(entry)
+                            }
+                            .font(.caption)
+                            .frame(minHeight: 44)
                         }
-                        .font(.caption)
-                        .frame(minHeight: 44)
                     }
                 }
             } header: {
@@ -1056,6 +1090,29 @@ struct SodaScriptPage: View {
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
         } message: { Text(message ?? "") }
+    }
+    private func testSpeed(_ entry: LXScriptEntry) {
+        guard !testingIDs.contains(entry.id) else { return }
+        testingIDs.insert(entry.id)
+        speedResults[entry.id] = "测速中…"
+        Task {
+            let song = Song(name: "城市傍晚", artist: "毛不易",
+                            durationMS: 251456, platform: .netease,
+                            handle: "5257138")
+            let started = Date()
+            do {
+                _ = try await LXScriptRuntime(entry: entry)
+                    .musicURL(song: song, token: "320k")
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                speedMS[entry.id] = ms
+                speedResults[entry.id] = "可用 · \(ms) 毫秒"
+            } catch {
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                speedMS[entry.id] = nil
+                speedResults[entry.id] = "失败 · \(ms) 毫秒"
+            }
+            testingIDs.remove(entry.id)
+        }
     }
     private func importScriptFiles(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
