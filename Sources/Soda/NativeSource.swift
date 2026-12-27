@@ -1054,36 +1054,34 @@ struct NativeSourceProvider {
     ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         guard let line, let id, !id.isEmpty, config.isEnabled(line.rawValue) else {
-            var routeErrors: [Error] = []
+            // No native handle/line: script and catalog search
+            // are independent sources. Start both rather than
+            // waiting for a script timeout before searching.
+            var attempts: [Attempt] = []
             if LXScriptResolver.hasEnabled, !artist.isEmpty {
-                var song = Song(name: name, artist: artist,
-                                album: album, durationMS: durationMS,
-                                platform: .local, handle: id ?? "")
-                song.cover = cover; song.mediaMid = mediaMid
-                song.contentID = contentID
-                do {
-                    return try await LXScriptResolver.resolve(
-                        song: song, token: token, fresh: fresh)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    routeErrors.append(error)
+                var scriptSong = Song(name: name, artist: artist,
+                                      album: album, durationMS: durationMS,
+                                      platform: .local, handle: id ?? "")
+                scriptSong.cover = cover
+                scriptSong.mediaMid = mediaMid
+                scriptSong.contentID = contentID
+                let candidate = scriptSong
+                attempts.append {
+                    try await LXScriptResolver.resolve(
+                        song: candidate, token: token, fresh: fresh)
                 }
             }
-            guard config.isEnabled("cross") else {
-                throw routeErrors.isEmpty
-                    ? miss("这首歌暂时放不了，稍后再试")
-                    : combinedFailure(routeErrors)
+            if config.isEnabled("cross"), !name.isEmpty {
+                attempts.append {
+                    try await crossResolve(
+                        name: name, artist: artist, durationMS: durationMS,
+                        token: token, album: album, imported: imported)
+                }
             }
-            do {
-                return try await crossResolve(
-                    name: name, artist: artist, durationMS: durationMS, token: token,
-                    album: album, imported: imported)
-            } catch {
-                // Deterministic only if every route that
-                // was asked refused deterministically.
-                throw combinedFailure(routeErrors + [error])
+            guard !attempts.isEmpty else {
+                throw miss("这首歌暂时放不了，稍后再试")
             }
+            return try await raceTiered(attempts, wantedToken: token)
         }
         let started = Date()
         let native: Attempt = {
@@ -1100,12 +1098,6 @@ struct NativeSourceProvider {
         // The track's own handle is excluded from the search
         // so the race never duplicates the native request.
         if !nativeOnly, LXScriptResolver.hasEnabled {
-            // The track's own line leads at 0 ms; imported
-            // scripts join 250 ms later as the fallback, or
-            // at once when the line fails. The same-song
-            // search stays last. Scripts in front were the
-            // slowdown: a hanging script delayed the line
-            // that used to answer in under a second.
             let platform: Platform = switch line {
             case .wy: .netease
             case .tx: .qq
@@ -1121,30 +1113,29 @@ struct NativeSourceProvider {
             song.cover = cover; song.mediaMid = mediaMid
             song.contentID = contentID
             song.numericID = numericID
+            let scriptCandidate = song
             let scriptAttempt: Attempt = {
                 try await LXScriptResolver.resolve(
-                    song: song, token: token, fresh: fresh)
+                    song: scriptCandidate, token: token, fresh: fresh)
             }
-            do {
-                return try await preferred(
-                    native, backup: scriptAttempt, delayMS: 250,
-                    wantedToken: token)
-            } catch {
-                if error is CancellationError { throw error }
-                guard !name.isEmpty,
-                      config.isEnabled("cross") else {
-                    throw error
-                }
-                do {
+            var backupAttempts: [Attempt] = [scriptAttempt]
+            if !name.isEmpty, config.isEnabled("cross") {
+                backupAttempts.append {
+                    try await Task.sleep(nanoseconds: 120_000_000)
                     return try await crossResolve(
                         name: name, artist: artist,
                         durationMS: durationMS, token: token,
                         album: album, imported: imported,
                         excludeLine: line, excludeHandle: id)
-                } catch let crossError {
-                    throw combinedFailure([error, crossError])
                 }
             }
+            let sourceFallback: Attempt = {
+                try await raceTiered(
+                    backupAttempts, wantedToken: token)
+            }
+            return try await preferred(
+                native, backup: sourceFallback, delayMS: 250,
+                wantedToken: token)
         }
         if !nativeOnly, !name.isEmpty, config.isEnabled("cross") {
             if token == "master" {
@@ -2562,43 +2553,44 @@ struct NativeSourceProvider {
             let rightRate = number(dict(rhs["video_meta"])?["bitrate"]) ?? 0
             return wantHigh ? rightRate < leftRate : leftRate < rightRate
         }
-        var errors: [Error] = []
-        for entry in sorted {
+        // Probe advertised stream addresses concurrently so a
+        // dead primary CDN does not delay usable backup URLs.
+        let candidates: [(url: URL, bitrate: Double)] = sorted.compactMap { entry in
             guard let address = text(entry["main_url"]) ?? text(entry["backup_url"]),
                   address.hasPrefix("https://"),
-                  let resolved = URL(string: address)
-            else { continue }
-            let rate = number(dict(entry["video_meta"])?["bitrate"]) ?? 0
-            do {
+                  let resolved = URL(string: address) else { return nil }
+            let bitrate = number(dict(entry["video_meta"])?["bitrate"]) ?? 0
+            return (resolved, bitrate)
+        }
+        let attempts: [Attempt] = candidates.map { candidate in
+            {
                 let total = try await verified(
-                    resolved,
+                    candidate.url,
                     expectedDurationMS: durationMS > 0
                         ? durationMS : Int(fullMS),
-                    declaredKbps: rate > 0 ? rate / 1000 : nil)
-                let declared = rate > 0 ? Int(rate / 1000) : nil
+                    declaredKbps: candidate.bitrate > 0
+                        ? candidate.bitrate / 1000 : nil)
+                let declared = candidate.bitrate > 0
+                    ? Int(candidate.bitrate / 1000) : nil
                 let measured = Self.measuredKbps(
                     totalBytes: total,
                     durationMS: durationMS > 0
                         ? durationMS : Int(fullMS))
-                let effective = [measured, declared]
-                    .compactMap { $0 }.min()
+                let effective = [measured, declared].compactMap { $0 }.min()
                 return ResolvedStream(
-                    url: resolved, source: "qishui",
+                    url: candidate.url, source: "qishui",
                     actualToken: Self.cappedActualToken(
                         claimed: "flac", kbps: effective,
                         selected: token),
                     kbps: measured ?? declared)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // Dead candidate: the next address in the list
-                // gets its turn instead of failing the song.
-                errors.append(error)
             }
         }
-        throw errors.isEmpty
-            ? miss("这首歌暂时放不了，稍后再试", kind: .notFound)
-            : combinedFailure(errors)
+        guard !attempts.isEmpty else {
+            throw miss("这首歌暂时放不了，稍后再试", kind: .notFound)
+        }
+        return try await raceTiered(
+            attempts,
+            wantedToken: cappedWanted(token, ceiling: "flac"))
     }
 
     // MARK: - line seven line
