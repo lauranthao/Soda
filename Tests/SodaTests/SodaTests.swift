@@ -806,6 +806,41 @@ final class EQSnapshotTests: XCTestCase {
         XCTAssertEqual(short.makeup, 1, accuracy: 0.0001)
     }
 
+    func testEQAttachTimeoutCancelsSlowTrackLookupWithoutWaiting() async {
+        let gate = EQAttachRace()
+        let slowAttach = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+        let timeout = Task {}
+        let attached = await withCheckedContinuation { continuation in
+            gate.install(continuation)
+            gate.setAttachTask(slowAttach)
+            gate.setTimeoutTask(timeout)
+            gate.finish(attached: false, timedOut: true)
+        }
+        XCTAssertFalse(attached)
+        XCTAssertTrue(gate.didTimeout)
+        XCTAssertTrue(slowAttach.isCancelled)
+        XCTAssertTrue(timeout.isCancelled)
+    }
+
+    func testEQAttachSuccessCancelsTimeoutTask() async {
+        let gate = EQAttachRace()
+        let attach = Task {}
+        let timeout = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+        let attached = await withCheckedContinuation { continuation in
+            gate.install(continuation)
+            gate.setAttachTask(attach)
+            gate.setTimeoutTask(timeout)
+            gate.finish(attached: true, timedOut: false)
+        }
+        XCTAssertTrue(attached)
+        XCTAssertFalse(gate.didTimeout)
+        XCTAssertTrue(timeout.isCancelled)
+    }
+
     func testConcurrentPublishAndReadNeverTears() {
         // Writers publish whole presets; readers must only ever
         // see one preset's gains with that preset's makeup.
