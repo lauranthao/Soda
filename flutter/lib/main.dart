@@ -9479,7 +9479,7 @@ class _SodaScrollingTitleState extends State<SodaScrollingTitle>
         DefaultTextStyle.of(context).style.merge(widget.style);
     _measure(context, effectiveStyle);
     final reduced = MediaQuery.disableAnimationsOf(context);
-    final tickerOn = TickerMode.valuesOf(context).enabled;
+    final tickerOn = TickerMode.of(context);
     return Semantics(
       label: widget.text,
       onLongPress: widget.onLongPress,
