@@ -299,7 +299,7 @@ struct SettingsView: View {
                 .themeCardRow()
                 Section {
                     DisclosureGroup(isExpanded: sectionBinding("解析脚本")) {
-                    Text("导入你自己的解析脚本后，播放顺序是原线路、已启用脚本、备用线路，第一个能播的直接放。应用不内置脚本，也不会自动下载更新。")
+                    Text("导入你自己的解析脚本后，播放顺序是已启用脚本、原线路、备用线路，第一个能播的直接放。应用不内置脚本，也不会自动下载更新。")
                         .font(.caption).foregroundStyle(sodaPalette.secondary)
                     HStack(spacing: 10) {
                         Button {

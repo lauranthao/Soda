@@ -922,28 +922,28 @@ struct NativeSourceProvider {
         // The track's own handle is excluded from the search
         // so the race never duplicates the native request.
         if !nativeOnly, LXScriptResolver.hasEnabled {
-            // Serial order the user asked for: the track's
-            // own line first, then each enabled imported
-            // script in turn, then the same-song fallback.
-            // The first address that resolves is played;
-            // nothing waits on a slower backup.
+            // Serial order the user asked for: each enabled
+            // imported script first, then the track's own
+            // line, then the same-song fallback. The first
+            // address that resolves is played; nothing
+            // waits on a slower backup.
+            let platform: Platform = switch line {
+            case .wy: .netease
+            case .tx: .qq
+            case .kg: .kugou
+            case .kw: .kuwo
+            case .mg: .migu
+            case .qs: .qishui
+            case .bd: .bodian
+            }
+            let song = Song(name: name, artist: artist,
+                            album: album, durationMS: durationMS,
+                            platform: platform, handle: id)
+            if let stream = try? await LXScriptResolver.resolve(
+                song: song, token: token) {
+                return stream
+            }
             do { return try await native() } catch {
-                let platform: Platform = switch line {
-                case .wy: .netease
-                case .tx: .qq
-                case .kg: .kugou
-                case .kw: .kuwo
-                case .mg: .migu
-                case .qs: .qishui
-                case .bd: .bodian
-                }
-                let song = Song(name: name, artist: artist,
-                                album: album, durationMS: durationMS,
-                                platform: platform, handle: id)
-                if let stream = try? await LXScriptResolver.resolve(
-                    song: song, token: token) {
-                    return stream
-                }
                 guard !name.isEmpty, config.isEnabled("cross") else {
                     throw error
                 }
