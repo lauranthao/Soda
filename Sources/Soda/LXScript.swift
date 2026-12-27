@@ -911,40 +911,107 @@ enum LXScriptResolver {
     static var hasEnabled: Bool {
         LXScriptFiles.loadIndex().contains { $0.enabled }
     }
-    /// Enabled scripts in the user's order, one at a time,
-    /// sharing one 4 second budget across all of them so
-    /// several hanging scripts cannot stack into a minute
-    /// of spinner before the native line gets its turn.
+
+    // Answers already known are reused instead of asking the
+    // script again: a found address for ten minutes, a failure
+    // for half a minute, keyed by script, song and tier.
+    private static let cacheLock = NSLock()
+    private static var cache: [String: (stream: ResolvedStream?,
+                                        until: Date)] = [:]
+
+    private static func cacheKey(_ entry: LXScriptEntry,
+                                 _ song: Song,
+                                 _ token: String) -> String {
+        "\(entry.id)|\(entry.digest)|\(song.platform)|"
+            + "\(song.handle)|\(token)"
+    }
+
+    private static func cached(_ key: String)
+        -> ResolvedStream?? {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        guard let hit = cache[key], hit.until > Date()
+        else { return nil }
+        return hit.stream
+    }
+
+    private static func remember(_ key: String,
+                                 _ stream: ResolvedStream?) {
+        cacheLock.lock()
+        cache[key] = (stream, Date().addingTimeInterval(
+            stream == nil ? 30 : 600))
+        if cache.count > 300 {
+            cache = cache.filter { $0.value.until > Date() }
+        }
+        cacheLock.unlock()
+    }
+
+    /// Every enabled script is asked at once and the first
+    /// address that resolves wins; the rest are cancelled.
+    /// One hanging script no longer blocks the ones behind
+    /// it, and the whole race is capped so the native line
+    /// still gets its turn quickly.
     static func resolve(song: Song, token: String) async throws
         -> ResolvedStream {
-        var lastError: Error = LXScriptError.noAddress
-        let deadline = Date().addingTimeInterval(4)
-        for entry in LXScriptFiles.loadIndex() where entry.enabled {
-            let remaining = deadline.timeIntervalSinceNow
-            guard remaining > 0.3 else {
-                lastError = LXScriptError.timedOut
-                break
-            }
-            do {
-                let answer = try await LXScriptRuntime(entry: entry)
-                    .musicURL(song: song, token: token,
-                              timeout: remaining)
-                return ResolvedStream(
-                    url: answer.url, source: "script",
-                    actualToken: answer.quality)
-            } catch {
-                lastError = error
-                let reason = (error as? LocalizedError)?
-                    .errorDescription ?? error.localizedDescription
-                Task { @MainActor in
-                    SodaDiagnostics.shared.record(
-                        category: "解析脚本",
-                        message: "「\(entry.name)」\(reason)")
-                }
-                continue
+        let entries = LXScriptFiles.loadIndex()
+            .filter { $0.enabled }
+        guard !entries.isEmpty else {
+            throw LXScriptError.noAddress
+        }
+        for entry in entries {
+            if let hit = cached(cacheKey(entry, song, token)),
+               let stream = hit {
+                return stream
             }
         }
-        throw lastError
+        let pending = entries.filter {
+            cached(cacheKey($0, song, token)) == nil
+        }
+        guard !pending.isEmpty else {
+            throw LXScriptError.noAddress
+        }
+        return try await withThrowingTaskGroup(
+            of: ResolvedStream.self
+        ) { group in
+            for entry in pending {
+                group.addTask {
+                    do {
+                        let answer = try await LXScriptRuntime(
+                            entry: entry)
+                            .musicURL(song: song, token: token,
+                                      timeout: 6)
+                        let stream = ResolvedStream(
+                            url: answer.url, source: "script",
+                            actualToken: answer.quality)
+                        remember(cacheKey(entry, song, token),
+                                 stream)
+                        return stream
+                    } catch {
+                        remember(cacheKey(entry, song, token),
+                                 nil)
+                        let reason = (error as? LocalizedError)?
+                            .errorDescription
+                            ?? error.localizedDescription
+                        Task { @MainActor in
+                            SodaDiagnostics.shared.record(
+                                category: "解析脚本",
+                                message: "「\(entry.name)」\(reason)")
+                        }
+                        throw error
+                    }
+                }
+            }
+            var lastError: Error = LXScriptError.noAddress
+            while let result = await group.nextResult() {
+                switch result {
+                case .success(let stream):
+                    group.cancelAll()
+                    return stream
+                case .failure(let error):
+                    lastError = error
+                }
+            }
+            throw lastError
+        }
     }
 }
 
