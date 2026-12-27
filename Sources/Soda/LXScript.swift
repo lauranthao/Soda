@@ -563,7 +563,10 @@ final class LXScriptRuntime: @unchecked Sendable {
                 if !resumed { resumed = true; cont.resume(with: result) }
             }
             queue.async { [weak self] in
-                guard let self, let ctx = self.makeContext(script: script)
+                guard let self else {
+                    finish(.failure(LXScriptError.notCompatible)); return
+                }
+                guard let ctx = self.makeContext(script: script)
                 else {
                     let why = self.lastError
                     finish(.failure(why.isEmpty
