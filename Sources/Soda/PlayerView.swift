@@ -360,6 +360,14 @@ private struct MarqueeTextWidthKey: PreferenceKey {
     }
 }
 
+private struct MarqueeTextHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat { 0 }
+    static func reduce(value: inout CGFloat,
+                       nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 private struct MarqueeContainerWidthKey: PreferenceKey {
     static var defaultValue: CGFloat { 0 }
     static func reduce(value: inout CGFloat,
@@ -399,6 +407,7 @@ private struct MarqueeSongTitle: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var textWidth: CGFloat = 0
+    @State private var textHeight: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
     @State private var offset: CGFloat = 0
 
@@ -438,20 +447,48 @@ private struct MarqueeSongTitle: View {
                 // is invisible. Scrolling always anchors to
                 // the leading edge, even in centred styles,
                 // so the head of the name is readable first.
-                HStack(spacing: Self.gap) {
-                    titleText
+                // The travelling copies live in an overlay so
+                // their fixed intrinsic width never becomes
+                // this row's ideal width: as a plain child it
+                // stretched the header past the screen, over
+                // the cover and the trailing buttons, and the
+                // clip below only clipped to that oversized
+                // frame. The clear base takes exactly the
+                // proposed width and the overlay is clipped
+                // to it.
+                Color.clear
+                    .frame(height: textHeight > 0 ? textHeight : nil)
+                    .overlay(alignment: .leading) {
+                        HStack(spacing: Self.gap) {
+                            titleText
+                                .fixedSize(horizontal: true,
+                                           vertical: false)
+                            titleText
+                                .fixedSize(horizontal: true,
+                                           vertical: false)
+                                .accessibilityHidden(true)
+                        }
                         .fixedSize(horizontal: true, vertical: false)
-                    titleText
-                        .fixedSize(horizontal: true, vertical: false)
-                        .accessibilityHidden(true)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .offset(x: offset)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                        .offset(x: offset)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped()
             } else {
-                titleText
-                    .minimumScaleFactor(minimumScaleFactor)
+                // Same overlay shape as the scrolling branch:
+                // a long static title must truncate inside the
+                // proposed width, never widen the row.
+                Color.clear
+                    .frame(height: textHeight > 0 ? textHeight : nil)
+                    .overlay(alignment: alignment) {
+                        titleText
+                            .minimumScaleFactor(minimumScaleFactor)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: containerWidth > 0
+                                       ? containerWidth : nil,
+                                   alignment: alignment)
+                    }
                     .frame(maxWidth: .infinity, alignment: alignment)
+                    .clipped()
             }
         }
         // Clip the travelling copies to the row, but pad out
@@ -470,6 +507,11 @@ private struct MarqueeSongTitle: View {
         .onPreferenceChange(MarqueeTextWidthKey.self) { width in
             if abs(width - textWidth) > 0.5 {
                 textWidth = width
+            }
+        }
+        .onPreferenceChange(MarqueeTextHeightKey.self) { height in
+            if abs(height - textHeight) > 0.5 {
+                textHeight = height
             }
         }
         // VoiceOver always hears the full name once, never the
@@ -514,9 +556,11 @@ private struct MarqueeSongTitle: View {
             .fixedSize(horizontal: true, vertical: false)
             .hidden()
             .background(GeometryReader { geometry in
-                Color.clear.preference(
-                    key: MarqueeTextWidthKey.self,
-                    value: geometry.size.width)
+                Color.clear
+                    .preference(key: MarqueeTextWidthKey.self,
+                                value: geometry.size.width)
+                    .preference(key: MarqueeTextHeightKey.self,
+                                value: geometry.size.height)
             })
             .accessibilityHidden(true)
             .allowsHitTesting(false)
@@ -2243,6 +2287,7 @@ struct PlayerView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
             .layoutPriority(1)
             Spacer(minLength: 8)
