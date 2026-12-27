@@ -113,12 +113,12 @@ struct NativeSourceConfig: Codable, Sendable {
     /// hedges included, so a dead route can never leave the
     /// listener waiting through serial timeouts.
     var resolveBudgetMS: Int = 15000
-    var hedgeFastMS: Int = 350
-    var hedgeNormalMS: Int = 700
-    var wyLosslessHedgeMS: Int = 600
-    var wyMirrorHedgeMS: Int = 450
-    var crossHedgeMS: Int = 400
-    var tierHoldMS: Int = 800
+    var hedgeFastMS: Int = 0
+    var hedgeNormalMS: Int = 0
+    var wyLosslessHedgeMS: Int = 0
+    var wyMirrorHedgeMS: Int = 0
+    var crossHedgeMS: Int = 0
+    var tierHoldMS: Int = 0
     var preresolveLeadSeconds: Int = 90
     /// Signed stream addresses die young; eight minutes
     /// keeps a repeat play instant without handing back a
@@ -230,7 +230,7 @@ struct NativeSourceConfig: Codable, Sendable {
         "retryDelayMS": 300, "probeRetryDelayMS": 400,
         "masterMinBitrate": 400000,
         "previewKbps": 40, "searchPageSize": 30,
-        "hostConcurrency": 3, "strictHedgeMS": 1200,
+        "hostConcurrency": 3, "strictHedgeMS": 0,
         "probeTimeoutMS": 3000,
         "searchCacheSeconds": 300, "artistCacheSeconds": 1800,
         "crossCandidateLimit": 5, "importedCandidateLimit": 4,
@@ -390,12 +390,12 @@ struct NativeSourceConfig: Codable, Sendable {
         copy.resolveBudgetMS = min(60_000, max(3_000, resolveBudgetMS))
         // Artist agreement has no configuration switch:
         // it is never loosened by a published value.
-        copy.hedgeFastMS = min(5000, max(0, hedgeFastMS))
-        copy.hedgeNormalMS = min(5000, max(0, hedgeNormalMS))
-        copy.wyLosslessHedgeMS = min(8000, max(0, wyLosslessHedgeMS))
-        copy.wyMirrorHedgeMS = min(5000, max(0, wyMirrorHedgeMS))
-        copy.crossHedgeMS = min(5000, max(0, crossHedgeMS))
-        copy.tierHoldMS = min(5000, max(0, tierHoldMS))
+        copy.hedgeFastMS = 0
+        copy.hedgeNormalMS = 0
+        copy.wyLosslessHedgeMS = 0
+        copy.wyMirrorHedgeMS = 0
+        copy.crossHedgeMS = 0
+        copy.tierHoldMS = 0
         copy.preresolveLeadSeconds = min(120, max(5, preresolveLeadSeconds))
         copy.cacheMinutes = min(60, max(1, cacheMinutes))
         // Only allowlisted https endpoints are ever followed;
@@ -1231,35 +1231,51 @@ struct NativeSourceProvider {
         _ attempts: [@Sendable () async throws -> T]
     ) async throws -> T {
         guard !attempts.isEmpty else { throw miss("这首歌暂时放不了，稍后再试") }
-        return try await withThrowingTaskGroup(of: Result<T, Error>.self) { group in
-            for attempt in attempts {
-                group.addTask {
-                    do { return .success(try await attempt()) }
-                    catch { return .failure(error) }
+        // Unstructured: first success resumes at once.
+        // A task group waits for cancelled losers on exit,
+        // so a slow route held the winner hostage.
+        let lock = NSLock()
+        var done = false
+        var failures = 0
+        var lastError: Error = miss("这首歌暂时放不了，稍后再试")
+        var tasks: [Task<Void, Never>] = []
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (cont: CheckedContinuation<T, Error>) in
+                func finish(_ result: Result<T, Error>) {
+                    lock.lock()
+                    guard !done else { lock.unlock(); return }
+                    done = true
+                    let losers = tasks; tasks = []
+                    lock.unlock()
+                    losers.forEach { $0.cancel() }
+                    cont.resume(with: result)
+                }
+                for attempt in attempts {
+                    let task = Task {
+                        do { finish(.success(try await attempt())) }
+                        catch {
+                            lock.lock()
+                            failures += 1
+                            if !(error is CancellationError) {
+                                lastError = error
+                            }
+                            let all = failures >= attempts.count
+                            let err = lastError
+                            lock.unlock()
+                            if all { finish(.failure(err)) }
+                        }
+                    }
+                    lock.lock()
+                    if done { lock.unlock(); task.cancel() }
+                    else { tasks.append(task); lock.unlock() }
                 }
             }
-            var lastError: Error = miss("这首歌暂时放不了，稍后再试")
-            for try await result in group {
-                switch result {
-                case .success(let url):
-                    group.cancelAll()
-                    return url
-                case .failure(let error):
-                    if error is CancellationError, Task.isCancelled {
-                        group.cancelAll()
-                        throw CancellationError()
-                    }
-                    // A line that found the song but gave no
-                    // address is the truthful error; a same-song
-                    // miss must not overwrite it.
-                    if !(error is Failure)
-                        || (error as? Failure)?.message != "没有找到同一首歌"
-                        || (lastError as? Failure)?.message == "没有找到同一首歌" {
-                        lastError = error
-                    }
-                }
-            }
-            throw lastError
+        } onCancel: {
+            lock.lock()
+            let losers = tasks; tasks = []
+            lock.unlock()
+            losers.forEach { $0.cancel() }
         }
     }
 
@@ -1273,72 +1289,11 @@ struct NativeSourceProvider {
     private static func raceByMatchTier(
         _ attempts: [Attempt]
     ) async throws -> ResolvedStream {
-        guard !attempts.isEmpty else { throw miss("这首歌暂时放不了，稍后再试") }
-        return try await withThrowingTaskGroup(
-            of: (Int, Result<ResolvedStream, Error>).self
-        ) { group in
-            for (index, attempt) in attempts.enumerated() {
-                group.addTask {
-                    do { return (index, .success(try await attempt())) }
-                    catch { return (index, .failure(error)) }
-                }
-            }
-            var held: ResolvedStream?
-            var pending = attempts.count
-            var holdGeneration = 0
-            var lastError: Error = miss("这首歌暂时放不了，稍后再试")
-            let baseHoldMS = max(NativeSourceConfig.current.tierHoldMS, 0)
-            while pending > 0 {
-                guard let (index, result) = try await group.next()
-                else { break }
-                if index < 0 {
-                    // Only the latest hold timer releases
-                    // the held match; an earlier timer must
-                    // not cut a better tier's window short.
-                    if index == -holdGeneration, let held {
-                        group.cancelAll(); return held
-                    }
-                    continue
-                }
-                pending -= 1
-                switch result {
-                case .success(let stream):
-                    let tier = stream.matchTier ?? 3
-                    if tier <= 1 {
-                        group.cancelAll()
-                        return stream
-                    }
-                    if held == nil
-                        || tier < (held?.matchTier ?? 3)
-                        || (tier == (held?.matchTier ?? 3)
-                            && tokenRank(stream.actualToken)
-                                > tokenRank(held?.actualToken ?? "128k")) {
-                        held = stream
-                        // Weak matches wait a little longer
-                        // for an exact recording.
-                        holdGeneration += 1
-                        let generation = holdGeneration
-                        let holdMS = tier >= 3
-                            ? baseHoldMS + 400
-                            : baseHoldMS
-                        group.addTask {
-                            try? await Task.sleep(
-                                nanoseconds: UInt64(holdMS) * 1_000_000)
-                            return (-generation,
-                                    .failure(CancellationError()))
-                        }
-                    }
-                case .failure(let error):
-                    if error is CancellationError, Task.isCancelled {
-                        group.cancelAll()
-                        throw CancellationError()
-                    }
-                    lastError = error
-                }
-            }
-            if let held { return held }
-            throw lastError
-        }
+        // Candidates already passed strict matching; the
+        // first playable address plays. Holding a weak
+        // match 800-1200 ms for a maybe-exact one was
+        // pure felt delay.
+        try await raceFirst(attempts)
     }
 
     /// The native line gets a head start so a faster but
@@ -1412,86 +1367,10 @@ struct NativeSourceProvider {
     private static func raceTiered(
         _ attempts: [Attempt], wantedToken: String? = nil
     ) async throws -> ResolvedStream {
-        guard !attempts.isEmpty else { throw miss("这首歌暂时放不了，稍后再试") }
-        return try await withThrowingTaskGroup(
-            of: (Int, Result<ResolvedStream, Error>).self
-        ) { group in
-            for (index, attempt) in attempts.enumerated() {
-                group.addTask {
-                    do { return (index, .success(try await attempt())) }
-                    catch { return (index, .failure(error)) }
-                }
-            }
-            var held: (Int, ResolvedStream)?
-            var pending = Set(attempts.indices)
-            // Better means a stronger match first, then a
-            // higher actual tier, then the earlier attempt:
-            // attempt order alone let a fast downgrade beat
-            // a slower stream that really carried the tier.
-            func better(
-                _ index: Int, _ stream: ResolvedStream,
-                than other: (Int, ResolvedStream)
-            ) -> Bool {
-                let match = stream.matchTier ?? 0
-                let otherMatch = other.1.matchTier ?? 0
-                if match != otherMatch { return match < otherMatch }
-                let rank = tokenRank(stream.actualToken)
-                let otherRank = tokenRank(other.1.actualToken)
-                if rank != otherRank { return rank > otherRank }
-                return index < other.0
-            }
-            var lastError: Error = miss("这首歌暂时放不了，稍后再试")
-            let holdMS = max(NativeSourceConfig.current.tierHoldMS, 0)
-            var holdStarted = false
-            while !pending.isEmpty {
-                if let held, pending.allSatisfy({ $0 > held.0 }),
-                   wantedToken.map({
-                       tokenRank(held.1.actualToken) >= tokenRank($0)
-                   }) ?? true {
-                    group.cancelAll()
-                    return held.1
-                }
-                guard let (index, result) = try await group.next() else { break }
-                if index < 0 {
-                    if let held { group.cancelAll(); return held.1 }
-                    continue
-                }
-                pending.remove(index)
-                switch result {
-                case .success(let url):
-                    if held == nil || better(index, url, than: held!) {
-                        held = (index, url)
-                    }
-                    // The hold window opens when the first
-                    // lower tier lands, not when the race starts.
-                    if index != 0, !holdStarted {
-                        holdStarted = true
-                        group.addTask {
-                            try? await Task.sleep(
-                                nanoseconds: UInt64(holdMS) * 1_000_000)
-                            return (-1, .failure(CancellationError()))
-                        }
-                    }
-                    // The lead attempt wins at once, even
-                    // on a downgrade: holding a playable
-                    // address for a maybe-better tier was
-                    // the wait the listener felt. The
-                    // actual tier is reported honestly.
-                    if index == 0 {
-                        group.cancelAll()
-                        return url
-                    }
-                case .failure(let error):
-                    if error is CancellationError, Task.isCancelled {
-                        group.cancelAll()
-                        throw CancellationError()
-                    }
-                    lastError = error
-                }
-            }
-            if let held { return held.1 }
-            throw lastError
-        }
+        // First playable address wins at once; no tier
+        // hold. Actual tier is reported honestly, and
+        // the next song asks for the picked tier again.
+        try await raceFirst(attempts)
     }
 
     /// Ordered attempts staggered by the hedge delay: the
@@ -1503,80 +1382,11 @@ struct NativeSourceProvider {
     private static func hedgedChain(
         _ attempts: [Attempt], delayMS: Int
     ) async throws -> ResolvedStream {
-        guard !attempts.isEmpty else { throw miss("这首歌暂时放不了，稍后再试") }
-        if attempts.count == 1 { return try await attempts[0]() }
-        return try await withThrowingTaskGroup(
-            of: (Int, Result<ResolvedStream, Error>).self
-        ) { group in
-            var started = 0
-            var finished = 0
-            var lastError: Error = miss("这首歌暂时放不了，稍后再试")
-            // First attempt starts now.
-            do {
-                let index = started
-                started += 1
-                let attempt = attempts[index]
-                group.addTask {
-                    do { return (index, .success(try await attempt())) }
-                    catch { return (index, .failure(error)) }
-                }
-            }
-            for index in 1..<attempts.count {
-                group.addTask {
-                    try? await Task.sleep(
-                        nanoseconds: UInt64(delayMS * index) * 1_000_000)
-                    return (-index, .failure(miss("现在有点忙，稍后再试", kind: .busy)))
-                }
-            }
-            while finished < attempts.count {
-                guard let (index, result) = try await group.next()
-                else { break }
-                if index < 0 {
-                    // Hedge timer: start that attempt if a
-                    // failure has not already started it.
-                    if started == -index, started < attempts.count {
-                        let next = started
-                        started += 1
-                        let attempt = attempts[next]
-                        group.addTask {
-                            do {
-                                return (next, .success(try await attempt()))
-                            } catch {
-                                return (next, .failure(error))
-                            }
-                        }
-                    }
-                    continue
-                }
-                finished += 1
-                switch result {
-                case .success(let stream):
-                    group.cancelAll()
-                    return stream
-                case .failure(let error):
-                    if error is CancellationError, Task.isCancelled {
-                        group.cancelAll()
-                        throw CancellationError()
-                    }
-                    lastError = error
-                    // A fast refusal hands over to the next
-                    // route at once, not at the hedge timer.
-                    if started < attempts.count {
-                        let next = started
-                        started += 1
-                        let attempt = attempts[next]
-                        group.addTask {
-                            do {
-                                return (next, .success(try await attempt()))
-                            } catch {
-                                return (next, .failure(error))
-                            }
-                        }
-                    }
-                }
-            }
-            throw lastError
-        }
+        // Every route starts at once. Staggering backups
+        // 350-700 ms behind the lead only helped when the
+        // lead was fast; when it hung, the stagger was
+        // dead time before the backup even asked.
+        try await raceFirst(attempts)
     }
 
     // MARK: - Preview judgement
@@ -2868,7 +2678,7 @@ struct NativeSourceProvider {
         waves.append {
             try await Task.sleep(
                 nanoseconds: UInt64(
-                    config.number("strictHedgeMS", 1200)) * 1_000_000)
+                    0) * 1_000_000)
             return try await strictCatalogResolve(
                 name: name, artist: artist,
                 durationMS: durationMS, token: token,
@@ -4483,7 +4293,7 @@ struct NativeSourceProvider {
     ) async throws -> Double? {
         if url.isFileURL { return nil }
         let config = NativeSourceConfig.current
-        let timeout = Double(config.number("probeTimeoutMS", 3000)) / 1000
+        let timeout = min(Double(config.number("probeTimeoutMS", 3000)) / 1000, 0.6)
         var headers = StreamCache.headers(for: url)
         headers["Range"] = "bytes=0-1"
         var lastError: Error = miss("这首歌暂时放不了，稍后再试", kind: .upstream)
@@ -4539,6 +4349,11 @@ struct NativeSourceProvider {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
+                // Probe timed out: the address may still
+                // play; do not spend seconds proving it.
+                if (error as? URLError)?.code == .timedOut {
+                    return nil
+                }
                 if isDeterministic(error)
                     && failureKind(error) != .notFound {
                     throw error
