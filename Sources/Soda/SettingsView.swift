@@ -938,6 +938,7 @@ final class SodaScriptPicker: ObservableObject {
 
 // MARK: - 解析脚本独立页
 struct SodaScriptPage: View {
+    @Environment(\.sodaPalette) private var sodaPalette
     @ObservedObject private var scriptStore = LXScriptStore.shared
     @State private var scriptLink = ""
     @State private var scriptPaste = ""
