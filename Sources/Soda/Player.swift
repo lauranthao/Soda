@@ -85,6 +85,7 @@ final class EQAttachRace: @unchecked Sendable {
     private var timeoutTask: Task<Void, Never>?
     private var finished = false
     private var timeoutWon = false
+    private var attachedResult = false
 
     var didTimeout: Bool {
         lock.lock()
@@ -95,9 +96,9 @@ final class EQAttachRace: @unchecked Sendable {
     func install(_ continuation: CheckedContinuation<Bool, Never>) {
         lock.lock()
         if finished {
-            let timedOut = timeoutWon
+            let result = attachedResult
             lock.unlock()
-            continuation.resume(returning: !timedOut)
+            continuation.resume(returning: result)
             return
         }
         self.continuation = continuation
@@ -134,6 +135,7 @@ final class EQAttachRace: @unchecked Sendable {
         }
         finished = true
         timeoutWon = timedOut
+        attachedResult = attached
         let waiting = continuation
         continuation = nil
         let cancel = timedOut ? attachTask : timeoutTask
