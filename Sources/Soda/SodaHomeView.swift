@@ -195,8 +195,8 @@ struct SodaHomeView: View {
             .frame(width: cardWidth, alignment: .leading)
         }
         .frame(width: cardWidth, height: cardHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
             .strokeBorder(.white.opacity(0.14),
                           lineWidth: SodaElevation.hairline))
         .shadow(color: .black.opacity(0.18), radius: 20, y: 10)
