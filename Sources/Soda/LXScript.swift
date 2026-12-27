@@ -1,0 +1,532 @@
+import Foundation
+import JavaScriptCore
+import CryptoKit
+import Combine
+
+/// User-imported playback scripts. The app ships none and
+/// downloads none: a script only exists here because the
+/// user brought the file or link themselves, and it runs in
+/// its own JavaScriptCore context with a narrow host bridge
+/// (no file system, no keychain, network through the host
+/// with private addresses refused and bodies capped).
+struct LXScriptEntry: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var version: String
+    var author: String
+    var digest: String
+    var enabled: Bool
+    /// Declared lines and their quality tokens, as the
+    /// script reported them when it initialised.
+    var sources: [String: [String]]
+    var addedAt: Int
+    var qualitySummary: String {
+        let all = Set(sources.values.flatMap { $0 })
+        let order = ["128k", "320k", "flac", "flac24bit"]
+        let known = order.filter { all.contains($0) }
+        return known.isEmpty ? "未声明音质" : known.joined(separator: " / ")
+    }
+}
+
+enum LXScriptError: LocalizedError {
+    case empty, tooLarge, badLink, downloadFailed, duplicate(String)
+    case notCompatible, timedOut, noAddress, badAddress
+    var errorDescription: String? {
+        switch self {
+        case .empty: return "这份脚本是空的，换一份再试。"
+        case .tooLarge: return "脚本太大了，换一份小一点的。"
+        case .badLink: return "链接不对，检查一下再粘贴。"
+        case .downloadFailed: return "链接打不开，检查网络或换个链接。"
+        case .duplicate(let name): return "已经有一份叫「\(name)」的脚本了。"
+        case .notCompatible: return "脚本格式不兼容，换一份可用脚本试试。"
+        case .timedOut: return "脚本没回应，稍后再试或换一份。"
+        case .noAddress: return "脚本没给出可播地址。"
+        case .badAddress: return "脚本给的地址不能用。"
+        }
+    }
+}
+
+enum LXScriptFiles {
+    static var directory: URL {
+        let dir = FileManager.default.urls(
+            for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("lx-scripts", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    static func fileURL(_ id: String) -> URL {
+        directory.appendingPathComponent(id + ".js")
+    }
+    private static let indexKey = "soda.lxScripts.v1"
+    static func loadIndex() -> [LXScriptEntry] {
+        guard let data = UserDefaults.standard.data(forKey: indexKey),
+              let list = try? JSONDecoder().decode(
+                [LXScriptEntry].self, from: data) else { return [] }
+        return list.filter {
+            FileManager.default.fileExists(atPath: fileURL($0.id).path)
+        }
+    }
+    static func saveIndex(_ list: [LXScriptEntry]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: indexKey)
+        }
+    }
+    static func scriptText(_ entry: LXScriptEntry) -> String? {
+        try? String(contentsOf: fileURL(entry.id), encoding: .utf8)
+    }
+    static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+    /// Header metadata scripts carry in their leading comment.
+    static func meta(_ text: String, key: String) -> String {
+        for line in text.prefix(4000).split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(
+                in: CharacterSet(charactersIn: " /*\t"))
+            if trimmed.hasPrefix("@" + key) {
+                return String(trimmed.dropFirst(key.count + 1))
+                    .trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return ""
+    }
+    static func isPrivateHost(_ host: String) -> Bool {
+        let h = host.lowercased()
+        if h == "localhost" || h.hasSuffix(".local") { return true }
+        let parts = h.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4 else { return h.contains(":") }
+        switch (parts[0], parts[1]) {
+        case (10, _), (127, _), (0, _): return true
+        case (172, 16...31), (192, 168), (169, 254): return true
+        default: return false
+        }
+    }
+    static func publicHTTPS(_ raw: String) -> URL? {
+        guard var parts = URLComponents(string: raw.trimmingCharacters(
+            in: .whitespacesAndNewlines)),
+              let host = parts.host, !host.isEmpty,
+              !isPrivateHost(host) else { return nil }
+        if parts.scheme?.lowercased() == "http" { parts.scheme = "https" }
+        guard parts.scheme?.lowercased() == "https" else { return nil }
+        return parts.url
+    }
+}
+
+/// One script, one context, one queue. A script that loops
+/// forever strands only its own queue; the caller times out
+/// and the instance is dropped.
+final class LXScriptRuntime: @unchecked Sendable {
+    private let entry: LXScriptEntry
+    private let queue = DispatchQueue(
+        label: "soda.lx.runtime", qos: .userInitiated)
+    private var context: JSContext?
+    private var requestHandler: JSValue?
+    private var declaredSources: [String: [String]] = [:]
+    private var initDone = false
+    private let lock = NSLock()
+
+    init(entry: LXScriptEntry) { self.entry = entry }
+
+    private func makeContext(script: String) -> JSContext? {
+        guard let ctx = JSContext() else { return nil }
+        ctx.exceptionHandler = { _, _ in }
+        let info: [String: Any] = [
+            "name": entry.name, "version": entry.version,
+            "author": entry.author, "rawScript": script,
+        ]
+        let on: @convention(block) (String, JSValue) -> Void = {
+            [weak self] name, handler in
+            guard name == "request" else { return }
+            self?.lock.lock(); self?.requestHandler = handler
+            self?.lock.unlock()
+        }
+        let send: @convention(block) (String, JSValue?) -> Void = {
+            [weak self] name, value in
+            guard let self, name == "inited" else { return }
+            var sources: [String: [String]] = [:]
+            if let raw = value?.objectForKeyedSubscript("sources"),
+               !raw.isUndefined, !raw.isNull {
+                for key in ["wy", "tx", "kg", "kw", "mg", "local"] {
+                    guard let item = raw.objectForKeyedSubscript(key),
+                          !item.isUndefined, !item.isNull else { continue }
+                    if let qualitys = item
+                        .objectForKeyedSubscript("qualitys")?
+                        .toArray() as? [String] {
+                        sources[key] = qualitys
+                    } else if let list = item.toArray() as? [String] {
+                        sources[key] = list
+                    }
+                }
+            }
+            self.lock.lock()
+            self.declaredSources = sources
+            self.initDone = true
+            self.lock.unlock()
+        }
+        let request: @convention(block) (String, JSValue?, JSValue?) -> Void = {
+            [weak self] url, options, callback in
+            self?.hostRequest(url: url, options: options,
+                              callback: callback)
+        }
+        let md5: @convention(block) (String) -> String = { text in
+            Insecure.MD5.hash(data: Data(text.utf8))
+                .map { String(format: "%02x", $0) }.joined()
+        }
+        let sha256: @convention(block) (String) -> String = { text in
+            SHA256.hash(data: Data(text.utf8))
+                .map { String(format: "%02x", $0) }.joined()
+        }
+        let sha1: @convention(block) (String) -> String = { text in
+            Insecure.SHA1.hash(data: Data(text.utf8))
+                .map { String(format: "%02x", $0) }.joined()
+        }
+        let lx: [String: Any] = [
+            "version": "2.0.0",
+            "env": "mobile",
+            "currentScriptInfo": info,
+            "EVENT_NAMES": [
+                "inited": "inited", "request": "request",
+                "updateAlert": "updateAlert",
+            ],
+            "on": on, "send": send, "request": request,
+            "utils": [
+                "crypto": ["md5": md5, "sha1": sha1, "sha256": sha256],
+                "buffer": [:], "zlib": [:],
+            ],
+        ]
+        ctx.setObject(lx, forKeyedSubscript: "lx" as NSString)
+        ctx.evaluateScript("""
+        globalThis.lx.utils.buffer = {
+          from: (data, enc) => {
+            if (typeof data !== 'string') return data;
+            if (enc === 'base64') return atob(data);
+            if (enc === 'hex') {
+              let out = '';
+              for (let i = 0; i + 1 < data.length; i += 2)
+                out += String.fromCharCode(parseInt(data.substr(i, 2), 16));
+              return out;
+            }
+            return data;
+          },
+          bufToString: (buf, enc) => {
+            const text = typeof buf === 'string' ? buf : String(buf);
+            if (enc === 'base64') return btoa(text);
+            if (enc === 'hex') {
+              let out = '';
+              for (let i = 0; i < text.length; i++)
+                out += text.charCodeAt(i).toString(16).padStart(2, '0');
+              return out;
+            }
+            return text;
+          },
+        };
+        globalThis.lx.utils.zlib = {
+          inflate: (data, cb) => cb && cb(new Error('unsupported')),
+          deflate: (data, cb) => cb && cb(new Error('unsupported')),
+        };
+        """)
+        ctx.evaluateScript(script)
+        if ctx.exception != nil { return nil }
+        return ctx
+    }
+
+    private func hostRequest(url raw: String, options: JSValue?,
+                             callback: JSValue?) {
+        guard let callback, !callback.isUndefined else { return }
+        guard let url = LXScriptFiles.publicHTTPS(raw) else {
+            queue.async {
+                callback.call(withArguments: ["bad address", NSNull(), NSNull()])
+            }
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        if let method = options?
+            .objectForKeyedSubscript("method")?.toString(),
+           !method.isEmpty, method != "undefined" {
+            request.httpMethod = method.uppercased()
+        }
+        if let headers = options?
+            .objectForKeyedSubscript("headers")?.toDictionary() {
+            for (key, value) in headers {
+                if let key = key as? String,
+                   let text = value as? String {
+                    request.setValue(text, forHTTPHeaderField: key)
+                }
+            }
+        }
+        if let bodyValue = options?.objectForKeyedSubscript("body"),
+           bodyValue.isString, let body = bodyValue.toString() {
+            request.httpBody = Data(body.utf8)
+            if request.httpMethod == nil || request.httpMethod == "GET" {
+                request.httpMethod = "POST"
+            }
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 8
+        config.httpMaximumConnectionsPerHost = 2
+        URLSession(configuration: config).dataTask(with: request) {
+            [weak self] data, response, error in
+            guard let self else { return }
+            let capped = data.map { Data($0.prefix(2_000_000)) } ?? Data()
+            let text = String(data: capped, encoding: .utf8) ?? ""
+            var parsed: Any = text
+            if let object = try? JSONSerialization.jsonObject(
+                with: capped) { parsed = object }
+            let http = response as? HTTPURLResponse
+            let resp: [String: Any] = [
+                "statusCode": http?.statusCode ?? 0,
+                "headers": http?.allHeaderFields ?? [:],
+                "body": parsed,
+            ]
+            self.queue.async {
+                if let error {
+                    callback.call(withArguments: [
+                        error.localizedDescription, resp, parsed])
+                } else {
+                    callback.call(withArguments: [NSNull(), resp, parsed])
+                }
+            }
+        }.resume()
+    }
+
+    /// Run the script once and collect what it declares.
+    func probe(script: String) async throws -> [String: [String]] {
+        try await withCheckedThrowingContinuation { cont in
+            var resumed = false
+            let finish: (Result<[String: [String]], Error>) -> Void = {
+                result in
+                if !resumed { resumed = true; cont.resume(with: result) }
+            }
+            queue.async { [weak self] in
+                guard let self, let ctx = self.makeContext(script: script)
+                else { finish(.failure(LXScriptError.notCompatible)); return }
+                self.context = ctx
+                // Scripts may finish initialising after a host
+                // request; give that a short window.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 3) {
+                    self.lock.lock()
+                    let done = self.initDone
+                    let sources = self.declaredSources
+                    self.lock.unlock()
+                    if done { finish(.success(sources)) }
+                    else { finish(.failure(LXScriptError.notCompatible)) }
+                }
+                // Fast path when inited fired synchronously.
+                self.lock.lock()
+                let done = self.initDone
+                let sources = self.declaredSources
+                self.lock.unlock()
+                if done { finish(.success(sources)) }
+            }
+        }
+    }
+
+    /// Ask this script for a playable address. Serial by
+    /// design: the caller walks enabled scripts in order and
+    /// the first address that comes back is the one played.
+    func musicURL(song: Song, token: String) async throws -> URL {
+        guard let script = LXScriptFiles.scriptText(entry) else {
+            throw LXScriptError.noAddress
+        }
+        let quality = token == "master" ? "flac24bit" : token
+        let sourceKey: String
+        switch song.platform {
+        case .netease: sourceKey = "wy"
+        case .qq: sourceKey = "tx"
+        case .kugou: sourceKey = "kg"
+        case .kuwo: sourceKey = "kw"
+        case .migu: sourceKey = "mg"
+        default: sourceKey = "wy"
+        }
+        let musicInfo: [String: Any] = [
+            "name": song.name, "singer": song.artist,
+            "albumName": song.album,
+            "interval": song.durationMS / 1000,
+            "songmid": song.handle, "id": song.handle,
+            "hash": song.handle, "copyrightId": song.handle,
+            "albumId": "", "pic": song.cover ?? "",
+            "source": sourceKey,
+        ]
+        let payload: [String: Any] = [
+            "action": "musicUrl", "source": sourceKey,
+            "info": ["type": quality, "musicInfo": musicInfo],
+        ]
+        return try await withCheckedThrowingContinuation { cont in
+            var resumed = false
+            let finish: (Result<URL, Error>) -> Void = { result in
+                if !resumed { resumed = true; cont.resume(with: result) }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 7) {
+                finish(.failure(LXScriptError.timedOut))
+            }
+            queue.async { [weak self] in
+                guard let self, let ctx = self.makeContext(script: script)
+                else { finish(.failure(LXScriptError.notCompatible)); return }
+                self.context = ctx
+                self.lock.lock()
+                let handler = self.requestHandler
+                self.lock.unlock()
+                guard let handler, !handler.isUndefined else {
+                    finish(.failure(LXScriptError.notCompatible)); return
+                }
+                guard let result = handler.call(withArguments: [payload]),
+                      !result.isUndefined, !result.isNull else {
+                    finish(.failure(LXScriptError.noAddress)); return
+                }
+                if result.isString {
+                    let text = result.toString() ?? ""
+                    if let url = LXScriptFiles.publicHTTPS(text) {
+                        finish(.success(url))
+                    } else { finish(.failure(LXScriptError.badAddress)) }
+                    return
+                }
+                // Promise path.
+                let onOK: @convention(block) (JSValue?) -> Void = { value in
+                    var text = ""
+                    if let value, value.isString {
+                        text = value.toString() ?? ""
+                    } else if let url = value?
+                        .objectForKeyedSubscript("url")?.toString(),
+                              url != "undefined" {
+                        text = url
+                    }
+                    if let url = LXScriptFiles.publicHTTPS(text) {
+                        finish(.success(url))
+                    } else { finish(.failure(LXScriptError.badAddress)) }
+                }
+                let onFail: @convention(block) (JSValue?) -> Void = { _ in
+                    finish(.failure(LXScriptError.noAddress))
+                }
+                let then = result.objectForKeyedSubscript("then")
+                guard let then, !then.isUndefined else {
+                    if let text = result
+                        .objectForKeyedSubscript("url")?.toString(),
+                       text != "undefined",
+                       let url = LXScriptFiles.publicHTTPS(text) {
+                        finish(.success(url))
+                    } else { finish(.failure(LXScriptError.noAddress)) }
+                    return
+                }
+                then.call(withArguments: [onOK, onFail] as [Any])
+            }
+        }
+    }
+}
+
+enum LXScriptResolver {
+    static var hasEnabled: Bool {
+        LXScriptFiles.loadIndex().contains { $0.enabled }
+    }
+    /// Enabled scripts in the user's order, one at a time.
+    static func resolve(song: Song, token: String) async throws
+        -> ResolvedStream {
+        var lastError: Error = LXScriptError.noAddress
+        for entry in LXScriptFiles.loadIndex() where entry.enabled {
+            do {
+                let url = try await LXScriptRuntime(entry: entry)
+                    .musicURL(song: song, token: token)
+                let actual = token == "master" ? "flac24bit" : token
+                return ResolvedStream(
+                    url: url, source: "script", actualToken: actual)
+            } catch {
+                lastError = error
+                continue
+            }
+        }
+        throw lastError
+    }
+}
+
+@MainActor
+final class LXScriptStore: ObservableObject {
+    static let shared = LXScriptStore()
+    @Published private(set) var entries: [LXScriptEntry] =
+        LXScriptFiles.loadIndex()
+
+    private func persist() { LXScriptFiles.saveIndex(entries) }
+
+    func setEnabled(_ entry: LXScriptEntry, _ enabled: Bool) {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id })
+        else { return }
+        entries[index].enabled = enabled
+        persist()
+    }
+    func delete(_ entry: LXScriptEntry) {
+        entries.removeAll { $0.id == entry.id }
+        try? FileManager.default.removeItem(
+            at: LXScriptFiles.fileURL(entry.id))
+        persist()
+    }
+    /// Validate by actually initialising the script once;
+    /// a script that never declares itself is refused with
+    /// a plain-language reason instead of failing at play.
+    func importScript(text: String, fallbackName: String,
+                      replaceID: String? = nil,
+                      forceName: Bool = false) async throws
+        -> LXScriptEntry {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw LXScriptError.empty }
+        guard trimmed.utf8.count <= 2_000_000 else {
+            throw LXScriptError.tooLarge
+        }
+        let digest = LXScriptFiles.digest(trimmed)
+        if replaceID == nil, !forceName,
+           let same = entries.first(where: { $0.digest == digest }) {
+            throw LXScriptError.duplicate(same.name)
+        }
+        var name = forceName ? fallbackName
+            : LXScriptFiles.meta(trimmed, key: "name")
+        if name.isEmpty { name = fallbackName }
+        if name.isEmpty { name = "未命名脚本" }
+        if replaceID == nil,
+           let same = entries.first(where: { $0.name == name }) {
+            throw LXScriptError.duplicate(same.name)
+        }
+        var entry = LXScriptEntry(
+            id: replaceID ?? UUID().uuidString,
+            name: name,
+            version: LXScriptFiles.meta(trimmed, key: "version"),
+            author: LXScriptFiles.meta(trimmed, key: "author"),
+            digest: digest, enabled: true, sources: [:],
+            addedAt: Int(Date().timeIntervalSince1970))
+        try trimmed.write(to: LXScriptFiles.fileURL(entry.id),
+                          atomically: true, encoding: .utf8)
+        do {
+            entry.sources = try await LXScriptRuntime(entry: entry)
+                .probe(script: trimmed)
+        } catch {
+            if replaceID == nil {
+                try? FileManager.default.removeItem(
+                    at: LXScriptFiles.fileURL(entry.id))
+            }
+            throw error
+        }
+        if let replaceID,
+           let index = entries.firstIndex(where: { $0.id == replaceID }) {
+            entry.enabled = entries[index].enabled
+            entries[index] = entry
+        } else {
+            entries.append(entry)
+        }
+        persist()
+        return entry
+    }
+    func importLink(_ raw: String) async throws -> LXScriptEntry {
+        guard let url = LXScriptFiles.publicHTTPS(raw) else {
+            throw LXScriptError.badLink
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        let (data, response) = try await URLSession.shared
+            .data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              data.count <= 2_000_000,
+              let text = String(data: data, encoding: .utf8) else {
+            throw LXScriptError.downloadFailed
+        }
+        let fallback = url.deletingPathExtension().lastPathComponent
+        return try await importScript(text: text, fallbackName: fallback)
+    }
+}

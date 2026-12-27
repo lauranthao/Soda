@@ -39,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 196;
+const sodaBuild = 197;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -757,7 +757,7 @@ class Api {
     ];
     if (searches.isEmpty) return (const <Song>[], true);
     final results = await Future.wait(searches);
-    return (mergeSearchResults(results), failures == searches.length);
+    return (mergeSearchResults(results, keyword: keyword), failures == searches.length);
   }
 
   /// Merges per-line results in order. Only the exact same entry
@@ -765,15 +765,46 @@ class Api {
   /// song on another line, or another version under a different
   /// handle or title, is a different playable entry and stays.
   @visibleForTesting
-  static List<Song> mergeSearchResults(List<List<Song>> groups) {
-    final seen = <String>{};
-    final out = <Song>[];
-    for (final group in groups) {
-      for (final song in group) {
-        if (seen.add(song.id)) out.add(song);
+  static int aggregateScore(Song song, String keyword) {
+    final key = normalizeTitle(keyword);
+    final title = normalizeTitle(song.name);
+    final artist = normalizeTitle(song.artist);
+    var score = 0;
+    if (key.isNotEmpty) {
+      if (title == key) {
+        score += 40;
+      } else if (title.startsWith(key)) {
+        score += 28;
+      } else if (title.contains(key)) {
+        score += 18;
+      }
+      if (artist == key) {
+        score += 30;
+      } else if (artist.contains(key)) {
+        score += 16;
       }
     }
-    return out;
+    if (song.cover != null) score += 2;
+    if (song.durationMS > 0) score += 2;
+    return score;
+  }
+
+  @visibleForTesting
+  static List<Song> mergeSearchResults(List<List<Song>> groups,
+      {String keyword = ''}) {
+    final seen = <String>{};
+    final scored = <(int, int, Song)>[];
+    var index = 0;
+    for (final group in groups) {
+      for (final song in group) {
+        if (seen.add(song.id)) {
+          scored.add((index++, aggregateScore(song, keyword), song));
+        }
+      }
+    }
+    scored.sort((a, b) =>
+        a.$2 != b.$2 ? b.$2.compareTo(a.$2) : a.$1.compareTo(b.$1));
+    return [for (final entry in scored) entry.$3];
   }
 
   static Future<List<Song>> _netease(String keyword) async {

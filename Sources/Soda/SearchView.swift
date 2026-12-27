@@ -36,6 +36,7 @@ struct SearchView: View {
     @State private var history: [String] = UserDefaults.standard.stringArray(forKey: "soda.searchHistory") ?? []
     @State private var hotWords: [String] = []
     @State private var hotLoaded = false
+    @State private var expandedFolds: Set<String> = []
     // Result cards already draw their own chevron inside the card.
     // A NavigationLink in a List adds a second system disclosure
     // chevron outside the card, so rows are Buttons that set one
@@ -60,6 +61,29 @@ struct SearchView: View {
         _searched = State(initialValue: !fixtureKeyword.isEmpty)
         _hotWords = State(initialValue: fixtureHotWords)
         _hotLoaded = State(initialValue: true)
+    }
+    private struct Fold {
+        var key: String
+        var main: Song
+        var others: [Song]
+    }
+    /// Same recording from several lines folds under the
+    /// best-ranked card; other versions stay one tap away
+    /// instead of flooding the list.
+    private var foldedResults: [Fold] {
+        var order: [String] = []
+        var groups: [String: [Song]] = [:]
+        for song in results {
+            let key = SearchService.foldKey(song)
+            if groups[key] == nil { order.append(key) }
+            groups[key, default: []].append(song)
+        }
+        return order.compactMap { key in
+            guard let songs = groups[key], let main = songs.first
+            else { return nil }
+            return Fold(key: key, main: main,
+                        others: Array(songs.dropFirst()))
+        }
     }
     var body: some View {
         NavigationStack {
@@ -310,19 +334,48 @@ struct SearchView: View {
                         Text("已显示 \(results.count) 首\(hasMore ? "，下滑继续加载" : "")")
                             .font(.caption).foregroundStyle(sodaPalette.secondary)
                     }
-                    ForEach(Array(results.enumerated()),
-                            id: \.element.id) { index, song in
-                        SongRow(song: song, list: results)
+                    ForEach(foldedResults, id: \.key) { fold in
+                        SongRow(song: fold.main, list: results)
                             .transition(.opacity)
                             .onAppear {
-                                // Infinite scroll: start the next page when
-                                // one of the last rows appears, no manual
-                                // button hunt under the mini player.
                                 if hasMore, !loadingMore, !loadMoreStalled,
-                                   index >= results.count - 8 {
+                                   fold.main.id == results.last?.id {
                                     loadMore()
                                 }
                             }
+                        if !fold.others.isEmpty {
+                            Button {
+                                if expandedFolds.contains(fold.key) {
+                                    expandedFolds.remove(fold.key)
+                                } else {
+                                    expandedFolds.insert(fold.key)
+                                }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text(expandedFolds.contains(fold.key)
+                                         ? "收起其他版本"
+                                         : "查看其他版本（\(fold.others.count)）")
+                                    Image(systemName: expandedFolds.contains(fold.key)
+                                          ? "chevron.up" : "chevron.down")
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(sodaPalette.secondary)
+                                .frame(minHeight: 44)
+                            }
+                            .buttonStyle(SodaPressButtonStyle())
+                            if expandedFolds.contains(fold.key) {
+                                ForEach(fold.others) { other in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        SongRow(song: other, list: results)
+                                        Text("\(other.platform.name) · \(other.durationText)")
+                                            .font(.caption2)
+                                            .foregroundStyle(sodaPalette.secondary)
+                                            .padding(.leading, 4)
+                                    }
+                                    .transition(.opacity)
+                                }
+                            }
+                        }
                     }
                     if hasMore {
                         SodaButton(title: loadingMore ? "加载中…" : "加载更多",

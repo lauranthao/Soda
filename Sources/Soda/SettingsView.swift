@@ -181,6 +181,12 @@ struct SettingsView: View {
     @AppStorage("offlineMode") private var offlineMode = false
     @AppStorage("soda.weeklyReport") private var weeklyReport = false
     @ObservedObject private var themeStore = ThemeStore.shared
+    @ObservedObject private var scriptStore = LXScriptStore.shared
+    @State private var scriptLink = ""
+    @State private var importingScript = false
+    @State private var showScriptImporter = false
+    @State private var pendingScript: (text: String, name: String)?
+    @State private var duplicateScriptName: String?
     @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
     @AppStorage("soda.playerStyle") private var playerStyleRaw = PlayerStyle.classic.rawValue
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -288,6 +294,62 @@ struct SettingsView: View {
                     }
                     } label: {
                         sectionLabel("播放", "play.circle.fill")
+                    }
+                }
+                .themeCardRow()
+                Section {
+                    DisclosureGroup(isExpanded: sectionBinding("解析脚本")) {
+                    Text("导入你自己的解析脚本后，播放顺序是原线路、已启用脚本、备用线路，第一个能播的直接放。应用不内置脚本，也不会自动下载更新。")
+                        .font(.caption).foregroundStyle(sodaPalette.secondary)
+                    HStack(spacing: 10) {
+                        Button {
+                            showScriptImporter = true
+                        } label: {
+                            Label("导入文件", systemImage: "doc.badge.plus")
+                                .frame(maxWidth: .infinity).frame(minHeight: 44)
+                        }
+                        .buttonStyle(SodaPressButtonStyle())
+                        .disabled(importingScript)
+                    }
+                    HStack(spacing: 8) {
+                        TextField("粘贴脚本链接", text: $scriptLink)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .frame(minHeight: 44)
+                        Button(importingScript ? "导入中…" : "导入") {
+                            importScriptLink()
+                        }
+                        .disabled(importingScript || scriptLink.isEmpty)
+                        .frame(minHeight: 44)
+                    }
+                    if scriptStore.entries.isEmpty {
+                        Text("还没有导入脚本。")
+                            .font(.caption).foregroundStyle(sodaPalette.secondary)
+                    }
+                    ForEach(scriptStore.entries) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle(isOn: Binding(
+                                get: { entry.enabled },
+                                set: { scriptStore.setEnabled(entry, $0) })) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.name).lineLimit(1)
+                                    Text([entry.version, entry.qualitySummary]
+                                        .filter { !$0.isEmpty }
+                                        .joined(separator: " · "))
+                                        .font(.caption)
+                                        .foregroundStyle(sodaPalette.secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            Button("删除", role: .destructive) {
+                                scriptStore.delete(entry)
+                            }
+                            .font(.caption)
+                            .frame(minHeight: 44)
+                        }
+                    }
+                    } label: {
+                        sectionLabel("解析脚本", "curlybraces")
                     }
                 }
                 .themeCardRow()
@@ -651,6 +713,49 @@ struct SettingsView: View {
                 .padding(24)
                 .sodaBottomSheet(.compact)
             }
+            .fileImporter(isPresented: $showScriptImporter,
+                          allowedContentTypes: [.javaScript, .plainText, .text],
+                          allowsMultipleSelection: false) { result in
+                guard case .success(let urls) = result,
+                      let url = urls.first else { return }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                guard let text = try? String(contentsOf: url, encoding: .utf8)
+                else {
+                    message = "这个文件读不了，换一份脚本文件再试。"
+                    return
+                }
+                importScriptText(text, name: url.deletingPathExtension().lastPathComponent)
+            }
+            .confirmationDialog(
+                duplicateScriptName.map { "已经有一份叫「\($0)」的脚本" } ?? "",
+                isPresented: Binding(
+                    get: { duplicateScriptName != nil },
+                    set: { if !$0 { duplicateScriptName = nil } }),
+                titleVisibility: .visible) {
+                Button("覆盖当前") {
+                    if let pendingScript,
+                       let existing = scriptStore.entries.first(
+                        where: { $0.name == duplicateScriptName }) {
+                        importScriptText(pendingScript.text,
+                                         name: pendingScript.name,
+                                         replaceID: existing.id)
+                    }
+                    duplicateScriptName = nil
+                }
+                Button("保留为副本") {
+                    if let pendingScript {
+                        importScriptText(pendingScript.text + "\n",
+                                         name: pendingScript.name + " 副本",
+                                         forceName: true)
+                    }
+                    duplicateScriptName = nil
+                }
+                Button("取消", role: .cancel) {
+                    pendingScript = nil
+                    duplicateScriptName = nil
+                }
+            }
             .fullScreenCover(isPresented: $showCarMode) {
                 CarModeView().environmentObject(player).environmentObject(Library.shared)
             }
@@ -661,6 +766,43 @@ struct SettingsView: View {
                         Button("好") { message = nil }
                     } message: { Text(message ?? "") }
             }
+        }
+    }
+    private func importScriptLink() {
+        importingScript = true
+        Task {
+            do {
+                let entry = try await scriptStore.importLink(scriptLink)
+                scriptLink = ""
+                message = "已导入「\(entry.name)」，播放时按顺序试。"
+            } catch LXScriptError.duplicate(let name) {
+                message = "已经有一份叫「\(name)」的脚本了，先删掉旧的再导入。"
+            } catch {
+                message = sodaHumanMessage(
+                    error, fallback: "导入失败，检查链接后重试。")
+            }
+            importingScript = false
+        }
+    }
+    private func importScriptText(_ text: String, name: String,
+                                  replaceID: String? = nil,
+                                  forceName: Bool = false) {
+        importingScript = true
+        Task {
+            do {
+                let entry = try await scriptStore.importScript(
+                    text: text, fallbackName: name,
+                    replaceID: replaceID, forceName: forceName)
+                pendingScript = nil
+                message = "已导入「\(entry.name)」，播放时按顺序试。"
+            } catch LXScriptError.duplicate(let dupName) {
+                pendingScript = (text, name)
+                duplicateScriptName = dupName
+            } catch {
+                message = sodaHumanMessage(
+                    error, fallback: "导入失败，换一份脚本再试。")
+            }
+            importingScript = false
         }
     }
     private func exportBackup() {

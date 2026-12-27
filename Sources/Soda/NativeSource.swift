@@ -683,6 +683,19 @@ struct NativeSourceProvider {
     private actor ResolveGate {
         static let shared = ResolveGate()
         private var inFlight: [String: Task<ResolvedStream, Error>] = [:]
+        private var generations: [String: Int] = [:]
+        /// A fresh resolve bumps the generation for its base
+        /// key: an older task that finishes afterwards may
+        /// still return to its own caller, but it must not
+        /// write the shared cache over the newer answer.
+        func beginGeneration(baseKey: String) -> Int {
+            let next = (generations[baseKey] ?? 0) + 1
+            generations[baseKey] = next
+            return next
+        }
+        func isCurrent(baseKey: String, generation: Int) -> Bool {
+            generations[baseKey] == generation
+        }
         func run(
             key: String,
             work: @escaping @Sendable () async throws -> ResolvedStream
@@ -731,6 +744,9 @@ struct NativeSourceProvider {
         return try await ResolveGate.shared.run(
             key: cacheKey + (fresh ? "|fresh" : "")
         ) {
+            let generation = await ResolveGate.shared
+                .beginGeneration(baseKey: cacheKey)
+            let configVersion = NativeSourceConfig.current.version
             do {
                 var stream = try await Self.withBudget {
                     try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: target.contentID, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube, album: song.album)
@@ -752,21 +768,33 @@ struct NativeSourceProvider {
                 // tier too meant a master request kept hitting
                 // the 320k answer for eight minutes and never
                 // retried the master line.
-                if stream.actualToken == token {
-                    await NativeSourceCache.shared.store(stream, for: cacheKey)
-                } else {
-                    let actualKey = Self.cacheKey(
-                        target: target, token: stream.actualToken, song: song)
-                    await NativeSourceCache.shared.store(stream, for: actualKey)
+                // Only the newest resolve for this song may
+                // write the shared cache, and only under the
+                // configuration it started with: an older task
+                // finishing late must not resurrect its
+                // address over a fresher one.
+                if await ResolveGate.shared.isCurrent(
+                    baseKey: cacheKey, generation: generation),
+                   NativeSourceConfig.current.version == configVersion {
+                    if stream.actualToken == token {
+                        await NativeSourceCache.shared.store(stream, for: cacheKey)
+                    } else {
+                        let actualKey = Self.cacheKey(
+                            target: target, token: stream.actualToken, song: song)
+                        await NativeSourceCache.shared.store(stream, for: actualKey)
+                    }
                 }
                 return stream
             } catch {
-                // A failed fresh resolve must not leave the old
-                // dead address cached for the next attempt.
-                await NativeSourceCache.shared.remove(for: cacheKey)
-                if Self.isDeterministic(error) {
-                    await NativeSourceCache.shared.storeNegative(
-                        error.localizedDescription, for: cacheKey)
+                if await ResolveGate.shared.isCurrent(
+                    baseKey: cacheKey, generation: generation) {
+                    // A failed fresh resolve must not leave
+                    // the old dead address cached.
+                    await NativeSourceCache.shared.remove(for: cacheKey)
+                    if Self.isDeterministic(error) {
+                        await NativeSourceCache.shared.storeNegative(
+                            error.localizedDescription, for: cacheKey)
+                    }
                 }
                 throw error
             }
@@ -865,6 +893,15 @@ struct NativeSourceProvider {
     ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         guard let line, let id, !id.isEmpty, config.isEnabled(line.rawValue) else {
+            if LXScriptResolver.hasEnabled, !artist.isEmpty {
+                let song = Song(name: name, artist: artist,
+                                album: album, durationMS: durationMS,
+                                platform: .local, handle: id ?? "")
+                if let stream = try? await LXScriptResolver.resolve(
+                    song: song, token: token) {
+                    return stream
+                }
+            }
             guard config.isEnabled("cross") else { throw miss("这首歌暂时放不了，稍后再试") }
             return try await crossResolve(
                 name: name, artist: artist, durationMS: durationMS, token: token,
@@ -884,6 +921,39 @@ struct NativeSourceProvider {
         // or at once when the native line fails.
         // The track's own handle is excluded from the search
         // so the race never duplicates the native request.
+        if !nativeOnly, LXScriptResolver.hasEnabled {
+            // Serial order the user asked for: the track's
+            // own line first, then each enabled imported
+            // script in turn, then the same-song fallback.
+            // The first address that resolves is played;
+            // nothing waits on a slower backup.
+            do { return try await native() } catch {
+                let platform: Platform = switch line {
+                case .wy: .netease
+                case .tx: .qq
+                case .kg: .kugou
+                case .kw: .kuwo
+                case .mg: .migu
+                case .qs: .qishui
+                case .bd: .bodian
+                }
+                let song = Song(name: name, artist: artist,
+                                album: album, durationMS: durationMS,
+                                platform: platform, handle: id)
+                if let stream = try? await LXScriptResolver.resolve(
+                    song: song, token: token) {
+                    return stream
+                }
+                guard !name.isEmpty, config.isEnabled("cross") else {
+                    throw error
+                }
+                return try await crossResolve(
+                    name: name, artist: artist,
+                    durationMS: durationMS, token: token,
+                    album: album, imported: imported,
+                    excludeLine: line, excludeHandle: id)
+            }
+        }
         if !nativeOnly, !name.isEmpty, config.isEnabled("cross") {
             if token == "master" {
                 // A same-song backup landing first is held
@@ -2523,20 +2593,7 @@ struct NativeSourceProvider {
                     title: title, album: album) == wantMarkers,
                 diffMS: diff,
                 tier1MS: tier1MS, tier2MS: tier2MS, tier3MS: tier3MS)
-            else {
-                // Artist unknown on our side: exact title,
-                // same version words and a close length may
-                // still play as the weakest tier, but it is
-                // never cached as an identity (below).
-                if wantNames.isEmpty,
-                   sameRecordingTitle(candidate: title, want: name, artist: artist),
-                   candidateMarkerSet(title: title, album: album)
-                       == wantMarkers,
-                   let diff, diff <= tier2MS {
-                    return (3, diff)
-                }
-                return nil
-            }
+            else { return nil }
             return (earned, diff ?? 999_999)
         }
         func excluded(_ line: NativeLine, _ handle: String) -> Bool {
@@ -3037,7 +3094,7 @@ struct NativeSourceProvider {
                         title: candidate.name,
                         album: candidate.album) == wantMarkers
                 else { continue }
-                if !wantArtists.isEmpty,
+                if wantArtists.isEmpty ||
                    !primaryArtistMatches(
                     wantPrimary: primaryArtistNames(artist),
                     wantAll: wantArtists,
@@ -3051,7 +3108,7 @@ struct NativeSourceProvider {
                 if diff > tier3MS { continue }
                 // Beyond the closest tier the credited sets
                 // must be equal, same rule as the first wave.
-                if diff > tier1MSForCache, !wantArtists.isEmpty,
+                if diff > tier1MSForCache,
                    !artistSetMatches(
                     wantArtist: artist,
                     candidateNames: [candidate.artist]) {
@@ -3634,7 +3691,7 @@ struct NativeSourceProvider {
             candidateNames: [candidate.artist])
         if artistAgrees {
             score += 40
-        } else if !wantArtists.isEmpty {
+        } else {
             // Exact title alone is not the same recording:
             // a different artist with the same title and a
             // close length used to pass on title+duration.

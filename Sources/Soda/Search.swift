@@ -254,7 +254,7 @@ enum SearchService {
                     let exhausted = result.rawCount < pageSize ||
                         (result.total > 0 && fetched >= result.total)
                     nextPages[name] = exhausted ? -1 : page + 1
-                    if !result.songs.isEmpty { groups.append(result.songs); onPartial?(merge(groups)) }
+                    if !result.songs.isEmpty { groups.append(result.songs); onPartial?(merge(groups, keyword: keyword)) }
                 } else {
                     failed.append(name)
                     if let failureLabel { failureLabels.append(failureLabel) }
@@ -269,7 +269,7 @@ enum SearchService {
             return SearchPage(songs: [], failedPlatforms: [],
                               hasMore: false, nextPages: [:])
         }
-        let out = merge(groups)
+        let out = merge(groups, keyword: keyword)
         if firstPage, failed.isEmpty, !out.isEmpty {
             cacheLock.lock()
             cache[keyword.lowercased()] = (Date(), out)
@@ -310,27 +310,69 @@ enum SearchService {
             .filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
-    /// QQ songs first, then NetEase, then KuGou, each platform keeping
-    /// its own relevance order. Groups arrive in finish order, so sort
-    /// by platform priority before concatenating; a partial result that
-    /// gains the QQ group later moves QQ to the top.
-    private static func merge(_ groups: [[Song]]) -> [Song] {
-        func priority(_ group: [Song]) -> Int {
-            let order = NativeSourceConfig.current.list(
-                "searchOrder", ["tx", "wy", "kg"])
-            let key: String
-            switch group.first?.platform {
-            case .qq: key = "tx"
-            case .netease: key = "wy"
-            default: key = "kg"
+    /// Aggregated ranking: every line answers in parallel
+    /// and partial lists stream in, then one shared score
+    /// orders the whole set instead of concatenating line
+    /// by line. Exact title and lead artist dominate; the
+    /// same recording from several lines keeps every entry
+    /// (the page folds them under one card), only true
+    /// duplicates of one catalog entry are dropped.
+    static func aggregateScore(_ song: Song, keyword: String) -> Int {
+        let key = NativeSourceProvider.normalizedIdentityTitle(keyword)
+        let title = NativeSourceProvider.normalizedIdentityTitle(song.name)
+        let artist = NativeSourceProvider.normalizedIdentityTitle(song.artist)
+        var score = 0
+        if !key.isEmpty {
+            if title == key { score += 40 }
+            else if title.hasPrefix(key) { score += 28 }
+            else if title.contains(key) { score += 18 }
+            if artist == key { score += 30 }
+            else if artist.contains(key) { score += 16 }
+            let parts = keyword.split(separator: " ")
+                .map { NativeSourceProvider.normalizedIdentityTitle(String($0)) }
+                .filter { !$0.isEmpty }
+            if parts.count > 1 {
+                if parts.contains(title) { score += 20 }
+                if parts.contains(where: { artist.contains($0) }) {
+                    score += 14
+                }
             }
-            return order.firstIndex(of: key) ?? order.count
         }
-        var seen = Set<String>(); var out: [Song] = []
-        for group in groups.sorted(by: { priority($0) < priority($1) }) {
-            for song in group where seen.insert(song.id).inserted { out.append(song) }
+        if song.cover != nil { score += 2 }
+        if song.durationMS > 0 { score += 2 }
+        return score
+    }
+
+    /// Identity key for folding the same recording from
+    /// several lines under one card. Version words stay in
+    /// the key, so a live take never folds into the studio
+    /// recording, and an unknown length never folds.
+    static func foldKey(_ song: Song) -> String {
+        let lead = NativeSourceProvider.splitArtists(song.artist).first ?? ""
+        let markers = NativeSourceProvider.versionMarkerSet(song.name)
+            .sorted().joined(separator: ",")
+        let bucket = song.durationMS > 0
+            ? String((song.durationMS + 1500) / 3000) : "?"
+        return [NativeSourceProvider.normalizedIdentityTitle(song.name),
+                NativeSourceProvider.normalizedIdentityTitle(lead),
+                markers, bucket].joined(separator: "|")
+    }
+
+    private static func merge(_ groups: [[Song]],
+                              keyword: String) -> [Song] {
+        var seen = Set<String>()
+        var scored: [(index: Int, score: Int, song: Song)] = []
+        var index = 0
+        for group in groups {
+            for song in group where seen.insert(song.id).inserted {
+                scored.append((index, aggregateScore(song, keyword: keyword), song))
+                index += 1
+            }
         }
-        return out
+        return scored.sorted {
+            $0.score != $1.score ? $0.score > $1.score
+                : $0.index < $1.index
+        }.map { $0.song }
     }
 
     static func netease(_ keyword: String, page: Int = 0) async throws -> [Song] {
@@ -665,12 +707,11 @@ enum SearchService {
               NativeSourceProvider.versionMarkerSet(candidate.name)
                 == NativeSourceProvider.versionMarkerSet(title)
         else { return nil }
-        if let artist {
-            guard primaryArtistAgrees(
+        guard let artist, !artist.isEmpty,
+              primaryArtistAgrees(
                 wantArtist: artist,
                 candidateArtist: candidate.artist) else { return nil }
-        }
-        guard let wantDurationMS else { return 0 }
+        guard let wantDurationMS else { return nil }
         guard wantDurationMS > 0, candidate.durationMS > 0 else {
             return nil
         }
@@ -701,14 +742,7 @@ enum SearchService {
                 return (entry.offset, entry.element, diff)
             }
             guard !verified.isEmpty else { continue }
-            if reading.artist == nil {
-                let leads = Set(verified.map {
-                    NativeSourceProvider.normalizedIdentityTitle(
-                        NativeSourceProvider
-                            .splitArtists($0.song.artist).first ?? "")
-                }.filter { !$0.isEmpty })
-                guard leads.count == 1 else { return nil }
-            }
+            if reading.artist == nil { return nil }
             let lengths = verified.map { $0.song.durationMS }
                 .filter { $0 > 0 }.sorted()
             let median = lengths.isEmpty ? 0 : lengths[lengths.count / 2]

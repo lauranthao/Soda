@@ -2388,4 +2388,40 @@ final class Build194Tests: XCTestCase {
             sodaHumanMessage(system, fallback: "网络好像断了，稍后再试"),
             "网络好像断了，稍后再试")
     }
+
+    func testMatchRuleVersionBumped() {
+        XCTAssertEqual(StreamCache.matchRuleVersion, 2)
+    }
+
+    func testAggregateScoreExactTitleWins() {
+        let exact = Song(name: "晴天", artist: "周杰伦",
+                         durationMS: 269000, platform: .netease,
+                         handle: "1")
+        let other = Song(name: "晴天娃娃", artist: "某人",
+                         durationMS: 200000, platform: .qq,
+                         handle: "2")
+        XCTAssertGreaterThan(
+            SearchService.aggregateScore(exact, keyword: "晴天"),
+            SearchService.aggregateScore(other, keyword: "晴天"))
+    }
+
+    func testFoldKeySeparatesLiveVersion() {
+        let studio = Song(name: "歌", artist: "歌手",
+                          durationMS: 200000, platform: .netease,
+                          handle: "1")
+        let live = Song(name: "歌 (Live)", artist: "歌手",
+                        durationMS: 200000, platform: .qq,
+                        handle: "2")
+        XCTAssertNotEqual(SearchService.foldKey(studio),
+                          SearchService.foldKey(live))
+    }
+
+    func testScriptAddressRefusesPrivateHosts() {
+        XCTAssertNil(LXScriptFiles.publicHTTPS("https://127.0.0.1/a.js"))
+        XCTAssertNil(LXScriptFiles.publicHTTPS("https://192.168.1.1/a.js"))
+        XCTAssertNotNil(LXScriptFiles.publicHTTPS("https://example.com/a.js"))
+        XCTAssertEqual(
+            LXScriptFiles.publicHTTPS("http://example.com/a.js")?.scheme,
+            "https")
+    }
 }

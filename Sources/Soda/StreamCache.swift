@@ -23,7 +23,7 @@ enum StreamCache {
     /// bytes gathered under older rules are then no longer
     /// trusted for direct playback and are re-resolved under
     /// the current rules instead of replayed as-is.
-    static let matchRuleVersion = 1
+    static let matchRuleVersion = 2
 
     /// Who a cache entry claims to be. A complete file is only
     /// played straight from disk when every field still matches

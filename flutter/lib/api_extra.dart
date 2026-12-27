@@ -1245,6 +1245,7 @@ class ApiExtra {
           !gotMarkers.containsAll(wantMarkers)) {
         continue;
       }
+      if (artist.isEmpty) continue;
       var score = 4;
       if (artist.isNotEmpty) {
         // Lead artist must be on both sides.
