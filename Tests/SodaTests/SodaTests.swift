@@ -1087,6 +1087,32 @@ final class DataMigrationRecoveryTests: XCTestCase {
 // MARK: - Playback P0: start gate and seek completion
 
 final class StartGateTests: XCTestCase {
+    func testPlaybackQueueAddsMissingSelectedTrackAtFront() {
+        let selected = Song(name: "Selected", artist: "Artist",
+                            platform: .netease, handle: "selected")
+        let next = Song(name: "Next", artist: "Artist",
+                        platform: .netease, handle: "next")
+        let queue = PlaybackQueue.includingCurrent(selected, in: [next])
+        XCTAssertEqual(queue.map(\.id), [selected.id, next.id])
+        XCTAssertEqual(queue.firstIndex(where: { $0.id == selected.id }), 0)
+    }
+
+    func testPlaybackQueueDoesNotDuplicateSelectedTrack() {
+        let selected = Song(name: "Selected", artist: "Artist",
+                            platform: .netease, handle: "selected")
+        let next = Song(name: "Next", artist: "Artist",
+                        platform: .netease, handle: "next")
+        let queue = PlaybackQueue.includingCurrent(selected, in: [selected, next])
+        XCTAssertEqual(queue.map(\.id), [selected.id, next.id])
+    }
+
+    func testPlaybackQueueHandlesEmptyInput() {
+        let selected = Song(name: "Selected", artist: "Artist",
+                            platform: .netease, handle: "selected")
+        XCTAssertEqual(PlaybackQueue.includingCurrent(selected, in: []).map(\.id),
+                       [selected.id])
+    }
+
     func testCurrentStartApplies() {
         XCTAssertTrue(StartGate.isCurrent(
             generation: 3, currentGeneration: 3,
