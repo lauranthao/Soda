@@ -29,6 +29,15 @@ enum StartGate {
     }
 }
 
+/// Keeps the selected track inside the active queue context. Views can pass a
+/// filtered or stale result list; playback must still have a valid current
+/// index so next/previous, queue display and playback restoration agree.
+enum PlaybackQueue {
+    static func includingCurrent(_ song: Song, in songs: [Song]) -> [Song] {
+        songs.contains(where: { $0.id == song.id }) ? songs : [song] + songs
+    }
+}
+
 /// One-shot completion box for a seek continuation. The seek
 /// callback, a timeout, and task cancellation race to resume;
 /// exactly the first one wins and the rest are ignored, so the
@@ -1186,7 +1195,7 @@ final class Player: ObservableObject {
     }
 
     func play(_ song: Song, in list: [Song], source: String = "player") {
-        queue = list.isEmpty ? [song] : list
+        queue = PlaybackQueue.includingCurrent(song, in: list)
         playbackContext = SodaPlaybackContext(
             source: source, queueCount: queue.count,
             index: queue.firstIndex { $0.id == song.id } ?? -1,
@@ -1264,7 +1273,7 @@ final class Player: ObservableObject {
     func switchSource(_ target: Song? = nil, in list: [Song]? = nil) {
         guard let song = target ?? current, song.localFile == nil else { return }
         if let list, !list.isEmpty {
-            queue = list
+            queue = PlaybackQueue.includingCurrent(song, in: list)
             plannedNextID = nil
         }
         let sameSong = song.id == current?.id
