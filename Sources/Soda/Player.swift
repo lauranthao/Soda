@@ -74,6 +74,77 @@ final class SeekContinuationBox: @unchecked Sendable {
     }
 }
 
+/// A real timeout race for EQ track discovery. Unlike a task
+/// group, this gate resumes the caller immediately on timeout
+/// and cancels the unstructured attach task without waiting for
+/// AVAsset.loadTracks to finish.
+private final class EQAttachRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var attachTask: Task<Void, Never>?
+    private var timeoutTask: Task<Void, Never>?
+    private var finished = false
+    private var timeoutWon = false
+
+    var didTimeout: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return timeoutWon
+    }
+
+    func install(_ continuation: CheckedContinuation<Bool, Never>) {
+        lock.lock()
+        if finished {
+            let timedOut = timeoutWon
+            lock.unlock()
+            continuation.resume(returning: !timedOut)
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func setAttachTask(_ task: Task<Void, Never>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            task.cancel()
+        } else {
+            attachTask = task
+            lock.unlock()
+        }
+    }
+
+    func setTimeoutTask(_ task: Task<Void, Never>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            task.cancel()
+        } else {
+            timeoutTask = task
+            lock.unlock()
+        }
+    }
+
+    func finish(attached: Bool, timedOut: Bool) {
+        lock.lock()
+        guard !finished else {
+            lock.unlock()
+            return
+        }
+        finished = true
+        timeoutWon = timedOut
+        let waiting = continuation
+        continuation = nil
+        let cancel = timedOut ? attachTask : timeoutTask
+        attachTask = nil
+        timeoutTask = nil
+        lock.unlock()
+        cancel?.cancel()
+        waiting?.resume(returning: attached)
+    }
+}
+
 @MainActor
 final class Player: ObservableObject {
     let clock = PlaybackClock()
@@ -1898,13 +1969,11 @@ final class Player: ObservableObject {
             box.resume(returning: false)
         }
     }
-    private func applyEQ(to item: AVPlayerItem) async {
-        // Always attach the tap, even when off (unity gains):
-        // switching presets mid-song then only moves gain
-        // targets inside the running tap. Attaching or
-        // detaching an audioMix mid-playback rebuilds the
-        // audio chain and gaps the sound.
+    private func applyEQ(to item: AVPlayerItem) async -> Bool {
+        // Attach before install only. A late audioMix mutation
+        // can rebuild the render chain and strand a ready item.
         await AudioEQ.attach(to: item, state: eqState)
+        return item.audioMix != nil
     }
     /// EQ before install, capped: attaching an audioMix
     /// mid-playback rebuilds the audio chain and can leave
@@ -1913,16 +1982,29 @@ final class Player: ObservableObject {
     /// attach late; sound first, EQ only when it is ready
     /// before the first sound.
     private func applyEQBeforeInstall(to item: AVPlayerItem) async {
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { @MainActor [weak self] in
-                guard let self else { return }
-                await self.applyEQ(to: item)
+        let gate = EQAttachRace()
+        let attached = await withCheckedContinuation { continuation in
+            gate.install(continuation)
+            let attachTask = Task { @MainActor [weak self] in
+                guard let self else {
+                    gate.finish(attached: false, timedOut: false)
+                    return
+                }
+                let result = await self.applyEQ(to: item)
+                gate.finish(attached: result, timedOut: false)
             }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 400_000_000)
+            gate.setAttachTask(attachTask)
+            let timeoutTask = Task {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                guard !Task.isCancelled else { return }
+                gate.finish(attached: false, timedOut: true)
             }
-            await group.next()
-            group.cancelAll()
+            gate.setTimeoutTask(timeoutTask)
+        }
+        if !attached, gate.didTimeout {
+            SodaDiagnostics.shared.record(
+                category: "播放耗时",
+                message: "EQ 音轨准备超过 200ms，跳过本曲 EQ 挂载以优先出声")
         }
     }
     /// Bind observers to one item of one start generation.
@@ -2617,7 +2699,7 @@ final class Player: ObservableObject {
                     for: nextSong, actualTier: actual,
                     kbps: stream.kbps))
             let item = made.item
-            await applyEQ(to: item)
+            await applyEQBeforeInstall(to: item)
             guard !Task.isCancelled, prepareTaskID == taskID,
                   preparedNextID == nextSong.id,
                   current?.id != nextSong.id else {
