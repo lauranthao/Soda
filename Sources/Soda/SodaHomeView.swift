@@ -35,10 +35,10 @@ struct SodaHomeView: View {
         SodaLayout.inset(forContainerWidth: width)
     }
     private func featuredCardWidth(_ width: CGFloat) -> CGFloat {
-        min(340, max(200, min(width * 0.67, width - inset(width) * 2)))
+        min(352, max(208, min(width * 0.70, width - inset(width) * 2)))
     }
     private func shelfCardWidth(_ width: CGFloat) -> CGFloat {
-        min(176, max(124, width * 0.36))
+        min(184, max(128, width * 0.37))
     }
     private func artistDiameter(_ width: CGFloat) -> CGFloat {
         min(144, max(100, width * 0.29))
@@ -49,7 +49,7 @@ struct SodaHomeView: View {
             GeometryReader { geo in
                 let width = geo.size.width
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: SodaSpacing.xxxl) {
+                    LazyVStack(alignment: .leading, spacing: 30) {
                         SodaPageHeader(title: "主页",
                                        subtitle: "从最近播放开始，也可以探索新的声音与灵感。")
                             .padding(.horizontal, inset(width))
@@ -163,7 +163,7 @@ struct SodaHomeView: View {
         // sizes so the three text lines never clip against
         // the card edge or crowd each other out.
         let cardWidth = featuredCardWidth(containerWidth)
-        let cardHeight = cardWidth * 332 / 260
+        let cardHeight = cardWidth * 1.24
             + (dynamicTypeSize.isAccessibilitySize ? 56 : 0)
         return ZStack(alignment: .bottomLeading) {
             CoverImage(cover: item.cover, large: true)
@@ -199,7 +199,7 @@ struct SodaHomeView: View {
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
             .strokeBorder(.white.opacity(0.14),
                           lineWidth: SodaElevation.hairline))
-        .shadow(color: .black.opacity(0.18), radius: 20, y: 10)
+        .shadow(color: .black.opacity(0.16), radius: 24, y: 12)
         .contentShape(Rectangle())
     }
 
