@@ -1233,11 +1233,14 @@ class ApiExtra {
       title = line.substring(0, dash).trim();
       artist = line.substring(dash + 3).trim();
     }
-    Song? best;
-    var bestScore = -1;
+    if (artist.isEmpty) return null;
+    // Exact title, identical version markers and the full
+    // credited set equal; a lead-only agreement let a duet
+    // stand in for the solo take.
+    final wantNames =
+        Api.splitArtists(artist).map(_norm).where((e) => e.isNotEmpty).toSet();
+    final verified = <Song>[];
     for (final song in found) {
-      // Exact title and identical version markers only;
-      // a contained title is a different song.
       if (_norm(song.name) != _norm(title)) continue;
       final gotMarkers = Api.versionMarkers(song.name);
       final wantMarkers = Api.versionMarkers(title);
@@ -1245,30 +1248,29 @@ class ApiExtra {
           !gotMarkers.containsAll(wantMarkers)) {
         continue;
       }
-      if (artist.isEmpty) continue;
-      var score = 4;
-      if (artist.isNotEmpty) {
-        // Lead artist must be on both sides.
-        final wantNames =
-            Api.splitArtists(artist).map(_norm).where((e) => e.isNotEmpty).toList();
-        final gotNames = Api.splitArtists(song.artist)
-            .map(_norm)
-            .where((e) => e.isNotEmpty)
-            .toList();
-        if (wantNames.isEmpty ||
-            gotNames.isEmpty ||
-            !wantNames.contains(gotNames.first) ||
-            !gotNames.contains(wantNames.first)) {
-          continue;
-        }
-        score += 3;
+      final gotNames = Api.splitArtists(song.artist)
+          .map(_norm)
+          .where((e) => e.isNotEmpty)
+          .toSet();
+      if (wantNames.isEmpty ||
+          gotNames.length != wantNames.length ||
+          !gotNames.containsAll(wantNames)) {
+        continue;
       }
-      if (score > bestScore) {
-        bestScore = score;
-        best = song;
-      }
+      verified.add(song);
     }
-    return bestScore >= 4 ? best : null;
+    if (verified.isEmpty) return null;
+    // The line states no length, so the verified set must
+    // agree on one cut: every length known, spread within
+    // three seconds, or the line stays unmatched.
+    final lengths = verified.map((e) => e.durationMS).toList()..sort();
+    if (lengths.first <= 0 || lengths.last - lengths.first > 3000) {
+      return null;
+    }
+    final median = lengths[lengths.length ~/ 2];
+    verified.sort((a, b) =>
+        (a.durationMS - median).abs().compareTo((b.durationMS - median).abs()));
+    return verified.first;
   }
 
   // ------------------------- config / update ----------------------------

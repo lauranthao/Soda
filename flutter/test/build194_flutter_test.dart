@@ -166,10 +166,10 @@ void main() {
       expect(Api.parserHosts(), ['music.example.org']);
       expect(Api.configTimeout('parser', 6), const Duration(seconds: 9));
       expect(Api.configTimeout('mirror', 3), const Duration(seconds: 15));
-      // Published 5/8/18 may only tighten to the 3/5/10 ceilings.
-      expect(Api.matchTolerancesMS(), (3000, 5000, 10000));
-      Api.lineConfig = {'matchTier1Seconds': 2};
-      expect(Api.matchTolerancesMS(), (2000, 5000, 10000));
+      // Published 5/8/18 may only tighten to the 2/3/3 ceilings.
+      expect(Api.matchTolerancesMS(), (2000, 3000, 3000));
+      Api.lineConfig = {'matchTier1Seconds': 1};
+      expect(Api.matchTolerancesMS(), (1000, 3000, 3000));
     });
 
     test('all search lines off reports failure without network', () async {
@@ -194,10 +194,9 @@ void main() {
 
   group('matching tightening', () {
     final want = cand('屋顶', '周杰伦', 319000);
-    test('empty wanted artist demotes to weakest tier inside 5 s', () {
+    test('empty wanted artist earns no tier', () {
       final noArtist = cand('屋顶', '', 319000);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 319000), noArtist), 3);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 325000), noArtist), isNull);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 319000), noArtist), isNull);
     });
 
     test('traditional and simplified filings meet', () {

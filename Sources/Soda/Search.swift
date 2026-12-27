@@ -356,7 +356,7 @@ enum SearchService {
     private static var foldKeyCache: [String: String] = [:]
     private static let foldKeyLock = NSLock()
     static func foldKey(_ song: Song) -> String {
-        let cacheID = song.id + "|" + song.artist + "|"
+        let cacheID = song.id + "|" + song.name + "|" + song.artist + "|"
             + song.album + "|" + String(song.durationMS)
         foldKeyLock.lock()
         if let hit = foldKeyCache[cacheID] {
@@ -383,7 +383,7 @@ enum SearchService {
         let markers = NativeSourceProvider.candidateMarkerSet(
             title: song.name, album: song.album)
             .sorted().joined(separator: ",")
-        let bucket = String((song.durationMS + 1500) / 3000)
+        let bucket = String((song.durationMS + 500) / 1000)
         // Length-prefixed fields: a title or artist carrying
         // the separator can never shift a field boundary and
         // fold into a different recording.
@@ -760,19 +760,29 @@ enum SearchService {
     /// unknown candidate length fails.
     private static func strictSameSongDiff(
         candidate: Song, title: String, artist: String?,
-        wantDurationMS: Int?, toleranceMS: Int
+        wantDurationMS: Int?, toleranceMS: Int,
+        allowUnknownLength: Bool = false
     ) -> Int? {
         guard NativeSourceProvider.sameRecordingTitle(
                 candidate: candidate.name, want: title,
                 artist: artist ?? ""),
-              NativeSourceProvider.versionMarkerSet(candidate.name)
+              NativeSourceProvider.candidateMarkerSet(
+                title: candidate.name, album: candidate.album)
                 == NativeSourceProvider.versionMarkerSet(title)
         else { return nil }
+        // The full credited set must be equal: a lead-only
+        // agreement let a duet stand in for the solo take.
         guard let artist, !artist.isEmpty,
-              primaryArtistAgrees(
+              NativeSourceProvider.artistSetMatches(
                 wantArtist: artist,
-                candidateArtist: candidate.artist) else { return nil }
-        guard let wantDurationMS else { return 0 }
+                candidateNames: [candidate.artist]) else { return nil }
+        // Unknown length is no match for playback. Text
+        // import alone may pass allowUnknownLength, and
+        // then only when every verified candidate agrees
+        // on one length cluster (checked by the caller).
+        guard let wantDurationMS else {
+            return allowUnknownLength ? 0 : nil
+        }
         guard wantDurationMS > 0, candidate.durationMS > 0 else {
             return nil
         }
@@ -799,13 +809,24 @@ enum SearchService {
                     candidate: entry.element, title: reading.title,
                     artist: reading.artist,
                     wantDurationMS: reading.durationMS,
-                    toleranceMS: toleranceMS) else { return nil }
+                    toleranceMS: toleranceMS,
+                    allowUnknownLength: reading.durationMS == nil)
+                else { return nil }
                 return (entry.offset, entry.element, diff)
             }
             guard !verified.isEmpty else { continue }
             if reading.artist == nil { return nil }
             let lengths = verified.map { $0.song.durationMS }
                 .filter { $0 > 0 }.sorted()
+            // No stated length: the verified set must agree
+            // on one cut (spread within three seconds) and
+            // every candidate must carry a length, or the
+            // line is ambiguous and stays unmatched.
+            if reading.durationMS == nil {
+                guard lengths.count == verified.count,
+                      let lo = lengths.first, let hi = lengths.last,
+                      hi - lo <= 3_000 else { return nil }
+            }
             let median = lengths.isEmpty ? 0 : lengths[lengths.count / 2]
             return verified.min { lhs, rhs in
                 func rank(_ entry: (index: Int, song: Song, diff: Int))

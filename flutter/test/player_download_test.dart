@@ -402,13 +402,13 @@ void main() {
       // The old 18 s window is gone: 15 s apart is a
       // different cut now, 10 s is the tier 3 ceiling.
       expect(Api.sameRecording(cand('屋顶', '周杰伦', 334000), want), isFalse);
-      expect(Api.sameRecording(cand('屋顶', '周杰伦', 329000), want), isTrue);
+      expect(Api.sameRecording(cand('屋顶', '周杰伦', 329000), want), isFalse);
       // "Alive" is not a live take.
       expect(Api.versionMarkers('Alive'), isEmpty);
       expect(Api.versionMarkers('Alive (Live)'), {'live'});
     });
 
-    test('match tiers are 3 / 5 / 10 seconds, unknown earns none', () {
+    test('match tiers are 2 / 3 / 3 seconds, unknown earns none', () {
       final want = Song(
         name: '屋顶',
         artist: '周杰伦',
@@ -417,12 +417,13 @@ void main() {
         handle: '1',
       );
       expect(Api.matchTier(cand('屋顶', '周杰伦', 319000), want), 1);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 322000), want), 1);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 322001), want), 2);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 324000), want), 2);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 324001), want), 3);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 329000), want), 3);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 329001), want), isNull);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 321000), want), 1);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 321001), want), 2);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 322000), want), 2);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 322001), want), isNull);
+      // A duet never stands in for the solo take.
+      expect(Api.matchTier(cand('屋顶', '周杰伦 / 温岚', 319000), want),
+          isNull);
       // Unknown length on either side: no tier, no match.
       expect(Api.matchTier(cand('屋顶', '周杰伦', 0), want), isNull);
       expect(Api.sameRecording(cand('屋顶', '周杰伦', 0), want), isFalse);

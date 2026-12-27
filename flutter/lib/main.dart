@@ -39,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 211;
+const sodaBuild = 212;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -500,7 +500,7 @@ class Api {
   }
 
   /// Match tolerances: config may only tighten the built-in
-  /// 3 / 5 / 10 s ceilings, never widen them.
+  /// 2 / 3 / 3 s ceilings, never widen them.
   @visibleForTesting
   static (int, int, int) matchTolerancesMS() {
     int cap(String name, int ceiling) {
@@ -511,9 +511,9 @@ class Api {
       return ceiling;
     }
 
-    final t1 = cap('matchTier1Seconds', 3000);
-    final t2 = max(t1, cap('matchTier2Seconds', 5000));
-    final t3 = max(t2, cap('matchTier3Seconds', 10000));
+    final t1 = cap('matchTier1Seconds', 2000);
+    final t2 = max(t1, cap('matchTier2Seconds', 3000));
+    final t3 = max(t2, cap('matchTier3Seconds', 3000));
     return (t1, t2, t3);
   }
 
@@ -1989,6 +1989,17 @@ class Api {
       if (word('8d')) '8d',
       if (lowered.contains('剪辑版')) 'edit',
       if (lowered.contains('节选')) 'clip',
+      if (word('remaster') ||
+          word('remastered') ||
+          lowered.contains('重制') ||
+          lowered.contains('复刻'))
+        'remaster',
+      if (lowered.contains("'s version") ||
+          lowered.contains('’s version'))
+        'rerecorded',
+      if (word('deluxe') || lowered.contains('豪华版')) 'deluxe',
+      if (word('anniversary') || lowered.contains('周年版')) 'anniversary',
+      if (lowered.contains('加曲') || word('bonus track')) 'bonus-track',
     };
   }
 
@@ -2182,43 +2193,39 @@ class Api {
         normalizeTitle(_cleanTitle(want.name, want.artist))) {
       return null;
     }
-    final a = versionMarkers(candidate.name);
-    final b = versionMarkers(want.name);
+    // Version markers from title and album together: a
+    // live album files its tracks without a live tag.
+    Set<String> markersOf(Song song) => {
+          ...versionMarkers(song.name),
+          ...versionMarkers(song.album).difference(
+              {'主题曲', '插曲', '片尾曲', '片头曲', '推广曲', '宣传曲', 'explicit', 'clean-version', 'remaster', 'deluxe', 'anniversary', 'bonus-track'}),
+        };
+    final a = markersOf(candidate);
+    final b = markersOf(want);
     if (a.length != b.length || !a.containsAll(b)) return null;
-    // The lead singer must meet on both sides: each side's
-    // first credited name has to appear in the other side's
-    // credits. A duet filed in the other order still meets,
-    // and "A feat. B" meets a plain "A"; but a candidate
-    // credited only to the featured singer never stands in
-    // for the lead. No artist on the wanted side is no
-    // evidence either way and does not block on its own.
-    final wantCredits = splitArtists(want.artist);
-    final gotCredits = splitArtists(candidate.artist);
-    final wantAll = wantCredits.expand(_expandedName).toSet();
-    final gotAll = gotCredits.expand(_expandedName).toSet();
+    // The full credited set must be equal (aliases fold to
+    // one spelling): a lead-only agreement let a duet stand
+    // in for the solo take. No artist is no evidence.
+    Set<String> canonicalSet(String artist) {
+      final aliases = _mergedAliases;
+      final out = <String>{};
+      for (final name in splitArtists(artist)) {
+        final alias = aliases[name.trim().toLowerCase()];
+        out.add(normalizeTitle(alias ?? name));
+      }
+      return out.where((e) => e.isNotEmpty).toSet();
+    }
+
+    final wantSet = canonicalSet(want.artist);
+    final gotSet = canonicalSet(candidate.artist);
+    if (wantSet.isEmpty ||
+        gotSet.length != wantSet.length ||
+        !gotSet.containsAll(wantSet)) {
+      return null;
+    }
     final (t1, t2, t3) = matchTolerancesMS();
     if (want.durationMS <= 0 || candidate.durationMS <= 0) return null;
     final diff = (candidate.durationMS - want.durationMS).abs();
-    if (wantAll.isEmpty) {
-      // No artist on the wanted side is no evidence: exact
-      // title and version words with a close length may
-      // still play, but only as the weakest tier and only
-      // inside the tier-2 window.
-      return diff <= t2 ? 3 : null;
-    }
-    // Lead singer must meet on both sides, aliases and
-    // script variants included: each side's first credited
-    // name (or its alias) has to appear in the other side's
-    // credits.
-    final wantLead = _expandedName(wantCredits.first).toSet();
-    final gotLead = gotCredits.isEmpty
-        ? const <String>{}
-        : _expandedName(gotCredits.first).toSet();
-    if (gotAll.isEmpty ||
-        gotLead.intersection(wantAll).isEmpty ||
-        wantLead.intersection(gotAll).isEmpty) {
-      return null;
-    }
     if (diff <= t1) return 1;
     if (diff <= t2) return 2;
     if (diff <= t3) return 3;
@@ -2310,8 +2317,7 @@ class Api {
       // Other lines: same-song lookup on line one, tight match only.
       final found = await _netease('${song.name} ${song.artist}');
       for (final candidate in found) {
-        if (candidate.name == song.name &&
-            (candidate.durationMS - song.durationMS).abs() <= 5000) {
+        if (matchTier(candidate, song) != null) {
           return await _wyLyrics(candidate.handle);
         }
       }

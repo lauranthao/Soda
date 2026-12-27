@@ -102,13 +102,13 @@ enum LineConfigSignature {
 /// the first update check.
 struct NativeSourceConfig: Codable, Sendable {
     var version: Int = 12
-    var matchTier1Seconds: Int = 3
-    var matchTier2Seconds: Int = 5
+    var matchTier1Seconds: Int = 2
+    var matchTier2Seconds: Int = 3
     /// Third match tier: exact title + exact artist + same
     /// version words may differ in length by this much.
     /// Tightened from 18 s: that window let different cuts
     /// and edits through as the same recording.
-    var matchTier3Seconds: Int = 10
+    var matchTier3Seconds: Int = 3
     /// Hard ceiling for one whole resolve, all lines and
     /// hedges included, so a dead route can never leave the
     /// listener waiting through serial timeouts.
@@ -384,9 +384,9 @@ struct NativeSourceConfig: Codable, Sendable {
         // Published configuration may only tighten the
         // match windows, never loosen them past the
         // built-in ceilings.
-        copy.matchTier1Seconds = min(3, max(0, matchTier1Seconds))
-        copy.matchTier2Seconds = min(5, max(copy.matchTier1Seconds, matchTier2Seconds))
-        copy.matchTier3Seconds = min(10, max(copy.matchTier2Seconds, matchTier3Seconds))
+        copy.matchTier1Seconds = min(2, max(0, matchTier1Seconds))
+        copy.matchTier2Seconds = min(3, max(copy.matchTier1Seconds, matchTier2Seconds))
+        copy.matchTier3Seconds = min(3, max(copy.matchTier2Seconds, matchTier3Seconds))
         copy.resolveBudgetMS = min(12_000, max(3_000, resolveBudgetMS))
         // Artist agreement has no configuration switch:
         // it is never loosened by a published value.
@@ -861,7 +861,11 @@ struct NativeSourceProvider {
         target: Target, token: String, song: Song
     ) -> String {
         [target.line?.rawValue ?? "cross", target.id ?? "", token,
-         song.name, song.artist, String(song.durationMS / 1000)]
+         song.name, song.artist, song.album,
+         versionMarkerSet(song.name)
+            .union(albumVersionMarkerSet(song.album))
+            .sorted().joined(separator: "+"),
+         String(song.durationMS)]
             .map { "\($0.count):\($0)" }
             .joined(separator: "|")
     }
@@ -2640,9 +2644,14 @@ struct NativeSourceProvider {
             // from an edit, so it never substitutes.
             return nil
         }
-        if artistAgrees, diffMS <= tier1MS { return 1 }
-        if artistExact, diffMS <= tier2MS { return 2 }
-        if artistExact, diffMS <= tier3MS { return 3 }
+        // The full credited set must be equal at every
+        // tier: a lead-only agreement let a duet stand in
+        // for the solo take (and the other way round).
+        _ = artistAgrees
+        guard artistExact else { return nil }
+        if diffMS <= tier1MS { return 1 }
+        if diffMS <= tier2MS { return 2 }
+        if diffMS <= tier3MS { return 3 }
         return nil
     }
 
@@ -2696,7 +2705,8 @@ struct NativeSourceProvider {
         }
         if imported {
             return try await importedResolve(
-                name: name, artist: artist, durationMS: durationMS, token: token)
+                name: name, artist: artist, durationMS: durationMS,
+                token: token, album: album)
         }
         let config = NativeSourceConfig.current
         let keyword = artist.isEmpty ? name : "\(name) \(artist)"
@@ -2944,7 +2954,7 @@ struct NativeSourceProvider {
                     0) * 1_000_000)
             return try await strictCatalogResolve(
                 name: name, artist: artist,
-                durationMS: durationMS, token: token,
+                durationMS: durationMS, token: token, album: album,
                 excludeLine: excludeLine, excludeHandle: excludeHandle)
         }
         return try await raceByMatchTier(waves, wantedToken: token)
@@ -3062,6 +3072,23 @@ struct NativeSourceProvider {
         if lowered.contains("改编") { markers.insert("rearranged") }
         if lowered.contains("重录") { markers.insert("rerecorded") }
         if lowered.contains("新版") { markers.insert("new-version") }
+        if word("remaster") || word("remastered")
+            || lowered.contains("重制") || lowered.contains("复刻") {
+            markers.insert("remaster")
+        }
+        if lowered.contains("'s version")
+            || lowered.contains("’s version") {
+            markers.insert("rerecorded")
+        }
+        if word("deluxe") || lowered.contains("豪华版") {
+            markers.insert("deluxe")
+        }
+        if word("anniversary") || lowered.contains("周年版") {
+            markers.insert("anniversary")
+        }
+        if lowered.contains("加曲") || word("bonus track") {
+            markers.insert("bonus-track")
+        }
         for wordText in ["钢琴版", "吉他版", "弦乐版", "合唱版",
                          "独唱版", "男女版", "女声版", "男声版",
                          "童声版", "抖音版", "变调", "升调", "降调"] {
@@ -3175,6 +3202,9 @@ struct NativeSourceProvider {
         let filingTags: Set<String> = [
             "主题曲", "插曲", "片尾曲", "片头曲", "推广曲",
             "宣传曲", "explicit", "clean-version",
+            // Album filing tags, not recording types: one
+            // catalog tags the reissue, another does not.
+            "remaster", "deluxe", "anniversary", "bonus-track",
         ]
         return versionMarkerSet(album).subtracting(filingTags)
     }
@@ -3206,6 +3236,7 @@ struct NativeSourceProvider {
     /// the video line is the last line.
     private static func strictCatalogResolve(
         name: String, artist: String, durationMS: Int, token: String,
+        album: String = "",
         excludeLine: NativeLine? = nil, excludeHandle: String? = nil
     ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
@@ -3224,8 +3255,8 @@ struct NativeSourceProvider {
         let wantArtists = expandedArtistNames(artist)
             .map(normalizedTitle).filter { !$0.isEmpty }
         let wantMarkers = versionMarkerSet(name)
+            .union(albumVersionMarkerSet(album))
         let tier3MS = config.matchTier3Seconds * 1000
-        let tier1MSForCache = config.matchTier1Seconds * 1000
         var errors: [Error] = []
         var tried = Set<String>()
         for keyword in keywords {
@@ -3250,10 +3281,9 @@ struct NativeSourceProvider {
                 else { continue }
                 let diff = abs(candidate.durationMS - durationMS)
                 if diff > tier3MS { continue }
-                // Beyond the closest tier the credited sets
-                // must be equal, same rule as the first wave.
-                if diff > tier1MSForCache,
-                   !artistSetMatches(
+                // The credited sets must be equal at any
+                // length gap, same rule as the first wave.
+                if !artistSetMatches(
                     wantArtist: artist,
                     candidateNames: [candidate.artist]) {
                     continue
@@ -3296,8 +3326,7 @@ struct NativeSourceProvider {
                         contentID: target.contentID,
                         name: entry.song.name, artist: entry.song.artist,
                         durationMS: entry.song.durationMS)
-                    stream.matchTier = entry.diff <= 3_000 ? 1
-                        : entry.diff <= 5_000 ? 2 : 3
+                    stream.matchTier = entry.diff <= 2_000 ? 1 : 2
                     // Learned only after the stream verified.
                     if !Task.isCancelled {
                         await IdentityCache.shared.remember(
@@ -3339,7 +3368,8 @@ struct NativeSourceProvider {
     /// title first, any credited artist agreeing, length close.
     /// The best few candidates race to a playable address.
     private static func importedResolve(
-        name: String, artist: String, durationMS: Int, token: String
+        name: String, artist: String, durationMS: Int, token: String,
+        album: String = ""
     ) async throws -> ResolvedStream {
         let cleanName = cleanedImportTitle(name, artist: artist)
         let artists = importArtists(artist)
@@ -3380,7 +3410,8 @@ struct NativeSourceProvider {
                 if let score = importScore(
                     candidate: song, cleanName: cleanName,
                     wantName: name,
-                    artists: artists, durationMS: durationMS) {
+                    artists: artists, durationMS: durationMS,
+                    wantAlbum: album) {
                     checked.append((song, score))
                 } else {
                     stale.append(song)
@@ -3431,7 +3462,8 @@ struct NativeSourceProvider {
                     guard let score = importScore(
                         candidate: song, cleanName: cleanName,
                         wantName: name,
-                        artists: artists, durationMS: durationMS)
+                        artists: artists, durationMS: durationMS,
+                    wantAlbum: album)
                     else { return nil }
                     return (song, score)
                 }
@@ -3582,17 +3614,16 @@ struct NativeSourceProvider {
                         text(item["duration"]) ?? "")
                 else { continue }
                 let diff = abs(length - durationMS)
-                if diff <= 3_000 { score += 30 }
-                else if diff <= 5_000 { score += 20 }
-                else if diff <= config.matchTier3Seconds * 1000 {
-                    score += 10
-                } else { continue }
+                if diff <= 1_000 { score += 30 }
+                else if diff <= 2_000 { score += 20 }
+                else if diff <= 3_000 { score += 10 }
+                else { continue }
                 if best == nil || score > (best?.score ?? 0) {
                     best = (bvid, score)
                 }
             }
         }
-        guard let best, best.score >= max(config.number("biliMinScore", 130), 130) else {
+        guard let best, best.score >= max(config.number("biliMinScore", 150), 150) else {
             throw miss("没有找到同一首歌", kind: .notFound)
         }
         let pageURL = try makeURL(
@@ -3806,7 +3837,8 @@ struct NativeSourceProvider {
     private static func importScore(
         candidate: Song, cleanName: String,
         wantName: String? = nil,
-        artists: [String], durationMS: Int
+        artists: [String], durationMS: Int,
+        wantAlbum: String = ""
     ) -> Int? {
         let wantTitle = normalizedTitle(cleanName)
         let gotTitle = normalizedTitle(cleanedImportTitle(candidate.name, artist: candidate.artist))
@@ -3822,6 +3854,7 @@ struct NativeSourceProvider {
         // include its album, so a live album take never
         // substitutes for the studio recording.
         let wantMarkers = versionMarkerSet(wantName ?? cleanName)
+            .union(albumVersionMarkerSet(wantAlbum))
         let gotMarkers = candidateMarkerSet(
             title: candidate.name, album: candidate.album)
         if wantMarkers != gotMarkers { return nil }
@@ -3839,7 +3872,10 @@ struct NativeSourceProvider {
         let artistAgrees = primaryArtistMatches(
             wantPrimary: wantPrimary, wantAll: wantArtists,
             candidateNames: [candidate.artist])
-        if artistAgrees {
+        if artistAgrees, !artists.isEmpty,
+           artistSetMatches(
+            wantArtist: artists.joined(separator: " / "),
+            candidateNames: [candidate.artist]) {
             score += 40
         } else {
             // Exact title alone is not the same recording:
@@ -3847,26 +3883,17 @@ struct NativeSourceProvider {
             // close length used to pass on title+duration.
             return nil
         }
-        // Known length within eight seconds is required;
+        // Known length within three seconds is required;
         // unknown or farther is a different cut.
         guard durationMS > 0, candidate.durationMS > 0 else {
             return nil
         }
         let diff = abs(candidate.durationMS - durationMS)
-        if diff <= 3_000 { score += 30 }
-        else if diff <= 5_000 { score += 20 }
-        else if diff <= 8_000 { score += 10 }
+        if diff <= 1_000 { score += 30 }
+        else if diff <= 2_000 { score += 20 }
+        else if diff <= 3_000 { score += 10 }
         else { return nil }
-        // A credit set that differs by a singer caps the
-        // score below the remembered tiers: it may play
-        // as the weakest match, never as an identity.
-        if !artists.isEmpty,
-           !artistSetMatches(
-            wantArtist: artists.joined(separator: " / "),
-            candidateNames: [candidate.artist]) {
-            score = min(score, 150)
-        }
-        return score >= 140 ? score : nil
+        return score >= 150 ? score : nil
     }
 
     /// Remove bracketed segments that only decorate
@@ -4836,7 +4863,7 @@ actor HostGate {
 /// directly instead of re-searching every catalog.
 actor IdentityCache {
     static let shared = IdentityCache()
-    private static let defaultsKey = "nativeIdentityCache.v3"
+    private static let defaultsKey = "nativeIdentityCache.v4"
     private static let lifetime: TimeInterval = 3 * 24 * 3600
     private static let capacity = 500
 
@@ -4882,10 +4909,10 @@ actor IdentityCache {
         // artist in order, version markers, and a 5 s
         // duration bucket, so a duet, a live take, or a
         // different cut never shares an entry.
-        let bucket = durationMS > 0 ? (durationMS / 5_000) * 5 : 0
-        let artists = NativeSourceProvider.splitArtists(artist)
-            .map(NativeSourceProvider.normalizedIdentityTitle)
-            .joined(separator: "+")
+        let bucket = durationMS > 0 ? (durationMS + 500) / 1_000 : 0
+        let artists = NativeSourceProvider.canonicalArtistSet(
+            NativeSourceProvider.splitArtists(artist))
+            .sorted().joined(separator: "+")
         let markers = NativeSourceProvider.versionMarkerSet(name)
             .sorted().joined(separator: "+")
         return [

@@ -123,7 +123,7 @@ final class SameSongMatchingTests: XCTestCase {
             "https://api.qijieya.cn/meting/")
         XCTAssertTrue(NativeSourceConfig.isAllowedHost("api.qijieya.cn"))
         XCTAssertEqual(NativeSourceConfig.defaults.cacheMinutes, 8)
-        XCTAssertEqual(NativeSourceConfig.defaults.matchTier3Seconds, 10)
+        XCTAssertEqual(NativeSourceConfig.defaults.matchTier3Seconds, 3)
         XCTAssertEqual(NativeSourceConfig.defaults.resolveBudgetMS, 15000)
     }
     func testCrossRoutesWireAllFourCatalogs() {
@@ -145,15 +145,15 @@ final class SameSongMatchingTests: XCTestCase {
             NativeSourceProvider.matchTier(
                 titleMatches: title, artistAgrees: agrees,
                 artistExact: exact, versionMatches: version,
-                diffMS: diff, tier1MS: 3000, tier2MS: 5000,
-                tier3MS: 10000)
+                diffMS: diff, tier1MS: 2000, tier2MS: 3000,
+                tier3MS: 3000)
         }
-        XCTAssertEqual(tier(diff: 3000), 1)
-        XCTAssertEqual(tier(diff: 5000), 2)
-        // Tier 3 ceiling tightened to 10 s.
-        XCTAssertEqual(tier(diff: 10000), 3)
-        XCTAssertNil(tier(diff: 11000))
-        XCTAssertNil(tier(diff: 9000, exact: false))
+        XCTAssertEqual(tier(diff: 2000), 1)
+        XCTAssertEqual(tier(diff: 3000), 2)
+        // Three seconds is the hard ceiling, and the full
+        // credited set must be equal at every tier.
+        XCTAssertNil(tier(diff: 3001))
+        XCTAssertNil(tier(diff: 1000, exact: false))
         XCTAssertNil(tier(diff: 1000, version: false))
         XCTAssertNil(tier(diff: 1000, title: false))
         // Unknown length earns no tier.
