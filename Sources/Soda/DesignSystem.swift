@@ -137,23 +137,21 @@ struct SodaSectionHeader: View {
                 Text(title).font(.title2.bold()).tracking(-0.35).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
                 if let actionTitle, let action {
-                    // A soft pill, not bare caption text: the
-                    // action reads as tappable at a glance and
-                    // keeps a full-height touch target.
+                    // Plain accent text with a chevron, the
+                    // Apple Music section action: no pill
+                    // competing with the title. The touch
+                    // target stays full height.
                     Button(action: action) {
-                        HStack(spacing: 3) {
+                        HStack(spacing: 2) {
                             Text(actionTitle)
                             Image(systemName: actionIcon)
-                                .font(.caption2.weight(.bold))
+                                .font(.caption.weight(.bold))
                         }
-                        .font(.footnote.weight(.semibold))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(sodaAccentText)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 34)
-                        .background(SodaThemeTokens.accentSoft
-                            .opacity(scheme == .dark ? 0.28 : 0.85),
-                            in: Capsule())
-                        .contentShape(Capsule())
+                        .padding(.leading, 12)
+                        .frame(minHeight: SodaLayout.touchTarget)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(SodaPressButtonStyle())
                     .frame(minHeight: SodaLayout.touchTarget)
@@ -1222,9 +1220,10 @@ struct SodaArtwork: View {
             // List-row artwork carries no shadow: a blurred
             // shadow per row is an offscreen pass the scroll
             // has to composite for every visible cover.
-            .shadow(color: .black.opacity(size > 60 ? 0.16 : 0),
-                    radius: size > 60 ? 14 : 0,
-                    y: size > 60 ? 8 : 0)
+            .shadow(color: .black.opacity(
+                        size > 160 ? 0.22 : size > 60 ? 0.16 : 0),
+                    radius: size > 160 ? 24 : size > 60 ? 14 : 0,
+                    y: size > 160 ? 12 : size > 60 ? 8 : 0)
             .accessibilityHidden(true)
     }
 }
