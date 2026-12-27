@@ -712,14 +712,22 @@ final class LXScriptRuntime: @unchecked Sendable {
                 guard let self else {
                     finish(.failure(LXScriptError.notCompatible)); return
                 }
-                guard let ctx = self.makeContext(script: script) else {
+                // Reuse the live context: re-running the whole
+                // script (and its async init requests) for every
+                // song was a fixed tax on every tap.
+                let ctx: JSContext
+                if let existing = self.context {
+                    ctx = existing
+                } else if let made = self.makeContext(script: script) {
+                    self.context = made
+                    ctx = made
+                } else {
                     let why = self.lastError
                     finish(.failure(why.isEmpty
                         ? LXScriptError.notCompatible
                         : LXScriptError.scriptError(why)))
                     return
                 }
-                self.context = ctx
                 // Scripts may register the handler or declare
                 // sources after an async init request; give
                 // that a short slice of the same deadline.
@@ -908,6 +916,20 @@ final class LXScriptRuntime: @unchecked Sendable {
 }
 
 enum LXScriptResolver {
+    // One live runtime per script, kept across songs so
+    // initialisation (script evaluation plus its async
+    // setup requests) is paid once, not per tap.
+    private static let poolLock = NSLock()
+    private static var pool: [String: LXScriptRuntime] = [:]
+    static func runtime(for entry: LXScriptEntry) -> LXScriptRuntime {
+        poolLock.lock(); defer { poolLock.unlock() }
+        let key = entry.id + "|" + entry.digest
+        if let hit = pool[key] { return hit }
+        let made = LXScriptRuntime(entry: entry)
+        pool[key] = made
+        return made
+    }
+
     static var hasEnabled: Bool {
         LXScriptFiles.loadIndex().contains { $0.enabled }
     }
@@ -975,10 +997,9 @@ enum LXScriptResolver {
             for entry in pending {
                 group.addTask {
                     do {
-                        let answer = try await LXScriptRuntime(
-                            entry: entry)
+                        let answer = try await runtime(for: entry)
                             .musicURL(song: song, token: token,
-                                      timeout: 6)
+                                      timeout: 4)
                         let stream = ResolvedStream(
                             url: answer.url, source: "script",
                             actualToken: answer.quality)

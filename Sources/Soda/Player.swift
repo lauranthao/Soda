@@ -1178,7 +1178,9 @@ final class Player: ObservableObject {
         return (item, loader)
     }
     private func configure(_ player: AVPlayer) {
-        player.automaticallyWaitsToMinimizeStalling = true
+        // Start on the first bytes instead of waiting
+        // for a comfortable buffer.
+        player.automaticallyWaitsToMinimizeStalling = false
         player.volume = effectiveVolume
     }
 
@@ -2389,7 +2391,7 @@ final class Player: ObservableObject {
                 return
             }
             let deck = AVPlayer(playerItem: item)
-            deck.automaticallyWaitsToMinimizeStalling = true
+            deck.automaticallyWaitsToMinimizeStalling = false
             deck.volume = 0
             // Replacing a deck releases the old one instead of
             // leaking its loader pin and staged file.

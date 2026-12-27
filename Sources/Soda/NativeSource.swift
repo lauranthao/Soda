@@ -931,11 +931,8 @@ struct NativeSourceProvider {
         // The track's own handle is excluded from the search
         // so the race never duplicates the native request.
         if !nativeOnly, LXScriptResolver.hasEnabled {
-            // Serial order the user asked for: each enabled
-            // imported script first, then the track's own
-            // line, then the same-song fallback. The first
-            // address that resolves is played; nothing
-            // waits on a slower backup.
+            // Imported scripts first, then the track's own
+            // line, then the same-song fallback.
             let platform: Platform = switch line {
             case .wy: .netease
             case .tx: .qq
@@ -950,20 +947,33 @@ struct NativeSourceProvider {
                             platform: platform, handle: id)
             song.cover = cover; song.mediaMid = mediaMid
             song.contentID = contentID
-            if let stream = try? await LXScriptResolver.resolve(
-                song: song, token: token) {
-                return stream
+            // Imported scripts lead, but the native line no
+            // longer waits for them to finish or time out:
+            // it joins after a short head start and the
+            // first address that lands plays. A slow or
+            // hanging script used to add its whole timeout
+            // (up to six seconds) before the line was even
+            // asked; now it can only delay sound by the
+            // head start when the line is faster.
+            let scriptAttempt: Attempt = {
+                try await LXScriptResolver.resolve(
+                    song: song, token: token)
             }
-            do { return try await native() } catch {
-                guard !name.isEmpty, config.isEnabled("cross") else {
-                    throw error
+            let lineAttempt: Attempt = {
+                do { return try await native() } catch {
+                    guard !name.isEmpty,
+                          config.isEnabled("cross") else {
+                        throw error
+                    }
+                    return try await crossResolve(
+                        name: name, artist: artist,
+                        durationMS: durationMS, token: token,
+                        album: album, imported: imported,
+                        excludeLine: line, excludeHandle: id)
                 }
-                return try await crossResolve(
-                    name: name, artist: artist,
-                    durationMS: durationMS, token: token,
-                    album: album, imported: imported,
-                    excludeLine: line, excludeHandle: id)
             }
+            return try await preferred(
+                scriptAttempt, backup: lineAttempt, delayMS: 700)
         }
         if !nativeOnly, !name.isEmpty, config.isEnabled("cross") {
             if token == "master" {

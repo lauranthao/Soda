@@ -1168,7 +1168,7 @@ struct SodaScriptPage: View {
             let target = LXScriptRuntime.speedTest(entry: entry)
             let started = Date()
             do {
-                _ = try await LXScriptRuntime(entry: entry)
+                _ = try await LXScriptResolver.runtime(for: entry)
                     .musicURL(song: target.song, token: target.token)
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
                 speedMS[entry.id] = ms
