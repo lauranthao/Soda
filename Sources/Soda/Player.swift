@@ -650,6 +650,9 @@ final class Player: ObservableObject {
     /// the superseded resolve instead of letting it run to
     /// completion behind the generation guard.
     private var startTask: Task<Void, Never>?
+    /// Wall-clock time of the latest user-initiated play request.
+    /// The player-status observer closes this when audio starts.
+    private var pendingAudibleStartAt: Date?
     private let resolver = NativeSourceProvider()
     private var artworkCache: [String: MPMediaItemArtwork] = [:]
     /// Now Playing session bound to the playing AVPlayer: the
@@ -1361,6 +1364,7 @@ final class Player: ObservableObject {
                              offlineWait: Bool = false,
                              clearFailureMemory: Bool = false) {
         startTask?.cancel()
+        pendingAudibleStartAt = Date()
         // Intent is set synchronously, here, not when the
         // task gets to run: a pause pressed while the
         // launch waits (failure-memory clear, scheduling)
@@ -2184,6 +2188,17 @@ final class Player: ObservableObject {
                         self.holdStallAssertion()
                     }
                 } else if status == .playing || status == .paused {
+                    if status == .playing,
+                       let requestedAt = self.pendingAudibleStartAt {
+                        let totalMilliseconds = Int(
+                            Date().timeIntervalSince(requestedAt) * 1000)
+                        if totalMilliseconds >= 800 {
+                            SodaDiagnostics.shared.record(
+                                category: "播放耗时",
+                                message: "点歌到开始出声耗时 \(totalMilliseconds)ms")
+                        }
+                        self.pendingAudibleStartAt = nil
+                    }
                     // Paused clears the spinner too: gating
                     // this on wantsPlay left it spinning
                     // forever after a stall-then-pause.
