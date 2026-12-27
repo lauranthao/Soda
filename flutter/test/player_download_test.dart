@@ -387,6 +387,47 @@ void main() {
       expect(Api.splitArtists('周杰伦 feat. 温岚'), ['周杰伦', '温岚']);
     });
 
+    test('cross verification needs a second catalog or exact album', () {
+      final want = Song(
+        name: '歌',
+        artist: '歌手',
+        album: '原专辑',
+        durationMS: 200000,
+        line: Line.one,
+        handle: '1',
+      );
+      Song entry(Line line, String handle,
+              {String album = '', int durationMS = 200000}) =>
+          Song(
+            name: '歌',
+            artist: '歌手',
+            album: album,
+            durationMS: durationMS,
+            line: line,
+            handle: handle,
+          );
+      // One catalog alone, no album evidence: unconfirmed.
+      expect(
+          Api.crossVerified(
+              [(song: entry(Line.two, '2'), tier: 1, diff: 0)], want),
+          isEmpty);
+      // Two catalogs agreeing confirm each other.
+      expect(
+          Api.crossVerified([
+            (song: entry(Line.two, '2'), tier: 1, diff: 0),
+            (song: entry(Line.three, '3', durationMS: 201000), tier: 1, diff: 1000),
+          ], want)
+              .length,
+          2);
+      // Exact named album at tier 1 confirms alone.
+      expect(
+          Api.crossVerified([
+            (song: entry(Line.two, '2', album: '原专辑'), tier: 1, diff: 0)
+          ], want)
+              .length,
+          1);
+    });
+
     test('live take and far duration never substitute', () {
       final want = Song(
         name: '屋顶',

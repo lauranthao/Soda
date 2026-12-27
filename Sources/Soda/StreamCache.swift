@@ -33,7 +33,7 @@ enum StreamCache {
     // bytes; entries gathered before that check may hold an
     // error page recorded as a complete song, so they are
     // re-resolved instead of replayed.
-    static let matchRuleVersion = 4
+    static let matchRuleVersion = 5
 
     /// Who a cache entry claims to be. A complete file is only
     /// played straight from disk when every field still matches

@@ -613,6 +613,15 @@ struct NativeSourceProvider {
 
     private typealias Attempt = @Sendable () async throws -> ResolvedStream
 
+    /// A same-song candidate with its match tier and
+    /// length gap, pooled across catalogs for
+    /// cross-verification before it may play.
+    struct CrossCandidate: Sendable {
+        let song: Song
+        let tier: Int
+        let diff: Int
+    }
+
     /// Why a route failed, classified so policy can differ:
     /// deterministic song problems (not carried, preview
     /// only) are negative-cached and never retried or counted
@@ -1108,7 +1117,8 @@ struct NativeSourceProvider {
                 native,
                 backup: { try await crossResolve(
                     name: name, artist: artist, durationMS: durationMS,
-                    token: token, excludeLine: line, excludeHandle: id) },
+                    token: token, album: album, imported: imported,
+                    excludeLine: line, excludeHandle: id) },
                 delayMS: NativeLineStats.hedgeDelay(
                     line: line, base: min(config.crossHedgeMS, config.hedgeNormalMS)),
                 wantedToken: token)
@@ -2787,7 +2797,7 @@ struct NativeSourceProvider {
         // to a verified stream. Discoveries feed the identity
         // cache so the next play skips the search entirely.
         func raceCandidates(
-            _ candidates: [(song: Song, tier: Int, diff: Int)]
+            _ candidates: [CrossCandidate]
         ) async throws -> ResolvedStream {
             guard !candidates.isEmpty else {
                 throw miss("没有找到同一首歌", kind: .notFound)
@@ -2855,80 +2865,46 @@ struct NativeSourceProvider {
             return try await raceTiered(attempts, wantedToken: token)
         }
 
-        let neteaseSearch: Attempt = {
-            let songs = try await SearchService.netease(keyword)
-            let candidates = songs.compactMap {
-                song -> (song: Song, tier: Int, diff: Int)? in
-                guard !excluded(.wy, song.handle),
+        // Every catalog is asked, and the strict candidates
+        // are pooled before any of them may play: a
+        // candidate needs another catalog's metadata to
+        // confirm the same recording (or exact-album
+        // evidence) under crossVerified. Racing catalogs
+        // against each other let the fastest catalog's
+        // same-metadata different take play unverified.
+        func catalogCandidates(
+            _ songs: [Song], line: NativeLine
+        ) -> [CrossCandidate] {
+            songs.compactMap { song in
+                guard !excluded(line, song.handle),
                       let earned = tier(
                         title: song.name, album: song.album,
                         names: splitArtists(song.artist),
                         lengthMS: song.durationMS)
                 else { return nil }
-                return (song, earned.tier, earned.diff)
+                return CrossCandidate(song: song, tier: earned.tier, diff: earned.diff)
             }
-            return try await raceCandidates(candidates)
         }
-        let qqSearch: Attempt = {
-            let songs = try await SearchService.qq(keyword)
-            let candidates = songs.compactMap {
-                song -> (song: Song, tier: Int, diff: Int)? in
-                guard !excluded(.tx, song.handle),
-                      let earned = tier(
-                        title: song.name, album: song.album,
-                        names: splitArtists(song.artist),
-                        lengthMS: song.durationMS)
-                else { return nil }
-                return (song, earned.tier, earned.diff)
-            }
-            return try await raceCandidates(candidates)
-        }
-        let kugouSearch: Attempt = {
-            let songs = try await SearchService.kugou(keyword)
-            let candidates = songs.compactMap {
-                song -> (song: Song, tier: Int, diff: Int)? in
-                guard !excluded(.kg, song.handle),
-                      let earned = tier(
-                        title: song.name, album: song.album,
-                        names: splitArtists(song.artist),
-                        lengthMS: song.durationMS)
-                else { return nil }
-                return (song, earned.tier, earned.diff)
-            }
-            return try await raceCandidates(candidates)
-        }
-        let kuwoSearchAttempt: Attempt = {
-            let songs = await kuwoSearch(keyword)
-            let candidates = songs.compactMap {
-                song -> (song: Song, tier: Int, diff: Int)? in
-                guard !excluded(.kw, song.handle),
-                      let earned = tier(
-                        title: song.name, album: song.album,
-                        names: splitArtists(song.artist),
-                        lengthMS: song.durationMS)
-                else { return nil }
-                return (song, earned.tier, earned.diff)
-            }
-            return try await raceCandidates(candidates)
-        }
-
-        let routes: [String: Attempt] = [
-            "wy": neteaseSearch, "tx": qqSearch,
-            "kg": kugouSearch, "kw": kuwoSearchAttempt,
+        let searches: [String: @Sendable () async -> [CrossCandidate]] = [
+            "wy": { catalogCandidates(
+                (try? await SearchService.netease(keyword)) ?? [],
+                line: .wy) },
+            "tx": { catalogCandidates(
+                (try? await SearchService.qq(keyword)) ?? [],
+                line: .tx) },
+            "kg": { catalogCandidates(
+                (try? await SearchService.kugou(keyword)) ?? [],
+                line: .kg) },
+            "kw": { catalogCandidates(
+                await kuwoSearch(keyword), line: .kw) },
         ]
-        let attempts = crossRouteKeys(
+        let routes = crossRouteKeys(
             order: config.list("crossOrder", ["wy", "tx", "kg", "kw"]),
             isEnabled: { config.isEnabled($0) }
-        ).compactMap { routes[$0] }
-        let firstWave: Attempt = {
-            guard !attempts.isEmpty else {
-                throw miss("没有找到同一首歌", kind: .notFound)
-            }
-            return try await raceByMatchTier(attempts, wantedToken: token)
-        }
-        // Identity cache first: handles learned from earlier
-        // matches resolve directly, hedged against the search
-        // in case a remembered handle went stale.
+        ).compactMap { searches[$0] }
+        // Remembered handles join the same pool and face
+        // the same verification; a stale entry that no
+        // longer passes the strict rules is evicted.
         let known = await IdentityCache.shared.lookup(
             name: name, artist: artist, durationMS: durationMS)
             .filter { song in
@@ -2937,42 +2913,76 @@ struct NativeSourceProvider {
                 else { return false }
                 return !excluded(line, id)
             }
-        var waves: [Attempt] = []
-        if !known.isEmpty {
-            waves.append {
-                // Remembered handles are re-checked
-                // against the strict rules before use;
-                // a stale or wrong-version entry drops
-                // out instead of playing.
-                var checked: [(song: Song, tier: Int, diff: Int)] = []
-                var stale: [Song] = []
-                for song in known {
-                    if let earned = tier(
-                        title: song.name, album: song.album,
-                        names: splitArtists(song.artist),
-                        lengthMS: song.durationMS) {
-                        checked.append((song, earned.tier, earned.diff))
-                    } else {
-                        stale.append(song)
+        var knownChecked: [CrossCandidate] = []
+        var stale: [Song] = []
+        for song in known {
+            if let earned = tier(
+                title: song.name, album: song.album,
+                names: splitArtists(song.artist),
+                lengthMS: song.durationMS) {
+                knownChecked.append(CrossCandidate(song: song, tier: earned.tier, diff: earned.diff))
+            } else {
+                stale.append(song)
+            }
+        }
+        if !stale.isEmpty {
+            await IdentityCache.shared.evict(
+                name: name, artist: artist,
+                durationMS: durationMS, songs: stale)
+        }
+        let firstWave: Attempt = {
+            guard !routes.isEmpty else {
+                throw miss("没有找到同一首歌", kind: .notFound)
+            }
+            // Gather every catalog's candidates, bounded:
+            // a hung catalog must not hold verification
+            // hostage past the deadline; what arrived by
+            // then is what gets cross-checked.
+            enum Gather {
+                case candidates([CrossCandidate])
+                case deadline
+            }
+            var pool = knownChecked
+            await withTaskGroup(of: Gather.self) { group in
+                for search in routes {
+                    group.addTask { .candidates(await search()) }
+                }
+                group.addTask {
+                    try? await Task.sleep(
+                        nanoseconds: 3_000_000_000)
+                    return .deadline
+                }
+                var remaining = routes.count
+                while remaining > 0, let next = await group.next() {
+                    switch next {
+                    case .candidates(let found):
+                        pool.append(contentsOf: found)
+                        remaining -= 1
+                    case .deadline:
+                        group.cancelAll()
+                        remaining = 0
                     }
                 }
-                // A remembered handle that no longer passes
-                // the strict rules is evicted at once, not
-                // re-checked and re-rejected on every play.
-                if !stale.isEmpty {
-                    await IdentityCache.shared.evict(
-                        name: name, artist: artist,
-                        durationMS: durationMS, songs: stale)
-                }
-                return try await raceCandidates(checked)
+                group.cancelAll()
             }
-            // Search runs beside the remembered handles,
-            // not behind them: a weak remembered match
-            // must not beat a slower exact recording.
-            waves.append(firstWave)
-        } else {
-            waves.append(firstWave)
+            try Task.checkCancellation()
+            // One entry per catalog handle, best tier kept.
+            var best: [String: CrossCandidate] = [:]
+            for candidate in pool {
+                let key = candidate.song.platform.rawValue
+                    + "|" + candidate.song.handle.lowercased()
+                if let old = best[key],
+                   (old.tier, old.diff) <= (candidate.tier, candidate.diff) {
+                    continue
+                }
+                best[key] = candidate
+            }
+            let verified = crossVerified(
+                Array(best.values), wantName: name,
+                wantArtist: artist, wantAlbum: album)
+            return try await raceCandidates(verified)
         }
+        var waves: [Attempt] = [firstWave]
         // The wider strict net starts behind a short hedge,
         // not after the first wave has fully died: a song the
         // first keywords miss should not pay the whole first
@@ -3250,24 +3260,25 @@ struct NativeSourceProvider {
     /// single filing and carries no release evidence, and
     /// an unknown album on either side is no evidence
     /// either way.
+    static func albumRelease(_ album: String) -> String {
+        var value = normalizedTitle(album)
+        for tag in ["deluxeedition", "deluxe", "remastered",
+                    "remaster", "anniversaryedition",
+                    "anniversary", "explicit", "cleanversion",
+                    "single", "ep", "豪华版", "重制版", "重制",
+                    "周年版", "单曲"] {
+            if value.hasSuffix(tag) {
+                value = String(value.dropLast(tag.count))
+            }
+        }
+        return value
+    }
+
     static func albumAgrees(
         candidateAlbum: String, wantAlbum: String, title: String
     ) -> Bool {
-        func release(_ album: String) -> String {
-            var value = normalizedTitle(album)
-            for tag in ["deluxeedition", "deluxe", "remastered",
-                        "remaster", "anniversaryedition",
-                        "anniversary", "explicit", "cleanversion",
-                        "single", "ep", "豪华版", "重制版", "重制",
-                        "周年版", "单曲"] {
-                if value.hasSuffix(tag) {
-                    value = String(value.dropLast(tag.count))
-                }
-            }
-            return value
-        }
-        let want = release(wantAlbum)
-        let got = release(candidateAlbum)
+        let want = albumRelease(wantAlbum)
+        let got = albumRelease(candidateAlbum)
         let titleKey = normalizedTitle(
             cleanedImportTitle(title, artist: ""))
         if want.isEmpty || got.isEmpty
@@ -3283,6 +3294,57 @@ struct NativeSourceProvider {
         title: String, album: String
     ) -> Set<String> {
         versionMarkerSet(title).union(albumVersionMarkerSet(album))
+    }
+
+    /// Cross-catalog verification: a same-song candidate
+    /// may play only when another catalog's own metadata
+    /// independently describes the same recording — same
+    /// cleaned title, same credited set, same version
+    /// markers, lengths within two seconds, albums not
+    /// disagreeing — or when the candidate carries strong
+    /// single-catalog evidence: tier 1, length within one
+    /// second, and a named album equal to the wanted
+    /// release (not a single filing). One catalog's say-so
+    /// alone played same-metadata different takes; two
+    /// catalogs agreeing, or an exact album match, is the
+    /// confirmation. Candidates are (song, tier, diffMS).
+    static func crossVerified(
+        _ candidates: [CrossCandidate],
+        wantName: String, wantArtist: String, wantAlbum: String
+    ) -> [CrossCandidate] {
+        func agrees(_ a: Song, _ b: Song) -> Bool {
+            guard a.platform != b.platform,
+                  a.durationMS > 0, b.durationMS > 0,
+                  abs(a.durationMS - b.durationMS) <= 2_000,
+                  sameRecordingTitle(
+                    candidate: a.name, want: b.name,
+                    artist: wantArtist),
+                  candidateMarkerSet(title: a.name, album: a.album)
+                    == candidateMarkerSet(
+                        title: b.name, album: b.album),
+                  albumAgrees(
+                    candidateAlbum: a.album, wantAlbum: b.album,
+                    title: wantName)
+            else { return false }
+            let setA = canonicalArtistSet(splitArtists(a.artist))
+            return !setA.isEmpty
+                && setA == canonicalArtistSet(splitArtists(b.artist))
+        }
+        let wantRelease = albumRelease(wantAlbum)
+        let titleKey = normalizedTitle(
+            cleanedImportTitle(wantName, artist: ""))
+        func strongSingle(
+            _ candidate: CrossCandidate
+        ) -> Bool {
+            candidate.tier == 1 && candidate.diff <= 1_000
+                && !wantRelease.isEmpty && wantRelease != titleKey
+                && albumRelease(candidate.song.album) == wantRelease
+        }
+        return candidates.filter { candidate in
+            strongSingle(candidate) || candidates.contains {
+                agrees(candidate.song, $0.song)
+            }
+        }
     }
 
     /// Same title after stripping known decorations (featuring
@@ -3368,6 +3430,19 @@ struct NativeSourceProvider {
                 let key = "\(candidate.platform.rawValue)|\(candidate.handle)"
                 guard tried.insert(key).inserted else { continue }
                 scored.append((candidate, diff))
+            }
+            // Same cross-catalog confirmation as the first
+            // wave: an unconfirmed candidate never plays.
+            let verifiedKeys = Set(crossVerified(
+                scored.map {
+                    CrossCandidate(song: $0.song, tier: $0.diff <= 1_000 ? 1 : 2, diff: $0.diff)
+                },
+                wantName: name, wantArtist: artist,
+                wantAlbum: album
+            ).map { "\($0.song.platform.rawValue)|\($0.song.handle)" })
+            scored = scored.filter {
+                verifiedKeys.contains(
+                    "\($0.song.platform.rawValue)|\($0.song.handle)")
             }
             guard !scored.isEmpty else { continue }
             // Closest length first; within a second of each
@@ -3493,6 +3568,20 @@ struct NativeSourceProvider {
                     name: name, artist: artist,
                     durationMS: durationMS, songs: stale)
             }
+            // Remembered import matches face the same
+            // cross-catalog confirmation; unconfirmed ones
+            // fall through to the live search below.
+            let verifiedKnown = Set(crossVerified(
+                checked.map {
+                    CrossCandidate(song: $0.song, tier: $0.score >= 170 ? 1 : 2, diff: abs($0.song.durationMS - durationMS))
+                },
+                wantName: name, wantArtist: artist,
+                wantAlbum: album
+            ).map { "\($0.song.platform.rawValue)|\($0.song.handle)" })
+            checked = checked.filter {
+                verifiedKnown.contains(
+                    "\($0.song.platform.rawValue)|\($0.song.handle)")
+            }
             if !checked.isEmpty {
                 let attempts: [Attempt] = checked
                     .sorted { $0.score > $1.score }
@@ -3528,7 +3617,7 @@ struct NativeSourceProvider {
         var errors: [Error] = []
         for keyword in keywords {
             let found = await importedCandidates(keyword: keyword)
-            let scored = found
+            var scored = found
                 .compactMap { song -> (song: Song, score: Int)? in
                     guard let score = importScore(
                         candidate: song, cleanName: cleanName,
@@ -3539,6 +3628,19 @@ struct NativeSourceProvider {
                     return (song, score)
                 }
                 .sorted { $0.score > $1.score }
+            // Cross-catalog confirmation before any import
+            // candidate may play, same rule as every path.
+            let verifiedKeys = Set(crossVerified(
+                scored.map {
+                    CrossCandidate(song: $0.song, tier: $0.score >= 170 ? 1 : 2, diff: abs($0.song.durationMS - durationMS))
+                },
+                wantName: name, wantArtist: artist,
+                wantAlbum: album
+            ).map { "\($0.song.platform.rawValue)|\($0.song.handle)" })
+            scored = scored.filter {
+                verifiedKeys.contains(
+                    "\($0.song.platform.rawValue)|\($0.song.handle)")
+            }
             guard !scored.isEmpty else { continue }
             // One candidate per line keeps the race honest: the
             // same recording found on four lines, first playable
@@ -4968,7 +5070,7 @@ actor HostGate {
 /// directly instead of re-searching every catalog.
 actor IdentityCache {
     static let shared = IdentityCache()
-    private static let defaultsKey = "nativeIdentityCache.v5"
+    private static let defaultsKey = "nativeIdentityCache.v6"
     private static let lifetime: TimeInterval = 3 * 24 * 3600
     private static let capacity = 500
 
@@ -5129,7 +5231,7 @@ private actor NativeSourceCache {
     }
     private static let negativeLifetime: TimeInterval = 10 * 60
     private static let capacity = 200
-    private static let defaultsKey = "nativeSourceCache.v3"
+    private static let defaultsKey = "nativeSourceCache.v4"
 
     private struct Stored: Codable {
         let url: String

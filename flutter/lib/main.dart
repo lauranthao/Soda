@@ -39,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 214;
+const sodaBuild = 215;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -2309,6 +2309,92 @@ class Api {
   static bool sameRecording(Song candidate, Song want) =>
       matchTier(candidate, want) != null;
 
+  /// Cross-catalog verification, same rule as iOS: a
+  /// candidate may play only when another catalog's
+  /// metadata independently describes the same recording
+  /// (cleaned title, credited set, version markers,
+  /// length within two seconds, albums not disagreeing),
+  /// or with strong single-catalog evidence: tier 1,
+  /// length within one second, named album equal to the
+  /// wanted release.
+  @visibleForTesting
+  static List<({Song song, int tier, int diff})> crossVerified(
+      List<({Song song, int tier, int diff})> candidates, Song want) {
+    String platformOf(Song song) =>
+        song.handle.startsWith('kw:') ? 'kw' : song.line.name;
+    String release(String album) {
+      var value = normalizeTitle(album);
+      for (final tag in [
+        'deluxeedition', 'deluxe', 'remastered', 'remaster',
+        'anniversaryedition', 'anniversary', 'explicit',
+        'cleanversion', 'single', 'ep', '豪华版', '重制版',
+        '重制', '周年版', '单曲',
+      ]) {
+        if (value.endsWith(tag)) {
+          value = value.substring(0, value.length - tag.length);
+        }
+      }
+      return value;
+    }
+
+    Set<String> markersOf(Song song) => {
+          ...versionMarkers(song.name),
+          ...versionMarkers(song.album).difference(
+              {'主题曲', '插曲', '片尾曲', '片头曲', '推广曲', '宣传曲', 'explicit', 'clean-version', 'remaster', 'deluxe', 'anniversary', 'bonus-track'}),
+        };
+    Set<String> canonicalSet(String artist) {
+      final aliases = _mergedAliases;
+      final out = <String>{};
+      for (final name in splitArtists(artist)) {
+        final alias = aliases[name.trim().toLowerCase()];
+        out.add(normalizeTitle(alias ?? name));
+      }
+      return out.where((e) => e.isNotEmpty).toSet();
+    }
+
+    bool agrees(Song a, Song b) {
+      if (platformOf(a) == platformOf(b)) return false;
+      if (a.durationMS <= 0 || b.durationMS <= 0) return false;
+      if ((a.durationMS - b.durationMS).abs() > 2000) return false;
+      if (normalizeTitle(_cleanTitle(a.name, want.artist)) !=
+          normalizeTitle(_cleanTitle(b.name, want.artist))) {
+        return false;
+      }
+      final ma = markersOf(a);
+      final mb = markersOf(b);
+      if (ma.length != mb.length || !ma.containsAll(mb)) return false;
+      final ra = release(a.album);
+      final rb = release(b.album);
+      final titleKey = normalizeTitle(_cleanTitle(want.name, want.artist));
+      if (ra.isNotEmpty &&
+          rb.isNotEmpty &&
+          ra != titleKey &&
+          rb != titleKey &&
+          ra != rb) {
+        return false;
+      }
+      final setA = canonicalSet(a.artist);
+      final setB = canonicalSet(b.artist);
+      return setA.isNotEmpty &&
+          setA.length == setB.length &&
+          setA.containsAll(setB);
+    }
+
+    final wantRelease = release(want.album);
+    final titleKey = normalizeTitle(_cleanTitle(want.name, want.artist));
+    bool strongSingle(({Song song, int tier, int diff}) candidate) =>
+        candidate.tier == 1 &&
+        candidate.diff <= 1000 &&
+        wantRelease.isNotEmpty &&
+        wantRelease != titleKey &&
+        release(candidate.song.album) == wantRelease;
+    return candidates
+        .where((candidate) =>
+            strongSingle(candidate) ||
+            candidates.any((other) => agrees(candidate.song, other.song)))
+        .toList();
+  }
+
   static Future<ResolvedStream> _crossResolve(
       Song song, Quality quality) async {
     final cleanName = _cleanTitle(song.name, song.artist);
@@ -2349,7 +2435,11 @@ class Api {
           ));
         }
       }
-      if (candidates.isEmpty) continue;
+      final verified = crossVerified(candidates, song);
+      if (verified.isEmpty) continue;
+      candidates
+        ..clear()
+        ..addAll(verified);
       // Best match first: tier, then the smaller length gap.
       candidates.sort((a, b) {
         final byTier = a.tier.compareTo(b.tier);

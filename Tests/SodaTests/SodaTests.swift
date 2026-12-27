@@ -2517,7 +2517,7 @@ final class Build194Tests: XCTestCase {
     }
 
     func testMatchRuleVersionBumped() {
-        XCTAssertEqual(StreamCache.matchRuleVersion, 4)
+        XCTAssertEqual(StreamCache.matchRuleVersion, 5)
     }
 
     func testAggregateScoreExactTitleWins() {
@@ -2541,6 +2541,51 @@ final class Build194Tests: XCTestCase {
                         handle: "2")
         XCTAssertNotEqual(SearchService.foldKey(studio),
                           SearchService.foldKey(live))
+    }
+
+    func testCrossVerifiedNeedsSecondCatalogOrExactAlbum() {
+        func candidate(
+            _ platform: Platform, album: String = "",
+            durationMS: Int = 200000, tier: Int = 1, diff: Int = 0,
+            name: String = "歌"
+        ) -> NativeSourceProvider.CrossCandidate {
+            NativeSourceProvider.CrossCandidate(
+                song: Song(name: name, artist: "歌手", album: album,
+                           durationMS: durationMS, platform: platform,
+                           handle: platform.rawValue),
+                tier: tier, diff: diff)
+        }
+        // One catalog alone, no album evidence: unconfirmed.
+        XCTAssertTrue(NativeSourceProvider.crossVerified(
+            [candidate(.netease)], wantName: "歌",
+            wantArtist: "歌手", wantAlbum: "").isEmpty)
+        // Two catalogs describing the same recording confirm.
+        XCTAssertEqual(NativeSourceProvider.crossVerified(
+            [candidate(.netease), candidate(.qq, durationMS: 201000)],
+            wantName: "歌", wantArtist: "歌手",
+            wantAlbum: "").count, 2)
+        // A live take on the other catalog confirms nothing.
+        XCTAssertTrue(NativeSourceProvider.crossVerified(
+            [candidate(.netease),
+             candidate(.qq, name: "歌 (Live)")],
+            wantName: "歌", wantArtist: "歌手",
+            wantAlbum: "").isEmpty)
+        // Different albums do not confirm each other.
+        XCTAssertTrue(NativeSourceProvider.crossVerified(
+            [candidate(.netease, album: "甲专辑"),
+             candidate(.qq, album: "乙专辑")],
+            wantName: "歌", wantArtist: "歌手",
+            wantAlbum: "").isEmpty)
+        // Exact named album at tier 1 confirms alone.
+        XCTAssertEqual(NativeSourceProvider.crossVerified(
+            [candidate(.netease, album: "原专辑")],
+            wantName: "歌", wantArtist: "歌手",
+            wantAlbum: "原专辑").count, 1)
+        // A single filing is not album evidence.
+        XCTAssertTrue(NativeSourceProvider.crossVerified(
+            [candidate(.netease, album: "歌 - Single")],
+            wantName: "歌", wantArtist: "歌手",
+            wantAlbum: "歌 - Single").isEmpty)
     }
 
     func testAlbumMustAgreeForSameSong() {
