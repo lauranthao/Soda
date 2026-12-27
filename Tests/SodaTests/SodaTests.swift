@@ -811,7 +811,9 @@ final class EQSnapshotTests: XCTestCase {
         let slowAttach = Task {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
-        let timeout = Task {}
+        let timeout = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
         let attached = await withCheckedContinuation { continuation in
             gate.install(continuation)
             gate.setAttachTask(slowAttach)
