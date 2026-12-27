@@ -2023,7 +2023,7 @@ final class Player: ObservableObject {
             }
             gate.setTimeoutTask(timeoutTask)
         }
-        if !attached, gate.didTimeout {
+        if !attached, gate.didTimeout, item.audioMix == nil {
             SodaDiagnostics.shared.record(
                 category: "播放耗时",
                 message: "EQ 音轨准备超过 200ms，跳过本曲 EQ 挂载以优先出声")
