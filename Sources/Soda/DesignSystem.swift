@@ -132,9 +132,9 @@ struct SodaSectionHeader: View {
     var actionIcon = "chevron.right"
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 8) {
-                Text(title).font(.title2.bold()).tracking(-0.35).lineLimit(1).minimumScaleFactor(0.7)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 10) {
+                Text(title).font(SodaTypography.sectionTitle).tracking(-0.45).lineLimit(1).minimumScaleFactor(0.72)
                 Spacer(minLength: 0)
                 if let actionTitle, let action {
                     // Plain accent text with a chevron, the
@@ -147,7 +147,7 @@ struct SodaSectionHeader: View {
                             Image(systemName: actionIcon)
                                 .font(.caption.weight(.bold))
                         }
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(sodaAccentText)
                         .padding(.leading, 12)
                         .frame(minHeight: SodaLayout.touchTarget)
@@ -570,7 +570,7 @@ enum SodaThemeTokens {
     static var accentSoft: Color { ThemeStore.shared.palette.accentSoft }
 }
 enum SodaSpacing { static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: CGFloat = 16, xl: CGFloat = 20, xxl: CGFloat = 24, xxxl: CGFloat = 32 }
-enum SodaRadius { static let control: CGFloat = 10, card: CGFloat = 16, cover: CGFloat = 20, sheet: CGFloat = 22 }
+enum SodaRadius { static let control: CGFloat = 11, card: CGFloat = 18, cover: CGFloat = 16, sheet: CGFloat = 24 }
 enum SodaTypography {
     // Semantic text styles only: hierarchy by size and
     // weight, Dynamic Type follows automatically.
@@ -726,7 +726,7 @@ struct SodaPageHeader: View {
     var subtitleInk: Color? = nil
     var eyebrowInk: Color? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: SodaSpacing.sm) {
+        VStack(alignment: .leading, spacing: SodaSpacing.md) {
             if let eyebrow {
                 Text(eyebrow)
                     .font(.footnote.weight(.semibold))
@@ -745,7 +745,7 @@ struct SodaPageHeader: View {
                     .font(.subheadline)
                     .foregroundStyle(subtitleInk ?? sodaPalette.secondary)
                     .lineLimit(3)
-                    .lineSpacing(2)
+                    .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
