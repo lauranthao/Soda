@@ -78,7 +78,7 @@ final class SeekContinuationBox: @unchecked Sendable {
 /// group, this gate resumes the caller immediately on timeout
 /// and cancels the unstructured attach task without waiting for
 /// AVAsset.loadTracks to finish.
-private final class EQAttachRace: @unchecked Sendable {
+final class EQAttachRace: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Bool, Never>?
     private var attachTask: Task<Void, Never>?
