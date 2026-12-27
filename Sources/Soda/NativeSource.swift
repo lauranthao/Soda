@@ -1499,27 +1499,6 @@ struct NativeSourceProvider {
             // dead silence on every tap.
             _ = wantedRank
             box.finish(.success(stream))
-            return
-            if honestRank(stream) >= wantedRank {
-                box.finish(.success(stream))
-                return
-            }
-            stateLock.lock()
-            let otherError = isNative ? backupError : nativeError
-            if held == nil
-                || honestRank(stream) > honestRank(held!) {
-                held = stream
-            }
-            let release = held
-            stateLock.unlock()
-            // The other side already failed: nothing better
-            // is coming, release at once instead of holding.
-            if otherError != nil, let release {
-                box.finish(.success(release))
-                return
-            }
-            if isNative { startBackup() }
-            startHoldTimer()
         }
         func fail(_ error: Error, isNative: Bool) {
             stateLock.lock()
@@ -1610,41 +1589,6 @@ struct NativeSourceProvider {
         func offer(_ stream: ResolvedStream) {
             _ = wantedRank
             finish(.success(stream))
-            return
-            if honestRank(stream) >= wantedRank {
-                finish(.success(stream))
-                return
-            }
-            lock.lock()
-            if held == nil
-                || honestRank(stream) > honestRank(held!) {
-                held = stream
-            }
-            let settled = errors.count >= attempts.count - 1
-            let release = held
-            let startTimer = !holdTimerStarted && !settled
-            if startTimer { holdTimerStarted = true }
-            lock.unlock()
-            if settled, let release {
-                finish(.success(release))
-                return
-            }
-            if startTimer {
-                let timer = Task {
-                    try? await Task.sleep(
-                        nanoseconds: 0)
-                    guard !Task.isCancelled else { return }
-                    lock.lock()
-                    let release = held
-                    lock.unlock()
-                    if let release {
-                        finish(.success(release))
-                    }
-                }
-                lock.lock()
-                if done { lock.unlock(); timer.cancel() }
-                else { tasks.append(timer); lock.unlock() }
-            }
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
