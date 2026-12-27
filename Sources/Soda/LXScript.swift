@@ -530,6 +530,9 @@ final class LXScriptRuntime: @unchecked Sendable {
         }
         var out = [UInt8](repeating: 0,
                           count: input.count + kCCBlockSizeAES128)
+        let outCount = out.count
+        let keyCount = keyBytes.count
+        let inputCount = input.count
         var moved = 0
         let status = keyBytes.withUnsafeBufferPointer { keyBuffer in
             ivBytes.withUnsafeBufferPointer { ivBuffer in
@@ -538,10 +541,10 @@ final class LXScriptRuntime: @unchecked Sendable {
                         CCCrypt(
                             CCOperation(encrypt ? kCCEncrypt : kCCDecrypt),
                             CCAlgorithm(kCCAlgorithmAES), options,
-                            keyBuffer.baseAddress, keyBytes.count,
+                            keyBuffer.baseAddress, keyCount,
                             useECB ? nil : ivBuffer.baseAddress,
-                            inputBuffer.baseAddress, input.count,
-                            outBuffer.baseAddress, out.count, &moved)
+                            inputBuffer.baseAddress, inputCount,
+                            outBuffer.baseAddress, outCount, &moved)
                     }
                 }
             }
