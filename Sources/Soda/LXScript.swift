@@ -484,8 +484,9 @@ final class LXScriptRuntime: NSObject, URLSessionDataDelegate,
         if cancelledCallIDs.insert(callID).inserted {
             cancelledCallOrder.append(callID)
             if cancelledCallOrder.count > 512 {
-                let drop = cancelledCallOrder.removeFirst(
-                    cancelledCallOrder.count - 512)
+                let excess = cancelledCallOrder.count - 512
+                let drop = Array(cancelledCallOrder.prefix(excess))
+                cancelledCallOrder.removeFirst(excess)
                 cancelledCallIDs.subtract(drop)
             }
         }
