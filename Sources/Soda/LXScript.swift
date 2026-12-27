@@ -2,6 +2,7 @@ import Foundation
 import JavaScriptCore
 import CryptoKit
 import Combine
+import CommonCrypto
 
 /// User-imported playback scripts. The app ships none and
 /// downloads none: a script only exists here because the
@@ -31,6 +32,7 @@ struct LXScriptEntry: Codable, Identifiable, Equatable {
 enum LXScriptError: LocalizedError {
     case empty, tooLarge, badLink, downloadFailed, duplicate(String)
     case notCompatible, timedOut, noAddress, badAddress
+    case scriptError(String)
     var errorDescription: String? {
         switch self {
         case .empty: return "这份脚本是空的，换一份再试。"
@@ -42,6 +44,7 @@ enum LXScriptError: LocalizedError {
         case .timedOut: return "脚本没回应，稍后再试或换一份。"
         case .noAddress: return "脚本没给出可播地址。"
         case .badAddress: return "脚本给的地址不能用。"
+        case .scriptError(let why): return "脚本运行出错：\(why)"
         }
     }
 }
@@ -74,6 +77,16 @@ enum LXScriptFiles {
     }
     static func scriptText(_ entry: LXScriptEntry) -> String? {
         try? String(contentsOf: fileURL(entry.id), encoding: .utf8)
+    }
+    static func decodeText(_ data: Data) -> String? {
+        for encoding in [String.Encoding.utf8, .utf16, .isoLatin1] {
+            if let text = String(data: data, encoding: encoding),
+               text.contains("lx") { return text }
+        }
+        let gb = CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+        return String(data: data, encoding: String.Encoding(rawValue: gb))
+            ?? String(data: data, encoding: .utf8)
     }
     static func digest(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8))
@@ -125,8 +138,25 @@ final class LXScriptRuntime: @unchecked Sendable {
     private var declaredSources: [String: [String]] = [:]
     private var initDone = false
     private let lock = NSLock()
+    private var timers: [Int: DispatchWorkItem] = [:]
+    private var lastError = ""
 
     init(entry: LXScriptEntry) { self.entry = entry }
+
+    private func scheduleTimer(_ id: Int, _ ms: Double,
+                               _ repeatIt: Bool) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.queue.async {
+                self.context?.evaluateScript("__lxFire(\(id))")
+                if repeatIt { self.scheduleTimer(id, ms, true) }
+            }
+        }
+        lock.lock(); timers[id]?.cancel(); timers[id] = work
+        lock.unlock()
+        queue.asyncAfter(deadline: .now() + max(0, ms) / 1000,
+                         execute: work)
+    }
 
     private func makeContext(script: String) -> JSContext? {
         guard let ctx = JSContext() else { return nil }
@@ -181,6 +211,25 @@ final class LXScriptRuntime: @unchecked Sendable {
             Insecure.SHA1.hash(data: Data(text.utf8))
                 .map { String(format: "%02x", $0) }.joined()
         }
+        let schedule: @convention(block) (Int, Double, Bool) -> Void = {
+            [weak self] id, ms, repeatIt in
+            self?.scheduleTimer(id, ms, repeatIt)
+        }
+        let cancelTimer: @convention(block) (Int) -> Void = {
+            [weak self] id in
+            guard let self else { return }
+            self.lock.lock(); self.timers[id]?.cancel()
+            self.timers[id] = nil; self.lock.unlock()
+        }
+        let aes: @convention(block) (String, String, String) -> String = {
+            data, key, iv in
+            LXScriptRuntime.aesEncrypt(data: data, key: key, iv: iv)
+        }
+        let randomBytes: @convention(block) (Int) -> String = { count in
+            var bytes = [UInt8](repeating: 0, count: max(0, min(count, 4096)))
+            _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+            return String(bytes.map { Character(UnicodeScalar($0)) })
+        }
         let lx: [String: Any] = [
             "version": "2.0.0",
             "env": "mobile",
@@ -191,43 +240,130 @@ final class LXScriptRuntime: @unchecked Sendable {
             ],
             "on": on, "send": send, "request": request,
             "utils": [
-                "crypto": ["md5": md5, "sha1": sha1, "sha256": sha256],
+                "crypto": ["md5": md5, "sha1": sha1, "sha256": sha256,
+                           "aesEncrypt": aes,
+                           "randomBytes": randomBytes],
                 "buffer": [:], "zlib": [:],
             ],
         ]
         ctx.setObject(lx, forKeyedSubscript: "lx" as NSString)
+        ctx.setObject(schedule, forKeyedSubscript: "__lxSchedule" as NSString)
+        ctx.setObject(cancelTimer, forKeyedSubscript: "__lxCancel" as NSString)
         ctx.evaluateScript("""
+        globalThis.console = { log: function(){}, info: function(){},
+          warn: function(){}, error: function(){}, debug: function(){} };
+        var __lxTimers = {}, __lxNextTimer = 1;
+        globalThis.__lxFire = function(id) {
+          var t = __lxTimers[id]; if (!t) return;
+          if (!t.repeat) delete __lxTimers[id];
+          try { t.fn.apply(null, t.args); } catch (e) {}
+        };
+        globalThis.setTimeout = function(fn, ms) {
+          var id = __lxNextTimer++;
+          __lxTimers[id] = { fn: fn, repeat: false,
+            args: Array.prototype.slice.call(arguments, 2) };
+          __lxSchedule(id, Number(ms) || 0, false); return id;
+        };
+        globalThis.setInterval = function(fn, ms) {
+          var id = __lxNextTimer++;
+          __lxTimers[id] = { fn: fn, repeat: true,
+            args: Array.prototype.slice.call(arguments, 2) };
+          __lxSchedule(id, Number(ms) || 0, true); return id;
+        };
+        globalThis.clearTimeout = globalThis.clearInterval = function(id) {
+          delete __lxTimers[id]; __lxCancel(Number(id) || 0);
+        };
+        var __b64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        globalThis.btoa = function(str) {
+          var out = '', i = 0;
+          while (i < str.length) {
+            var a = str.charCodeAt(i++) & 255;
+            var b = i < str.length ? str.charCodeAt(i++) & 255 : NaN;
+            var c = i < str.length ? str.charCodeAt(i++) & 255 : NaN;
+            out += __b64[a >> 2];
+            out += __b64[((a & 3) << 4) | (isNaN(b) ? 0 : b >> 4)];
+            out += isNaN(b) ? '=' : __b64[((b & 15) << 2) | (isNaN(c) ? 0 : c >> 6)];
+            out += isNaN(c) ? '=' : __b64[c & 63];
+          } return out;
+        };
+        globalThis.atob = function(str) {
+          str = String(str).replace(/[^A-Za-z0-9+/=]/g, '');
+          var out = '', i = 0;
+          while (i < str.length) {
+            var a = __b64.indexOf(str[i++]), b = __b64.indexOf(str[i++]);
+            var c = __b64.indexOf(str[i++]), d = __b64.indexOf(str[i++]);
+            out += String.fromCharCode((a << 2) | (b >> 4));
+            if (c >= 0 && str[i-2] !== '=') out += String.fromCharCode(((b & 15) << 4) | (c >> 2));
+            if (d >= 0 && str[i-1] !== '=') out += String.fromCharCode(((c & 3) << 6) | d);
+          } return out;
+        };
+        globalThis.TextEncoder = function() {};
+        TextEncoder.prototype.encode = function(str) {
+          var utf8 = unescape(encodeURIComponent(String(str)));
+          var arr = new Uint8Array(utf8.length);
+          for (var i = 0; i < utf8.length; i++) arr[i] = utf8.charCodeAt(i);
+          return arr;
+        };
+        globalThis.TextDecoder = function() {};
+        TextDecoder.prototype.decode = function(buf) {
+          var bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf || []);
+          var s = '';
+          for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+          try { return decodeURIComponent(escape(s)); } catch (e) { return s; }
+        };
+        function __toBinary(data) {
+          if (typeof data === 'string') return data;
+          if (data instanceof Uint8Array || Array.isArray(data)) {
+            var s = ''; for (var i = 0; i < data.length; i++)
+              s += String.fromCharCode(data[i] & 255); return s;
+          }
+          if (data && data.buffer) return __toBinary(new Uint8Array(data.buffer));
+          return String(data == null ? '' : data);
+        }
         globalThis.lx.utils.buffer = {
-          from: (data, enc) => {
-            if (typeof data !== 'string') return data;
+          from: function(data, enc) {
+            if (typeof data !== 'string') return __toBinary(data);
             if (enc === 'base64') return atob(data);
             if (enc === 'hex') {
-              let out = '';
-              for (let i = 0; i + 1 < data.length; i += 2)
+              var out = '';
+              for (var i = 0; i + 1 < data.length; i += 2)
                 out += String.fromCharCode(parseInt(data.substr(i, 2), 16));
               return out;
             }
+            if (enc === 'utf8' || enc === 'utf-8')
+              return unescape(encodeURIComponent(data));
             return data;
           },
-          bufToString: (buf, enc) => {
-            const text = typeof buf === 'string' ? buf : String(buf);
+          bufToString: function(buf, enc) {
+            var text = __toBinary(buf);
             if (enc === 'base64') return btoa(text);
             if (enc === 'hex') {
-              let out = '';
-              for (let i = 0; i < text.length; i++)
-                out += text.charCodeAt(i).toString(16).padStart(2, '0');
+              var out = '';
+              for (var i = 0; i < text.length; i++)
+                out += (text.charCodeAt(i) & 255).toString(16).padStart(2, '0');
               return out;
+            }
+            if (enc === 'utf8' || enc === 'utf-8') {
+              try { return decodeURIComponent(escape(text)); }
+              catch (e) { return text; }
             }
             return text;
           },
         };
         globalThis.lx.utils.zlib = {
-          inflate: (data, cb) => cb && cb(new Error('unsupported')),
-          deflate: (data, cb) => cb && cb(new Error('unsupported')),
+          inflate: function(data, cb) { cb && cb(new Error('unsupported')); },
+          deflate: function(data, cb) { cb && cb(new Error('unsupported')); },
         };
         """)
+        ctx.exception = nil
         ctx.evaluateScript(script)
-        if ctx.exception != nil { return nil }
+        if let exception = ctx.exception {
+            lock.lock()
+            lastError = exception.toString() ?? ""
+            let usable = requestHandler != nil || initDone
+            lock.unlock()
+            if !usable { return nil }
+        }
         return ctx
     }
 
@@ -291,6 +427,36 @@ final class LXScriptRuntime: @unchecked Sendable {
         }.resume()
     }
 
+    static func aesEncrypt(data: String, key: String,
+                           iv: String) -> String {
+        func bytes(_ text: String) -> [UInt8] {
+            text.unicodeScalars.map { UInt8($0.value & 0xff) }
+        }
+        let input = bytes(data)
+        var keyBytes = bytes(key)
+        if ![16, 24, 32].contains(keyBytes.count) {
+            keyBytes = Array(keyBytes.prefix(32))
+            while keyBytes.count < 16 { keyBytes.append(0) }
+            if ![16, 24, 32].contains(keyBytes.count) {
+                keyBytes = Array(keyBytes.prefix(16))
+            }
+        }
+        let ivBytes = bytes(iv)
+        var out = [UInt8](repeating: 0,
+                          count: input.count + kCCBlockSizeAES128)
+        var moved = 0
+        let status = CCCrypt(
+            CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES),
+            CCOptions(kCCOptionPKCS7Padding
+                      | (ivBytes.isEmpty ? kCCOptionECBMode : 0)),
+            keyBytes, keyBytes.count,
+            ivBytes.isEmpty ? nil : UnsafeRawPointer(ivBytes),
+            input, input.count, &out, out.count, &moved)
+        guard status == kCCSuccess else { return "" }
+        return String(out.prefix(moved).map {
+            Character(UnicodeScalar($0)) })
+    }
+
     /// Run the script once and collect what it declares.
     func probe(script: String) async throws -> [String: [String]] {
         try await withCheckedThrowingContinuation { cont in
@@ -301,7 +467,13 @@ final class LXScriptRuntime: @unchecked Sendable {
             }
             queue.async { [weak self] in
                 guard let self, let ctx = self.makeContext(script: script)
-                else { finish(.failure(LXScriptError.notCompatible)); return }
+                else {
+                    let why = self.lastError
+                    finish(.failure(why.isEmpty
+                        ? LXScriptError.notCompatible
+                        : LXScriptError.scriptError(why)))
+                    return
+                }
                 self.context = ctx
                 // Scripts may finish initialising after a host
                 // request; give that a short window.
@@ -310,8 +482,8 @@ final class LXScriptRuntime: @unchecked Sendable {
                     let done = self.initDone
                     let sources = self.declaredSources
                     self.lock.unlock()
-                    if done { finish(.success(sources)) }
-                    else { finish(.failure(LXScriptError.notCompatible)) }
+                    _ = done
+                    finish(.success(sources))
                 }
                 // Fast path when inited fired synchronously.
                 self.lock.lock()
@@ -493,16 +665,10 @@ final class LXScriptStore: ObservableObject {
             addedAt: Int(Date().timeIntervalSince1970))
         try trimmed.write(to: LXScriptFiles.fileURL(entry.id),
                           atomically: true, encoding: .utf8)
-        do {
-            entry.sources = try await LXScriptRuntime(entry: entry)
-                .probe(script: trimmed)
-        } catch {
-            if replaceID == nil {
-                try? FileManager.default.removeItem(
-                    at: LXScriptFiles.fileURL(entry.id))
-            }
-            throw error
-        }
+        // A script that parses is kept even when it has not
+        // declared itself yet; playback retries it live.
+        entry.sources = (try? await LXScriptRuntime(entry: entry)
+            .probe(script: trimmed)) ?? [:]
         if let replaceID,
            let index = entries.firstIndex(where: { $0.id == replaceID }) {
             entry.enabled = entries[index].enabled

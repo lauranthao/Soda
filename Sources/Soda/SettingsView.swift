@@ -714,13 +714,14 @@ struct SettingsView: View {
                 .sodaBottomSheet(.compact)
             }
             .fileImporter(isPresented: $showScriptImporter,
-                          allowedContentTypes: [.javaScript, .plainText, .text],
+                          allowedContentTypes: [.item],
                           allowsMultipleSelection: false) { result in
                 guard case .success(let urls) = result,
                       let url = urls.first else { return }
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                guard let text = try? String(contentsOf: url, encoding: .utf8)
+                guard let data = try? Data(contentsOf: url),
+                      let text = LXScriptFiles.decodeText(data)
                 else {
                     message = "这个文件读不了，换一份脚本文件再试。"
                     return

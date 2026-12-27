@@ -2424,4 +2424,44 @@ final class Build194Tests: XCTestCase {
             LXScriptFiles.publicHTTPS("http://example.com/a.js")?.scheme,
             "https")
     }
+
+    func testImportedScriptProbeAndMusicURL() async throws {
+        let script = """
+        // @name TestScript
+        // @version 1.0
+        const { EVENT_NAMES, on, send, utils } = globalThis.lx
+        console.log('hi', atob(btoa('ok')))
+        const enc = utils.crypto.aesEncrypt(
+          utils.buffer.from('hello', 'utf8'),
+          utils.buffer.from('0123456789abcdef', 'utf8'),
+          utils.buffer.from('abcdef0123456789', 'utf8'))
+        if (!enc || enc.length < 16) throw new Error('aes')
+        if (utils.crypto.randomBytes(8).length !== 8) throw new Error('rand')
+        if (new TextDecoder().decode(new TextEncoder().encode('歌')) !== '歌')
+          throw new Error('text')
+        on(EVENT_NAMES.request, ({ action, source, info }) => {
+          if (action !== 'musicUrl') return Promise.reject(new Error('x'))
+          return new Promise(resolve => setTimeout(
+            () => resolve('https://example.com/song.mp3'), 10))
+        })
+        setTimeout(() => send(EVENT_NAMES.inited, {
+          sources: { wy: { qualitys: ['320k', 'flac'] } },
+        }), 20)
+        """
+        let entry = LXScriptEntry(
+            id: "test", name: "TestScript", version: "1.0", author: "",
+            digest: "", enabled: true, sources: [:], addedAt: 0)
+        let sources = try await LXScriptRuntime(entry: entry)
+            .probe(script: script)
+        XCTAssertEqual(sources["wy"], ["320k", "flac"])
+        try script.write(to: LXScriptFiles.fileURL(entry.id),
+                         atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(
+            at: LXScriptFiles.fileURL(entry.id)) }
+        let song = Song(name: "a", artist: "b", durationMS: 1000,
+                        platform: .netease, handle: "1")
+        let url = try await LXScriptRuntime(entry: entry)
+            .musicURL(song: song, token: "320k")
+        XCTAssertEqual(url.absoluteString, "https://example.com/song.mp3")
+    }
 }
