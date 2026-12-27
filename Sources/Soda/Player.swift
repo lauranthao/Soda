@@ -2058,6 +2058,20 @@ final class Player: ObservableObject {
                       boundGeneration == self.startGeneration,
                       self.av?.currentItem === item else { return }
                 let now = time.seconds.isFinite ? time.seconds : 0
+                // Position only advances once the new item is
+                // actually producing playback time; this is a
+                // more reliable end-to-end "first sound" marker
+                // than AVPlayer's timeControlStatus alone.
+                if now > 0.05, let requestedAt = self.pendingAudibleStartAt {
+                    let totalMilliseconds = Int(
+                        Date().timeIntervalSince(requestedAt) * 1000)
+                    if totalMilliseconds >= 800 {
+                        SodaDiagnostics.shared.record(
+                            category: "播放耗时",
+                            message: "点歌到开始出声耗时 \(totalMilliseconds)ms")
+                    }
+                    self.pendingAudibleStartAt = nil
+                }
                 // The lyric cursor follows at observer rate; the
                 // published position (and the page it re-renders)
                 // stays on its half-second cadence.
@@ -2198,17 +2212,6 @@ final class Player: ObservableObject {
                         self.holdStallAssertion()
                     }
                 } else if status == .playing || status == .paused {
-                    if status == .playing,
-                       let requestedAt = self.pendingAudibleStartAt {
-                        let totalMilliseconds = Int(
-                            Date().timeIntervalSince(requestedAt) * 1000)
-                        if totalMilliseconds >= 800 {
-                            SodaDiagnostics.shared.record(
-                                category: "播放耗时",
-                                message: "点歌到开始出声耗时 \(totalMilliseconds)ms")
-                        }
-                        self.pendingAudibleStartAt = nil
-                    }
                     // Paused clears the spinner too: gating
                     // this on wantsPlay left it spinning
                     // forever after a stall-then-pause.
