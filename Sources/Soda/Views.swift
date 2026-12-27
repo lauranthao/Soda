@@ -481,6 +481,10 @@ final class CoverCache {
             return Self.downsampled(img)
         }.value
         if let diskHit { store(diskHit, for: key); return diskHit }
+        // Offline mode: covers already on disk still show,
+        // nothing new is fetched for artwork either.
+        guard !UserDefaults.standard.bool(forKey: "offlineMode")
+        else { return nil }
         var req = URLRequest(url: url, timeoutInterval: 15)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         if let host = url.host {

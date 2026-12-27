@@ -620,6 +620,12 @@ struct NativeSourceProvider {
     /// the per-host circuit breaker instead.
     enum FailureKind: Sendable {
         case timeout, rateLimited, upstream, notFound, preview, busy, unknown
+        /// 403: the address, headers or risk control refused,
+        /// not the song. Transient for negative-cache
+        /// purposes (a fresh address may play at once), but
+        /// not an upstream fault either, so it never counts
+        /// against the host in the circuit breaker.
+        case forbidden
         var isDeterministic: Bool { self == .notFound || self == .preview }
         var countsAgainstLine: Bool {
             self == .upstream || self == .rateLimited || self == .timeout
@@ -4423,7 +4429,19 @@ struct NativeSourceProvider {
                     await HostGate.shared.recordRateLimited(
                         host: url.host ?? "", retryAfter: retryAfter)
                     throw miss("现在有点忙，稍后再试", kind: .rateLimited)
-                case 403, 404, 410:
+                case 403:
+                    // Forbidden is the address, the headers or
+                    // risk control talking, not the song: it
+                    // must never be negative-cached as a
+                    // deterministic refusal, or one expired
+                    // signature blocks the song for minutes
+                    // after a fresh address would play.
+                    if !allowErrorStatus {
+                        throw miss(
+                            "这首歌暂时放不了，稍后再试",
+                            kind: .forbidden)
+                    }
+                case 404, 410:
                     if !allowErrorStatus {
                         throw miss(
                             "这首歌暂时放不了，稍后再试",
@@ -4632,7 +4650,9 @@ struct NativeSourceProvider {
         switch response.statusCode {
         case 429:
             throw miss("现在有点忙，稍后再试", kind: .rateLimited)
-        case 403, 404, 410:
+        case 403:
+            throw miss("这首歌暂时放不了，稍后再试", kind: .forbidden)
+        case 404, 410:
             throw miss("这首歌暂时放不了，稍后再试", kind: .notFound)
         default:
             throw miss(
@@ -4655,7 +4675,14 @@ struct NativeSourceProvider {
     ) async throws -> Double? {
         if url.isFileURL { return nil }
         let config = NativeSourceConfig.current
-        let timeout = min(Double(config.number("probeTimeoutMS", 3000)) / 1000, 0.25)
+        // The configured probe budget, capped at three
+        // seconds. The old quarter-second cap made the
+        // setting dead code and, paired with passing on
+        // timeout below, let a hanging dead address win
+        // the race and cancel every live candidate.
+        let timeout = min(max(
+            Double(config.number("probeTimeoutMS", 3000)) / 1000,
+            0.25), 3.0)
         var headers = StreamCache.headers(for: url)
         headers["Range"] = "bytes=0-1"
         var lastError: Error = miss("这首歌暂时放不了，稍后再试", kind: .upstream)
@@ -4667,6 +4694,15 @@ struct NativeSourceProvider {
                     timeout: timeout)
                 switch response.statusCode {
                 case 200, 206:
+                    // A page or playlist behind a 200 proves
+                    // nothing about the song; it is not a
+                    // playable address however fast it came.
+                    guard StreamCache.isPlayableMIME(
+                        response.mimeType) else {
+                        throw miss(
+                            "这首歌暂时放不了，稍后再试",
+                            kind: .upstream)
+                    }
                     var total: Double?
                     if let range = response.value(
                         forHTTPHeaderField: "Content-Range"),
@@ -4686,7 +4722,7 @@ struct NativeSourceProvider {
                     }
                     return total
                 case 403:
-                    lastError = miss("这首歌暂时放不了，稍后再试", kind: .notFound)
+                    lastError = miss("这首歌暂时放不了，稍后再试", kind: .forbidden)
                     // Header variants: another UA, then a
                     // plain HEAD with no Range at all.
                     if variant == 0 {
@@ -4711,14 +4747,17 @@ struct NativeSourceProvider {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                // Probe timed out: the address may still
-                // play; do not spend seconds proving it.
-                // The probe error arrives classified as a
-                // Failure, never as a raw URLError — checking
-                // for URLError here made this release dead
-                // code and every slow CDN a hard failure.
+                // Probe timed out: this address did not prove
+                // it serves the song, so it does not win.
+                // Passing it let a hanging dead address beat
+                // every live candidate still racing (the
+                // first success cancels the rest) and the
+                // failure only surfaced in the player, long
+                // after the alternatives were gone. A timeout
+                // is transient, never negative-cached, and
+                // the other candidates are still in flight.
                 if failureKind(error) == .timeout {
-                    return nil
+                    throw error
                 }
                 if isDeterministic(error)
                     && failureKind(error) != .notFound {

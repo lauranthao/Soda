@@ -39,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 212;
+const sodaBuild = 213;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -155,7 +155,18 @@ class Song {
   /// unknown instead of borrowing the download setting.
   String? downloadedQuality;
 
-  String get id => '${line.name}:$handle:$name';
+  // Length-prefixed identity fields (mirrors the iOS Song.id):
+  // a separator inside a handle or title can never shift a
+  // field boundary, the numeric id some lines resolve with is
+  // part of the identity, and a weak handle (empty or an
+  // import placeholder) also keys on artist, album and length.
+  String get id {
+    final parts = <String>[line.name, handle, numericID ?? '', name];
+    if (handle.isEmpty || handle.startsWith('import:')) {
+      parts.addAll([artist, album, '${durationMS < 0 ? 0 : durationMS}']);
+    }
+    return parts.map((p) => '${p.length}:$p').join('|');
+  }
   String get durationText {
     final s = max(durationMS ~/ 1000, 0);
     return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';

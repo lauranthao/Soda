@@ -568,6 +568,20 @@ struct SongListView: View {
         case nil: return songs
         }
     }
+    /// An owned playlist's hero follows the library's
+    /// current cover file, not the path captured when the
+    /// row was tapped: changing the cover elsewhere (or
+    /// clearing it) refreshes this page too.
+    private var displayCover: String? {
+        if case .playlist(let id) = live,
+           let playlist = library.playlists.first(
+               where: { $0.id == id }) {
+            return playlist.coverFile.map {
+                Library.coverURL($0).path
+            } ?? playlist.songs.first?.cover
+        }
+        return cover ?? liveSongs.first?.cover
+    }
     private var displayTitle: String {
         if case .playlist(let id) = live,
            let name = library.playlists.first(where: { $0.id == id })?.name {
@@ -683,7 +697,7 @@ struct SongListView: View {
                 let currentSongs = currentRows.map(\.song)
                 List {
                     Section {
-                        DetailHero(cover: cover ?? liveSongs.first?.cover, title: displayTitle,
+                        DetailHero(cover: displayCover, title: displayTitle,
                                    subtitle: artistStyle ? nil : subtitle,
                                    metadata: artistStyle ? nil
                                        : metadataLine

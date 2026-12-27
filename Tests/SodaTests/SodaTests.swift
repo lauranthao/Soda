@@ -1072,6 +1072,42 @@ final class DataMigrationRecoveryTests: XCTestCase {
         XCTAssertNil(playlist.coverFile)
     }
 
+    func testSongIDSeparatesSecondHandlesAndWeakHandles() {
+        // Same platform, handle and title, different second
+        // handle: different songs, different ids.
+        let a = Song(name: "歌", artist: "人", platform: .migu,
+                     handle: "h1", contentID: "c1")
+        let b = Song(name: "歌", artist: "人", platform: .migu,
+                     handle: "h1", contentID: "c2")
+        XCTAssertNotEqual(a.id, b.id)
+        let c = Song(name: "歌", artist: "人", platform: .qq,
+                     handle: "m1", mediaMid: "mm1")
+        let d = Song(name: "歌", artist: "人", platform: .qq,
+                     handle: "m1", mediaMid: "mm2")
+        XCTAssertNotEqual(c.id, d.id)
+        // A separator inside a field cannot shift boundaries.
+        let e = Song(name: "x", artist: "人", platform: .netease,
+                     handle: "1|1:x")
+        let f = Song(name: "1:x", artist: "人", platform: .netease,
+                     handle: "1")
+        XCTAssertNotEqual(e.id, f.id)
+        // Weak handles key on artist/album/length too.
+        let g = Song(name: "歌", artist: "甲", album: "一",
+                     durationMS: 1000, platform: .spotify, handle: "")
+        let h = Song(name: "歌", artist: "乙", album: "二",
+                     durationMS: 2000, platform: .spotify, handle: "")
+        XCTAssertNotEqual(g.id, h.id)
+        // A real catalog handle keeps one id across metadata
+        // variants and a downloaded copy of the same entry.
+        let i = Song(name: "歌", artist: "人", album: "一",
+                     platform: .netease, handle: "42")
+        var j = Song(name: "歌", artist: "人 / 客", album: "",
+                     platform: .netease, handle: "42")
+        XCTAssertEqual(i.id, j.id)
+        j.localFile = "42.mp3"
+        XCTAssertEqual(i.id, j.id)
+    }
+
     func testSongRoundTripPreservesIdentity() throws {
         let song = Song(name: "歌", artist: "人", album: "专辑",
                         cover: "https://example.com/c.jpg",
@@ -1257,6 +1293,21 @@ final class StreamCacheVerdictTests: XCTestCase {
                 StreamCache.verdict(statusCode: code, contentRange: nil,
                                     expectedLength: -1, fetchStart: 0),
                 .failFast, "\(code)")
+        }
+    }
+    func testPlayableMIMERejectsPagesAndPlaylists() {
+        for mime in ["text/html", "text/html; charset=utf-8",
+                     "application/json", "application/xml",
+                     "image/jpeg",
+                     "application/vnd.apple.mpegurl",
+                     "audio/x-mpegurl"] {
+            XCTAssertFalse(StreamCache.isPlayableMIME(mime), mime)
+        }
+        for mime in ["audio/mpeg", "audio/flac", "audio/mp4",
+                     "application/octet-stream", "video/mp4",
+                     "", nil] as [String?] {
+            XCTAssertTrue(StreamCache.isPlayableMIME(mime),
+                          mime ?? "nil")
         }
     }
     func testServerErrorRetries() {
@@ -2466,7 +2517,7 @@ final class Build194Tests: XCTestCase {
     }
 
     func testMatchRuleVersionBumped() {
-        XCTAssertEqual(StreamCache.matchRuleVersion, 2)
+        XCTAssertEqual(StreamCache.matchRuleVersion, 3)
     }
 
     func testAggregateScoreExactTitleWins() {

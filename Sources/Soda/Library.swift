@@ -555,12 +555,24 @@ final class Library: ObservableObject {
     }
     func setPlaylistCover(_ id: String, jpeg: Data) {
         guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
-        let name = (id as NSString).lastPathComponent + ".jpg"
+        // A fresh file name per cover: rewriting the same
+        // path left coverFile unchanged, so the artwork
+        // view's task never reran and the image cache kept
+        // serving the old picture under the same key — the
+        // new cover only appeared after a relaunch. A new
+        // name is a new cache key everywhere at once.
+        let base = (id as NSString).lastPathComponent
+        let name = base + "-" + UUID().uuidString + ".jpg"
         let url = Self.coverURL(name)
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard (try? jpeg.write(to: url, options: .atomic)) != nil else { return }
+        let previous = playlists[i].coverFile
         playlists[i].coverFile = name; save()
+        if let previous, previous != name {
+            try? FileManager.default.removeItem(
+                at: Self.coverURL(previous))
+        }
         SodaEventStore.shared.record(.playlistUpdated, detail: playlists[i].name, source: "library")
     }
     func clearPlaylistCover(_ id: String) {
@@ -1034,9 +1046,24 @@ extension Library {
             }
         }
 
-        // Intelligence records merge idempotently: events and
-        // rules by id, feedback by union, so restoring twice
-        // never doubles anything.
+        guard flushSave() else {
+            liked = snapshot.liked; likedIDs = snapshot.likedIDs
+            playlists = snapshot.playlists; recent = snapshot.recent
+            stats = snapshot.stats
+            favouriteArtists = snapshot.favouriteArtists
+            favouriteAlbums = snapshot.favouriteAlbums
+            playDays = snapshot.playDays; playHours = snapshot.playHours
+            playHistory = snapshot.playHistory
+            throw SodaBackupError.saveFailed
+        }
+        // Intelligence records merge only after the library
+        // write has landed: each store persists itself the
+        // moment it merges, so merging before the flush left
+        // a failed restore half-applied (events, feedback,
+        // rules already restored) while the library rolled
+        // back and the error said nothing had moved. The
+        // merges are idempotent, so restoring twice never
+        // doubles anything.
         if let incoming = backup.events {
             SodaEventStore.shared.mergeRestored(incoming)
         }
@@ -1051,17 +1078,6 @@ extension Library {
         }
         if let incoming = backup.radioHistory {
             SodaRadioHistoryStore.shared.mergeRestored(incoming)
-        }
-
-        guard flushSave() else {
-            liked = snapshot.liked; likedIDs = snapshot.likedIDs
-            playlists = snapshot.playlists; recent = snapshot.recent
-            stats = snapshot.stats
-            favouriteArtists = snapshot.favouriteArtists
-            favouriteAlbums = snapshot.favouriteAlbums
-            playDays = snapshot.playDays; playHours = snapshot.playHours
-            playHistory = snapshot.playHistory
-            throw SodaBackupError.saveFailed
         }
         return SodaImportResult(newPlaylists: newPlaylists, newSongs: newSongs,
                                 newLiked: newLiked, newStats: newStats)

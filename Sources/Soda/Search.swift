@@ -1192,6 +1192,15 @@ enum SearchService {
             return await lyricsUncached(for: song)
         }
         let key = lyricsCacheKey(for: song)
+        // Offline mode means no network, lyrics included:
+        // a cached lyric still shows, a local file's own
+        // lyrics still read above, but nothing is fetched.
+        if UserDefaults.standard.bool(forKey: "offlineMode") {
+            lyricsCacheLock.lock()
+            let hit = lyricsCache[key]
+            lyricsCacheLock.unlock()
+            return hit ?? SodaLyrics()
+        }
         lyricsCacheLock.lock()
         if let hit = lyricsCache[key] {
             lyricsCacheOrder.removeAll { $0 == key }
@@ -1411,6 +1420,10 @@ enum SearchService {
                         .appendingPathComponent(
                             (coverPath as NSString).lastPathComponent).path))
         guard coverMissing || song.album.isEmpty || artistMissing
+        else { return song }
+        // Enrichment is an online match; offline mode keeps
+        // the local metadata as it is.
+        guard !UserDefaults.standard.bool(forKey: "offlineMode")
         else { return song }
         guard let match = await onlineMatch(for: song) else { return song }
         var out = song

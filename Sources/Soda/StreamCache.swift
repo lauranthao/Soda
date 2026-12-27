@@ -23,7 +23,12 @@ enum StreamCache {
     /// bytes gathered under older rules are then no longer
     /// trusted for direct playback and are re-resolved under
     /// the current rules instead of replayed as-is.
-    static let matchRuleVersion = 2
+    // 3: responses whose MIME type is a page, a playlist or
+    // other non-audio body are no longer accepted as stream
+    // bytes; entries gathered before that check may hold an
+    // error page recorded as a complete song, so they are
+    // re-resolved instead of replayed.
+    static let matchRuleVersion = 3
 
     /// Who a cache entry claims to be. A complete file is only
     /// played straight from disk when every field still matches
@@ -512,6 +517,35 @@ enum StreamCache {
             if let data = try? JSONEncoder().encode(self) {
                 try? data.write(to: url, options: .atomic)
             }
+        }
+    }
+
+    /// Whether a response body may be stream bytes at all.
+    /// A 200 carrying an error page, a login wall, a playlist
+    /// or a JSON refusal is not a song: accepting it wrote
+    /// the page into the cache file, recorded its length as
+    /// the song total, and the entry then replayed as a
+    /// complete file forever. Audio types pass, and so do
+    /// the generic binary labels CDNs legitimately serve
+    /// audio under (octet-stream, an mp4 container, or no
+    /// label at all); only known non-audio bodies fail.
+    static func isPlayableMIME(_ mime: String?) -> Bool {
+        guard let mime = mime?.lowercased()
+            .split(separator: ";").first
+            .map({ $0.trimmingCharacters(in: .whitespaces) }),
+              !mime.isEmpty
+        else { return true }
+        if mime.hasPrefix("audio/") {
+            return mime != "audio/x-mpegurl"
+                && mime != "audio/mpegurl"
+                && mime != "audio/vnd.apple.mpegurl"
+        }
+        switch mime {
+        case "application/octet-stream", "binary/octet-stream",
+             "application/ogg", "video/mp4", "video/x-m4v":
+            return true
+        default:
+            return false
         }
     }
 
@@ -1068,6 +1102,17 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
                 retryOrFinish(entry, error: URLError(.badServerResponse))
                 return
             }
+            // A page, playlist or JSON body behind a 200 is
+            // not stream bytes: fail this address at once so
+            // the player re-resolves, instead of writing the
+            // body into the cache and recording its length
+            // as a complete song. Nothing is recorded in the
+            // metadata before this check.
+            guard StreamCache.isPlayableMIME(http.mimeType) else {
+                completionHandler(.cancel)
+                finish(entry, error: URLError(.badServerResponse))
+                return
+            }
             // One verdict decides placement before any byte is
             // accepted: status, Content-Range shape, and the
             // gap check all live in the pure function, so a
@@ -1126,7 +1171,11 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
                     }
                 }
                 if total > 0 { meta.total = total }
-                if let mime = http.mimeType, mime.hasPrefix("audio/"),
+                // First audio label wins: a resume answered by
+                // another node under a different label must
+                // not relabel bytes already in the file.
+                if meta.contentType == nil,
+                   let mime = http.mimeType, mime.hasPrefix("audio/"),
                    let uti = UTType(mimeType: mime) {
                     meta.contentType = uti.identifier
                 }
@@ -1234,7 +1283,14 @@ final class StreamCacheLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessi
                 ? (meta.total <= 0 || reachedResourceEnd)
                 : (entry.delivered >= entry.wantedLength
                    || reachedResourceEnd)
-            let satisfied = error == nil && entry.sawResponse && reachedEnd
+            // A clean close that delivered nothing (an empty
+            // 200, a body that never arrived) is not the end
+            // of the song: finishing successfully handed the
+            // player an empty resource it could only fail on,
+            // with no retry left in this loader.
+            let satisfied = error == nil && entry.sawResponse
+                && reachedEnd
+                && (entry.delivered > 0 || entry.wantedLength == 0)
             if satisfied {
                 finish(entry, error: nil)
             } else {

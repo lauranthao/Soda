@@ -35,7 +35,29 @@ enum Platform: String, Codable, CaseIterable {
 }
 
 struct Song: Identifiable, Codable, Equatable, Hashable {
-    var id: String { platform.rawValue + ":" + handle + ":" + name }
+    /// Length-prefixed identity fields, so a separator inside
+    /// a handle or title can never shift a field boundary and
+    /// collide with a different entry. The second handles some
+    /// lines resolve with (media / numeric / content id) are
+    /// part of the identity: two entries sharing platform,
+    /// handle and title but differing in those ids are
+    /// different songs and must not dedupe, like, queue or
+    /// cache as one. A weak handle (empty, or an import
+    /// placeholder with no catalog id behind it) carries no
+    /// identity of its own, so artist, album and length join
+    /// the key for those entries only; a real catalog handle
+    /// keeps one id across metadata variants of the same
+    /// entry. Cover and local file stay out: a downloaded
+    /// copy is the same song as its catalog entry.
+    var id: String {
+        var parts = [platform.rawValue, handle, mediaMid ?? "",
+                     numericID ?? "", contentID ?? "", name]
+        if handle.isEmpty || handle.hasPrefix("import:") {
+            parts += [artist, album, String(max(durationMS, 0))]
+        }
+        return parts.map { "\($0.utf8.count):\($0)" }
+            .joined(separator: "|")
+    }
     var name: String
     var artist: String
     var album: String = ""

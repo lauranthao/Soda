@@ -215,8 +215,9 @@ final class Player: ObservableObject {
             }
         }
     }
-    @Published var shuffle = false {
+    @Published var shuffle = UserDefaults.standard.bool(forKey: "soda.shuffle") {
         didSet {
+            UserDefaults.standard.set(shuffle, forKey: "soda.shuffle")
             if shuffle { repeatOne = false }
             if shuffle != oldValue { clearPreparedNext() }
         }
@@ -264,14 +265,15 @@ final class Player: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "eqCustomName")
         eqState.set(eqPreset)
     }
-    @Published var repeatOne = false {
+    @Published var repeatOne = UserDefaults.standard.bool(forKey: "soda.repeatOne") {
         didSet {
+            UserDefaults.standard.set(repeatOne, forKey: "soda.repeatOne")
             if repeatOne { shuffle = false }
             if repeatOne != oldValue { clearPreparedNext() }
         }
     }
     /// Remote-command playback rate; 1 is normal speed.
-    @Published var playbackRate: Double = 1
+    @Published var playbackRate: Double = { let r = UserDefaults.standard.double(forKey: "soda.playbackRate"); return r > 0 ? r : 1 }()
     private var seekTask: Task<Void, Never>?
     @Published var autoMix = UserDefaults.standard.bool(forKey: "autoMix") {
         didSet {
@@ -459,6 +461,7 @@ final class Player: ObservableObject {
     /// (setting AVPlayer.rate while paused would start it).
     func setPlaybackRate(_ rate: Double) {
         playbackRate = rate
+        UserDefaults.standard.set(rate, forKey: "soda.playbackRate")
         if isPlaying { playAtRate() }
         publishProgress()
     }
@@ -1496,6 +1499,10 @@ final class Player: ObservableObject {
             // already resolved and buffered: hand over to it
             // directly instead of resolving again at the tail.
             if !fresh, !crossOnly, resumeAt == 0, startQuality == quality,
+               // A prepared deck backed by a network loader
+               // must not hand over once offline begins; a
+               // staged file (no loader) still may.
+               !resolveBlockedOffline || preparedLoader == nil,
                preparedNextID == song.id, let preparedItem = preparedNextItem,
                let preparedPlayer = preparedNextPlayer, preparedItem.status != .failed {
                 if let preparedQuality {
@@ -1553,9 +1560,35 @@ final class Player: ObservableObject {
             var arrivedTier = startQuality
             var arrivedKbps: Int?
             let resolveStarted = Date()
+            // Offline, a complete cache entry at any tier
+            // beats refusing the song: the entry was recorded
+            // under the tier that actually arrived, which is
+            // often below the picked tier after a downgrade,
+            // and asking only for the picked tier made a
+            // fully cached song unplayable offline. The
+            // badge reports the tier that really plays.
+            // Online the picked tier still leads and a
+            // lower-tier entry never silently downgrades.
+            var offlineCached: (url: URL, tier: Quality)?
+            if !fresh, !crossOnly, song.localFile == nil,
+               resolveBlockedOffline {
+                for tier in [startQuality]
+                    + Quality.allCases.filter { $0 != startQuality } {
+                    if let cached = StreamCache.completeFile(
+                        songID: song.id, tier: tier.rawValue,
+                        identity: Self.cacheIdentity(
+                            for: song, actualTier: tier)) {
+                        offlineCached = (cached, tier)
+                        break
+                    }
+                }
+            }
             let wantedIdentity = Self.cacheIdentity(
                 for: song, actualTier: startQuality)
-            if !fresh, !crossOnly, song.localFile == nil,
+            if let offlineCached {
+                url = offlineCached.url
+                arrivedTier = offlineCached.tier
+            } else if !fresh, !crossOnly, song.localFile == nil,
                let cached = StreamCache.completeFile(
                    songID: song.id, tier: startQuality.rawValue,
                    identity: wantedIdentity) {
@@ -2643,6 +2676,13 @@ final class Player: ObservableObject {
             try? FileManager.default.removeItem(at: tmp)
             return nil
         }
+        // An error page long enough to pass the byte floor
+        // is still not a song, and staging it would adopt
+        // it into the cache as a complete entry.
+        guard StreamCache.isPlayableMIME(response.mimeType) else {
+            try? FileManager.default.removeItem(at: tmp)
+            return nil
+        }
         let bytes = (try? FileManager.default.attributesOfItem(
             atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
         let minimum: Int64 = song.durationMS > 0
@@ -2790,6 +2830,7 @@ final class Player: ObservableObject {
     }
     private func maybeBeginMix() {
         guard autoMix, isPlaying, wantsPlay, !launchPending, !starting,
+              !resolveBlockedOffline || preparedLoader == nil,
               !repeatOne, !sleepAfterCurrent, !mixing, duration > 20,
               let fromID = current?.id, mixAttemptedFromID != fromID else { return }
         let remaining = duration - position
@@ -3668,6 +3709,13 @@ final class Player: ObservableObject {
                 category: "下载",
                 message: "download http \(http.statusCode)")
             throw SodaError.message("这首歌暂时下载不了，换个时间再试")
+        }
+        guard StreamCache.isPlayableMIME(response.mimeType) else {
+            try? FileManager.default.removeItem(at: tmp)
+            SodaDiagnostics.shared.record(
+                category: "下载",
+                message: "download non-audio body")
+            throw SodaError.message("拿到的不是完整歌曲，已取消这次下载")
         }
         let bytes = (try? FileManager.default.attributesOfItem(
             atPath: tmp.path)[.size] as? NSNumber)?.int64Value ?? 0
