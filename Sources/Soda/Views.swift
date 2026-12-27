@@ -22,6 +22,7 @@ struct ContentView: View {
     @State private var showBackupReminder = false
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var showOnboarding = false
     @State private var deepLink: SodaDeepLink?
     @Environment(\.scenePhase) private var scenePhase
@@ -47,9 +48,12 @@ struct ContentView: View {
                     }
                 }
                 .font(.caption.weight(.medium)).lineLimit(1)
-                .frame(maxWidth: .infinity).padding(.horizontal, 16)
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule())
+                .background(reduceTransparency
+                            ? AnyShapeStyle(themeStore.palette.card)
+                            : AnyShapeStyle(.ultraThinMaterial),
+                            in: Capsule())
                 .overlay(Capsule().strokeBorder(
                     themeStore.palette.text.opacity(0.08),
                     lineWidth: SodaElevation.hairline))
@@ -57,6 +61,7 @@ struct ContentView: View {
                             SodaElevation.floatingShadowOpacity),
                         radius: SodaElevation.floatingShadowRadius,
                         y: SodaElevation.floatingShadowY)
+                .padding(.horizontal, 16)
                 .padding(.top, 6)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("正在下载\(song.name)")
@@ -607,87 +612,75 @@ struct SongRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if let index {
-                Group {
-                    if player.current?.id == song.id {
-                        Image(systemName: "waveform").foregroundStyle(sodaColor)
+            // The play area is a real Button with dim-only press
+            // feedback (scaling a full-width row reads as the
+            // list moving), and the ellipsis menu is its sibling,
+            // never nested inside it. A Button also lets the
+            // scroll view cancel the press when a scroll starts,
+            // where a tap gesture fought it.
+            Button { playRow() } label: {
+                HStack(spacing: 12) {
+                    if let index {
+                        Group {
+                            if player.current?.id == song.id {
+                                Image(systemName: "waveform").foregroundStyle(sodaAccentText)
+                            } else {
+                                Text("\(index)").foregroundStyle(sodaPalette.secondary).monospacedDigit()
+                            }
+                        }
+                        .font(.body).frame(width: 28)
                     } else {
-                        Text("\(index)").foregroundStyle(sodaPalette.secondary).monospacedDigit()
+                        SodaArtwork(cover: song.cover, size: SodaLayout.trackArtwork,
+                                    isPlaying: player.current?.id == song.id && player.isPlaying)
                     }
-                }
-                .font(.body).frame(width: 28)
-            } else {
-                SodaArtwork(cover: song.cover, size: SodaLayout.trackArtwork,
-                            isPlaying: player.current?.id == song.id && player.isPlaying)
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(song.name).font(.body.weight(.medium)).tracking(-0.2).lineLimit(1)
-                    .truncationMode(.tail)
-                    .foregroundStyle(player.current?.id == song.id ? sodaAccentText : sodaPalette.text)
-                Text(subtitleOverride ?? song.artist).font(.footnote).foregroundStyle(sodaPalette.secondary).lineLimit(1)
-                if let fraction = player.downloadProgress[song.id] {
-                    HStack(spacing: 6) {
-                        if fraction >= 0 {
-                            SodaProgressBar(fraction: fraction, height: 3).frame(width: 90)
-                            Text("下载中 \(Int(min(max(fraction, 0), 1) * 100))%")
-                                .font(.caption2).foregroundStyle(sodaPalette.secondary).monospacedDigit()
-                        } else {
-                            ProgressView().controlSize(.small)
-                            Text("下载中…")
-                                .font(.caption2).foregroundStyle(sodaPalette.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(song.name).font(.body.weight(.medium)).tracking(-0.2).lineLimit(1)
+                            .truncationMode(.tail)
+                            .foregroundStyle(player.current?.id == song.id ? sodaAccentText : sodaPalette.text)
+                        Text(subtitleOverride ?? song.artist).font(.footnote).foregroundStyle(sodaPalette.secondary).lineLimit(1)
+                        if let fraction = player.downloadProgress[song.id] {
+                            HStack(spacing: 6) {
+                                if fraction >= 0 {
+                                    SodaProgressBar(fraction: fraction, height: 3).frame(width: 90)
+                                    Text("下载中 \(Int(min(max(fraction, 0), 1) * 100))%")
+                                        .font(.caption2).foregroundStyle(sodaPalette.secondary).monospacedDigit()
+                                } else {
+                                    ProgressView().controlSize(.small)
+                                    Text("下载中…")
+                                        .font(.caption2).foregroundStyle(sodaPalette.secondary)
+                                }
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
                 }
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(1)
-            if ellipsisMenu {
-                if player.current?.id == song.id {
-                    Image(systemName: "waveform").font(.caption.weight(.semibold)).foregroundStyle(sodaColor)
-                }
-                Menu {
-                    rowMenuItems
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(sodaPalette.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("\(song.name) 的更多操作")
-            } else {
-                // Title and one "more" button; liked state
-                // lives in the menu, not as a mark on the row.
-                Menu {
-                    rowMenuItems
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(sodaPalette.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("\(song.name) 的更多操作")
+            .buttonStyle(SodaPressButtonStyle(variant: .dim))
+            .accessibilityLabel("\(song.name)，\(song.artist)")
+            .accessibilityValue(player.current?.id == song.id
+                                ? (player.isPlaying ? "正在播放" : "已暂停") : "")
+            .accessibilityHint("点按播放")
+            if ellipsisMenu, player.current?.id == song.id {
+                Image(systemName: "waveform").font(.caption.weight(.semibold)).foregroundStyle(sodaAccentText)
             }
+            // One menu for every row kind; the ellipsisMenu flag
+            // only adds the playing waveform beside it.
+            Menu {
+                rowMenuItems
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(sodaPalette.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(song.name) 的更多操作")
         }
         .frame(minHeight: SodaLayout.rowHeight)
         .padding(.horizontal, 10)
         .contentShape(Rectangle())
-        // No drag-based press feedback on rows: a zero-distance
-        // DragGesture on every row fights the scroll view for
-        // the touch, so lists stutter and can refuse to move.
-        // The tap alone leaves scrolling to the system.
-        .onTapGesture { playRow() }
-        // A tap gesture alone is invisible to VoiceOver: give
-        // the row button semantics and an explicit action. The
-        // like button inside stays its own element.
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("\(song.name)，\(song.artist)")
-        .accessibilityValue(player.current?.id == song.id
-                            ? (player.isPlaying ? "正在播放" : "已暂停") : "")
-        .accessibilityHint("点按播放")
-        .accessibilityAction { playRow() }
         .contextMenu {
             rowMenuItems
         }
@@ -703,4 +696,3 @@ struct SongRow: View {
         }
     }
 }
-

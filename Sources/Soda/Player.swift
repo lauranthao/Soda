@@ -335,18 +335,46 @@ final class Player: ObservableObject {
         }
         return nil
     }
+    /// Remaining sleep time as mm:ss (minutes may pass 59 on
+    /// the 90-minute setting), for the live menu readout.
+    func sleepRemainingText(at date: Date = Date()) -> String? {
+        guard let sleepEndsAt else { return nil }
+        let remaining = max(Int(ceil(sleepEndsAt.timeIntervalSince(date))), 0)
+        return String(format: "%d:%02d", remaining / 60, remaining % 60)
+    }
     func setSleep(minutes: Int?) {
-        sleepTask?.cancel(); sleepTask = nil
         sleepAfterCurrent = false
-        guard let minutes else { sleepEndsAt = nil; return }
-        let deadline = Date().addingTimeInterval(Double(minutes) * 60)
+        guard let minutes else {
+            sleepTask?.cancel(); sleepTask = nil
+            sleepEndsAt = nil
+            return
+        }
+        scheduleSleep(deadline: Date().addingTimeInterval(Double(minutes) * 60))
+    }
+    /// Push a running sleep deadline out without losing the
+    /// seconds already counted down.
+    func extendSleep(minutes: Int = 10) {
+        guard let sleepEndsAt else { return }
+        scheduleSleep(deadline: sleepEndsAt.addingTimeInterval(Double(minutes) * 60))
+    }
+    private func scheduleSleep(deadline: Date) {
+        sleepTask?.cancel(); sleepTask = nil
         sleepEndsAt = deadline
+        let interval = max(deadline.timeIntervalSinceNow, 0)
         sleepTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(Double(minutes) * 60 * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
             guard !Task.isCancelled, let self, self.sleepEndsAt == deadline else { return }
             await self.fadeOutAndPause()
             self.sleepEndsAt = nil
         }
+    }
+    /// Playback speed from the player menu; the same rate the
+    /// remote command sets, applied live only while playing
+    /// (setting AVPlayer.rate while paused would start it).
+    func setPlaybackRate(_ rate: Double) {
+        playbackRate = rate
+        if isPlaying { playAtRate() }
+        publishProgress()
     }
     func setSleepAfterCurrent() {
         sleepTask?.cancel(); sleepTask = nil; sleepEndsAt = nil
@@ -618,6 +646,12 @@ final class Player: ObservableObject {
     /// rebuild never drops the matched video.
     private var motionCache: [String: [String: Any]] = [:]
     private var motionTask: Task<Void, Never>?
+    /// Speculative dynamic-cover render, delayed so skipping
+    /// through songs does not render loop videos for tracks
+    /// that are already gone.
+    private var dynamicPrepareTask: Task<Void, Never>?
+    private var dynamicPrepareSongID: String?
+    private var dynamicPreparedID: String?
     private var motionLookupSongID: String?
     private func animatedID(for song: Song) -> String {
         let safeID = song.id.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "-" }
@@ -630,20 +664,56 @@ final class Player: ObservableObject {
     private func animatedEntries(for song: Song, cover: UIImage) -> [String: Any] {
         let side = max(cover.size.width, cover.size.height)
         if let cached = animatedCache[song.id],
-           (animatedCoverSide[song.id] ?? 0) >= side * 0.9 { return cached }
+           (animatedCoverSide[song.id] ?? 0) >= side * 0.9 {
+            // Entries built while backgrounded never scheduled
+            // their render; a foreground cache hit still can.
+            scheduleDynamicPrepare(for: song, cover: cover)
+            return cached
+        }
         guard dynamicCover, #available(iOS 26.0, *), DynamicCover.isSupported else { return [:] }
         let id = animatedID(for: song)
         let entries = DynamicCover.shared.entries(id: id, cover: cover)
         if animatedCache.count > 8 { animatedCache.removeAll(); animatedCoverSide.removeAll() }
         animatedCache[song.id] = entries
         animatedCoverSide[song.id] = side
-        // Render both loop videos now, in the background, so the
-        // system's video request hits a finished file instead of
-        // waiting on (or timing out) a first-time render.
-        if UIApplication.shared.applicationState == .active {
-            DynamicCover.shared.prepare(id: id, cover: cover)
-        }
+        scheduleDynamicPrepare(for: song, cover: cover)
         return entries
+    }
+
+    /// Render both loop videos in the background so the
+    /// system's video request hits a finished file instead of
+    /// waiting on (or timing out) a first-time render — but
+    /// only after the song has stayed current for a couple of
+    /// seconds. Rapid skipping used to queue a 180-frame
+    /// render per skipped track.
+    private func scheduleDynamicPrepare(for song: Song, cover: UIImage) {
+        let id = animatedID(for: song)
+        guard dynamicCover,
+              UIApplication.shared.applicationState == .active,
+              dynamicPrepareSongID != song.id,
+              dynamicPreparedID != id else { return }
+        dynamicPrepareTask?.cancel()
+        dynamicPrepareSongID = song.id
+        let songID = song.id
+        dynamicPrepareTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            let shouldPrepare = self.current?.id == songID
+                && self.dynamicCover
+                && UIApplication.shared.applicationState == .active
+            // Clear the slot either way: leaving the song id
+            // behind after a backgrounded wait would block
+            // this song from ever scheduling again.
+            if self.dynamicPrepareSongID == songID {
+                self.dynamicPrepareSongID = nil
+                self.dynamicPrepareTask = nil
+            }
+            guard shouldPrepare else { return }
+            self.dynamicPreparedID = id
+            if #available(iOS 26.0, *) {
+                DynamicCover.shared.prepare(id: id, cover: cover)
+            }
+        }
     }
     /// Matches the real motion cover in the background and swaps
     /// it into the animated-artwork slot when found; the local
@@ -2560,6 +2630,7 @@ final class Player: ObservableObject {
         if advanceIfEnded, oldEnded, wantsPlay { next(auto: true) }
     }
     func toggle() {
+        SodaHaptics.light()
         seekTask?.cancel(); seekTask = nil
         guard let av else {
             if starting {
@@ -2666,11 +2737,63 @@ final class Player: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(true)
         if isPlaying { playAtRate() }
     }
+    /// Everything one now-playing write publishes, as a value:
+    /// a repeat call with the same song, cover and state is a
+    /// no-op instead of rebuilding the dictionary and spawning
+    /// another async cover fill. Elapsed time is only part of
+    /// the signature while paused (the system extrapolates it
+    /// from the rate while playing); the session identity is,
+    /// so a fresh now-playing session always gets a full write.
+    private struct NowPlayingSignature: Equatable {
+        var session: ObjectIdentifier?
+        var songID: String
+        var name: String
+        var artist: String
+        var album: String
+        var cover: String?
+        var title: String
+        var titleArtist: String
+        var isPlaying: Bool
+        var playbackRate: Double
+        var duration: Double
+        var pausedPosition: Double?
+        var dynamicCover: Bool
+        var liked: Bool
+        var hasArtwork: Bool
+        var hasAnimated: Bool
+        var hasMotion: Bool
+        var appActive: Bool
+    }
+    private var lastNowPlayingSignature: NowPlayingSignature?
+
     private func updateNowPlaying() {
         guard let current else { return }
         reclaimSessionIfNeeded(whilePlaying: isPlaying)
-        commandCenter.likeCommand.isActive = Library.shared.isLiked(current)
+        let liked = Library.shared.isLiked(current)
+        commandCenter.likeCommand.isActive = liked
         let formatted = nowPlayingTitleArtist()
+        let totalForSignature = duration > 0 ? duration
+            : Double(current.durationMS) / 1000
+        let signature = NowPlayingSignature(
+            session: nowPlayingSession.map { ObjectIdentifier($0) },
+            songID: current.id, name: current.name,
+            artist: current.artist, album: current.album,
+            cover: current.cover, title: formatted.title,
+            titleArtist: formatted.artist, isPlaying: isPlaying,
+            playbackRate: playbackRate, duration: totalForSignature,
+            pausedPosition: isPlaying ? nil : position,
+            dynamicCover: dynamicCover, liked: liked,
+            hasArtwork: artworkCache[current.id] != nil
+                || CoverCache.shared.peek(current.cover, large: true) != nil
+                || CoverCache.shared.peek(current.cover) != nil,
+            hasAnimated: animatedCache[current.id] != nil,
+            hasMotion: motionCache[current.id] != nil,
+            appActive: UIApplication.shared.applicationState == .active)
+        if signature == lastNowPlayingSignature,
+           infoCenter.nowPlayingInfo?.isEmpty == false {
+            return
+        }
+        lastNowPlayingSignature = signature
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: formatted.title,
             MPMediaItemPropertyArtist: formatted.artist,
@@ -2859,9 +2982,7 @@ final class Player: ObservableObject {
             guard let e = event as? MPChangePlaybackRateCommandEvent else { return .commandFailed }
             Task { @MainActor in
                 guard let self else { return }
-                self.playbackRate = Double(e.playbackRate)
-                if self.isPlaying { self.playAtRate() }
-                self.publishProgress()
+                self.setPlaybackRate(Double(e.playbackRate))
             }
             return .success
         }

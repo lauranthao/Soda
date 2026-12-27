@@ -1042,6 +1042,25 @@ enum SearchService {
         return String(text[r])
     }
 
+    // In-memory lyrics LRU (~50 songs): replaying or revisiting
+    // a song must not re-run the direct request plus the strict
+    // same-song search. Keyed by the exact catalog fingerprint
+    // the stream cache uses, so a corrected entry never inherits
+    // another recording's lyrics. Only real successes and the
+    // instrumental verdict are kept; a failure (or an empty
+    // answer) stays retryable instead of being pinned.
+    private static let lyricsCacheLock = NSLock()
+    private static var lyricsCache: [String: SodaLyrics] = [:]
+    private static var lyricsCacheOrder: [String] = []
+
+    private static func lyricsCacheKey(for song: Song) -> String {
+        StreamCache.fingerprint(
+            platform: song.platform.rawValue, handle: song.handle,
+            mediaMid: song.mediaMid, numericID: song.numericID,
+            contentID: song.contentID, name: song.name,
+            artist: song.artist, durationMS: song.durationMS)
+    }
+
     /// Lyrics with word timing and translation when the service
     /// carries them. The v1 endpoint returns the word-timed body;
     /// the classic endpoint is the fallback so plain lyrics never
@@ -1049,6 +1068,37 @@ enum SearchService {
     /// match (title equal, artist overlapping, duration close)
     /// rather than showing the wrong song's lyrics.
     static func lyrics(for song: Song) async -> SodaLyrics {
+        // Local files read their own embedded lyrics; those
+        // belong to the file, not the catalog fingerprint, so
+        // they neither read nor fill this cache.
+        if song.hasLocalFile {
+            return await lyricsUncached(for: song)
+        }
+        let key = lyricsCacheKey(for: song)
+        lyricsCacheLock.lock()
+        if let hit = lyricsCache[key] {
+            lyricsCacheOrder.removeAll { $0 == key }
+            lyricsCacheOrder.append(key)
+            lyricsCacheLock.unlock()
+            return hit
+        }
+        lyricsCacheLock.unlock()
+        let loaded = await lyricsUncached(for: song)
+        if (!loaded.isEmpty || loaded.isInstrumental),
+           !loaded.loadFailed {
+            lyricsCacheLock.lock()
+            lyricsCache[key] = loaded
+            lyricsCacheOrder.removeAll { $0 == key }
+            lyricsCacheOrder.append(key)
+            while lyricsCacheOrder.count > 50 {
+                lyricsCache.removeValue(forKey: lyricsCacheOrder.removeFirst())
+            }
+            lyricsCacheLock.unlock()
+        }
+        return loaded
+    }
+
+    private static func lyricsUncached(for song: Song) async -> SodaLyrics {
         // A local file's own embedded lyrics win over any online
         // match; they belong to this exact recording.
         if song.hasLocalFile, let local = song.localFileURL {
@@ -1211,6 +1261,12 @@ enum SearchService {
                     toleranceMS: toleranceMS)
             }.min()
             guard let diff else { continue }
+            // A zero length difference with a cover cannot be
+            // beaten (ties only win on having a cover), so the
+            // remaining candidates and keywords are skipped.
+            if diff == 0, candidate.cover != nil {
+                return candidate
+            }
             let better = best.map { current in
                 diff < current.diff
                     || (diff == current.diff

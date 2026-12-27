@@ -11,6 +11,7 @@ import PhotosUI
 
 struct SearchView: View {
     @Environment(\.sodaPalette) private var sodaPalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var keyword = ""
     @State private var results: [Song] = []
     @State private var artists: [ArtistHit] = []
@@ -230,7 +231,7 @@ struct SearchView: View {
                                     Spacer()
                                     if index < 3 {
                                         Image(systemName: "flame.fill")
-                                            .font(.caption).foregroundStyle(sodaColor)
+                                            .font(.caption).foregroundStyle(sodaAccentText)
                                     }
                                 }
                                 .frame(minHeight: SodaLayout.touchTarget)
@@ -278,7 +279,7 @@ struct SearchView: View {
                     ForEach(artists) { artist in
                         Button { route = .artist(artist) } label: {
                             SodaResultCard(title: artist.name, subtitle: artist.detail, cover: artist.cover, circular: true, badge: "歌手")
-                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
+                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden).transition(.opacity)
                     }
                     Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 case 2:
@@ -286,7 +287,7 @@ struct SearchView: View {
                     ForEach(albums) { album in
                         Button { route = .album(album) } label: {
                             SodaResultCard(title: album.name, subtitle: album.artist + " · " + album.detail, cover: album.cover, badge: "专辑")
-                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
+                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden).transition(.opacity)
                     }
                     Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 case 3:
@@ -294,7 +295,7 @@ struct SearchView: View {
                     ForEach(playlists) { hit in
                         Button { route = .playlist(hit) } label: {
                             SodaResultCard(title: hit.name, subtitle: hit.detail, cover: hit.cover, badge: "歌单")
-                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
+                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden).transition(.opacity)
                     }
                     Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 default:
@@ -312,6 +313,7 @@ struct SearchView: View {
                     ForEach(Array(results.enumerated()),
                             id: \.element.id) { index, song in
                         SongRow(song: song, list: results)
+                            .transition(.opacity)
                             .onAppear {
                                 // Infinite scroll: start the next page when
                                 // one of the last rows appears, no manual
@@ -339,6 +341,10 @@ struct SearchView: View {
             }.listStyle(.plain)
             .scrollContentBackground(.hidden)
             .listRowSeparatorTint(sodaPalette.text.opacity(0.07))
+            .animation(SodaMotion.animation(
+                reduceMotion: reduceMotion, kind: .standard),
+                       value: results.map(\.id) + artists.map(\.id)
+                           + albums.map(\.id) + playlists.map(\.id))
         }
     }
     @ViewBuilder

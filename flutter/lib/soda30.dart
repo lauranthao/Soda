@@ -1922,7 +1922,7 @@ Widget soda30SongRows(
                 reasons[i],
                 style: TextStyle(
                   fontSize: 12,
-                  color: context.sodaAccent,
+                  color: context.sodaAccentText,
                 ),
               ),
             ),
@@ -2387,7 +2387,7 @@ class SodaHomePage extends StatelessWidget {
                               SizedBox(
                                 width: 28,
                                 child: Icon(entries[i].$3,
-                                    size: 20, color: context.sodaAccent),
+                                    size: 20, color: context.sodaAccentText),
                               ),
                               Expanded(
                                 child: Text(entries[i].$1,

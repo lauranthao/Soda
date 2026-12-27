@@ -210,6 +210,7 @@ struct DetailCoverCard: View {
 
 struct ArtistView: View {
     @Environment(\.sodaPalette) private var sodaPalette
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @EnvironmentObject var library: Library
     let artist: ArtistHit
     /// Screenshot fixture: when set, no network load runs.
@@ -397,7 +398,9 @@ struct ArtistView: View {
                     : "收藏专辑 \(album.name)")
             }
             .padding(14)
-            .background(.ultraThinMaterial,
+            .background(reduceTransparency
+                        ? AnyShapeStyle(sodaPalette.card)
+                        : AnyShapeStyle(.ultraThinMaterial),
                         in: RoundedRectangle(cornerRadius: SodaRadius.card,
                                              style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: SodaRadius.card,
@@ -1088,7 +1091,7 @@ struct ReportView: View {
                             VStack(alignment: .trailing, spacing: 3) {
                                 if player.current?.id == stat.song.id {
                                     Image(systemName: "waveform")
-                                        .font(.caption.weight(.bold)).foregroundStyle(sodaColor)
+                                        .font(.caption.weight(.bold)).foregroundStyle(sodaAccentText)
                                 }
                                 Text("\(stat.count) 次")
                                     .font(.footnote.weight(.semibold).monospacedDigit())
@@ -1135,7 +1138,7 @@ struct ReportView: View {
     private var emptyCard: some View {
         VStack(spacing: 12) {
             Image(systemName: "music.note")
-                .font(.title.weight(.semibold)).foregroundStyle(.white)
+                .font(.title.weight(.semibold)).foregroundStyle(sodaOnAccent)
                 .frame(width: 64, height: 64)
                 .background(sodaGradient, in: Circle())
                 .shadow(color: sodaColor.opacity(0.35), radius: 14, y: 6)
@@ -1277,7 +1280,7 @@ struct ReportPosterView: View {
                 HStack(spacing: 10) {
                     Text("\(index + 1)")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(sodaOnAccent)
                         .frame(width: 22, height: 22)
                         .background(sodaGradient, in: Circle())
                         .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.5))

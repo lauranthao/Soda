@@ -140,6 +140,7 @@ final class Library: ObservableObject {
             liked.insert(song, at: 0); likedIDs.insert(song.id)
             SodaEventStore.shared.record(.trackLiked, song: song, source: "library")
         }
+        SodaHaptics.light()
         save()
     }
     func addRecent(_ song: Song) {

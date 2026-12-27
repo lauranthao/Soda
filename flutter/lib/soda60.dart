@@ -1067,7 +1067,8 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                 // reorder, remove per row. Filtering or
                                 // sorting falls back to the plain list
                                 // (remove still works there).
-                                centred(SliverReorderableList(
+                                centred(SodaArrivalSliverFade(
+                                    sliver: SliverReorderableList(
                                   itemCount: shown.length,
                                   // ignore: deprecated_member_use
                                   onReorder: (from, to) =>
@@ -1108,9 +1109,10 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                     ),
                                     onTap: () => player.playQueue(visible, i),
                                   ),
-                                ))
+                                )))
                               else
-                                centred(SliverList.builder(
+                                centred(SodaArrivalSliverFade(
+                                    sliver: SliverList.builder(
                                   itemCount: shown.length,
                                   itemBuilder: (context, i) => SongRow(
                                     song: shown[i],
@@ -1147,7 +1149,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                                           ),
                                     onTap: () => player.playQueue(visible, i),
                                   ),
-                                )),
+                                ))),
                               if (canToggleAllHot)
                                 centred(SliverToBoxAdapter(
                                   child: _allSongsEntry(
@@ -1657,7 +1659,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
               Icon(
                 CupertinoIcons.music_note_list,
                 size: 17,
-                color: context.sodaAccent,
+                color: context.sodaAccentText,
               ),
               const SizedBox(width: SodaLayout.sm),
               Flexible(
@@ -1916,7 +1918,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                   ? CupertinoIcons.person_fill
                   : CupertinoIcons.music_note,
               size: 96,
-              color: Colors.white.withValues(alpha: 0.85),
+              color: context.sodaOnAccent.withValues(alpha: 0.85),
             ),
           ),
         );
@@ -2021,14 +2023,18 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                         Colors.black.withValues(alpha: 0.42),
                         Colors.transparent,
                         Colors.transparent,
-                        Colors.black.withValues(alpha: 0.60),
+                        // 0.72 (was 0.60): white subtitle text
+                        // over a pale cover sat near 3.8:1 at
+                        // its line; this clears 4.5:1 there
+                        // while still melting into the page.
+                        Colors.black.withValues(alpha: 0.72),
                         // Melt into the page background itself,
                         // not the card colour: the search bar
                         // below sits on the background, and a
                         // card-coloured band showed as a seam.
                         context.sodaPalette.background,
                       ],
-                      stops: const [0, 0.22, 0.45, 0.82, 1],
+                      stops: const [0, 0.22, 0.40, 0.78, 1],
                     ),
                   ),
                 ),
@@ -2216,7 +2222,7 @@ class _SodaDetailPageState extends State<SodaDetailPage> {
                       if (sort == _sort) ...[
                         const SizedBox(width: 8),
                         Icon(CupertinoIcons.checkmark,
-                            size: 15, color: context.sodaAccent),
+                            size: 15, color: context.sodaAccentText),
                       ],
                     ],
                   ),

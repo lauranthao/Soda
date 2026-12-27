@@ -58,7 +58,7 @@ class _VisualizerPageState extends State<VisualizerPage>
     var progress = 0.0;
     if (index >= 0 && index < lines.length) {
       final line = lines[index];
-      final pos = player.position.inMilliseconds / 1000;
+      final pos = player.lyricPosition.inMilliseconds / 1000;
       singing = pos >= line.time && pos <= line.end;
       final span = max(line.end - line.time, 0.1);
       progress = ((pos - line.time) / span).clamp(0.0, 1.0).toDouble();
@@ -467,7 +467,7 @@ class DnaPage extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Icon(CupertinoIcons.sparkles,
-                                  size: 15, color: context.sodaAccent),
+                                  size: 15, color: context.sodaAccentText),
                               const SizedBox(width: 8),
                               Expanded(child: Text(trait)),
                             ],
@@ -1884,7 +1884,7 @@ class _BackupPageState extends State<BackupPage> {
                         Padding(
                           padding: const EdgeInsets.only(top: 6),
                           child: Text(problem,
-                              style: TextStyle(color: context.sodaAccent)),
+                              style: TextStyle(color: context.sodaAccentText)),
                         ),
                     ],
                   ),
@@ -2015,7 +2015,7 @@ class _SodaNowPageState extends State<SodaNowPage> {
                                       player.playing ? '正在播放' : '已暂停',
                                       style: TextStyle(
                                         fontSize: 12,
-                                        color: context.sodaAccent,
+                                        color: context.sodaAccentText,
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),

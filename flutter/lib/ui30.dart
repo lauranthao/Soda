@@ -382,7 +382,7 @@ class SodaPillButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final foreground = primary ? Colors.white : scheme.onSurface;
+    final foreground = primary ? context.sodaOnAccent : scheme.onSurface;
     return SodaPressable(
       onTap: onTap,
       radius: 999,
@@ -547,7 +547,7 @@ class SodaSegmented<T> extends StatelessWidget {
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: option == value
-                        ? Colors.white
+                        ? context.sodaOnAccent
                         : scheme.onSurfaceVariant,
                   ),
                 ),
@@ -664,7 +664,7 @@ class SodaLoadingState extends StatelessWidget {
               height: 26,
               child: CircularProgressIndicator(
                 strokeWidth: 2.5,
-                color: context.sodaAccent,
+                color: context.sodaAccentText,
               ),
             ),
             const SizedBox(height: SodaLayout.md),
@@ -679,6 +679,54 @@ class SodaLoadingState extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Crossfade for a list that replaces its loading state: the
+/// sliver fades in once when it first arrives instead of
+/// popping in. Rebuilds of the same list (filtering, playing
+/// state) keep the finished animation, so only arrival fades.
+/// Instant under reduced motion.
+class SodaArrivalSliverFade extends StatefulWidget {
+  const SodaArrivalSliverFade({super.key, required this.sliver});
+  final Widget sliver;
+
+  @override
+  State<SodaArrivalSliverFade> createState() =>
+      _SodaArrivalSliverFadeState();
+}
+
+class _SodaArrivalSliverFadeState extends State<SodaArrivalSliverFade>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: SodaMotion.standard,
+  );
+  late final Animation<double> _opacity = CurvedAnimation(
+    parent: _controller,
+    curve: SodaMotion.enter,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_controller.isAnimating && _controller.value == 0) {
+      if (SodaMotion.reduced(context)) {
+        _controller.value = 1;
+      } else {
+        _controller.forward();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      SliverFadeTransition(opacity: _opacity, sliver: widget.sliver);
 }
 
 /// Entrance fade + rise, staggered by [index]. Instant under reduced
@@ -785,7 +833,7 @@ class SodaSideNav extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final accent = context.sodaAccent;
+    final accent = context.sodaAccentText;
     return SodaSurface(
       radius: 0,
       blur: true,
@@ -811,9 +859,9 @@ class SodaSideNav extends StatelessWidget {
                     ),
                   ],
                 ),
-                child: const Icon(
+                child: Icon(
                   CupertinoIcons.music_note,
-                  color: Colors.white,
+                  color: context.sodaOnAccent,
                   size: 20,
                 ),
               ),

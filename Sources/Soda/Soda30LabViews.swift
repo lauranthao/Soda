@@ -64,6 +64,8 @@ struct SodaVisualizerView: View {
             .padding(.vertical, SodaSpacing.lg)
         }
         .statusBarHidden(false)
+        .onAppear { SodaVisualizerFeed.shared.setEnabled(true) }
+        .onDisappear { SodaVisualizerFeed.shared.setEnabled(false) }
     }
 
     private var topBar: some View {

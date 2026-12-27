@@ -202,6 +202,8 @@ enum RoamService {
 
 struct RoamView: View {
     @Environment(\.sodaPalette) private var sodaPalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
     var onSearch: () -> Void = {}
@@ -246,13 +248,16 @@ struct RoamView: View {
             .themeBackground()
             .floatingDetailBar(isDark: sodaPalette.isDark)
             .overlay(alignment: .topTrailing) {
-                Button { batch += 1; load() } label: {
+                Button { SodaHaptics.light(); batch += 1; load() } label: {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.body.weight(.semibold))
                         .foregroundStyle(sodaPalette.text)
                         .frame(width: SodaLayout.touchTarget,
                                height: SodaLayout.touchTarget)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .background(reduceTransparency
+                                    ? AnyShapeStyle(sodaPalette.card)
+                                    : AnyShapeStyle(.ultraThinMaterial),
+                                    in: Circle())
                 }
                 .buttonStyle(SodaPressButtonStyle())
                 .disabled(loading || !hasHistory)
@@ -288,7 +293,7 @@ struct RoamView: View {
     private var searchEntry: some View {
         Button(action: onSearch) {
             HStack(spacing: SodaSpacing.md) {
-                Image(systemName: "magnifyingglass").font(.headline.weight(.semibold)).foregroundStyle(sodaColor)
+                Image(systemName: "magnifyingglass").font(.headline.weight(.semibold)).foregroundStyle(sodaAccentText)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("想听什么？").font(.headline).foregroundStyle(sodaPalette.text)
                     Text("歌曲、歌手、专辑、歌单").font(.caption).foregroundStyle(sodaPalette.secondary)
@@ -373,6 +378,7 @@ struct RoamView: View {
                                icon: "dot.radiowaves.left.and.right", message: "换一批再试一次。")
                 SodaButton(title: "换一批", icon: "arrow.triangle.2.circlepath",
                            kind: .primary, expands: false) {
+                    SodaHaptics.light()
                     batch += 1
                     load()
                 }
@@ -393,8 +399,12 @@ struct RoamView: View {
                         .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
                             .strokeBorder(sodaPalette.text.opacity(0.05),
                                           lineWidth: SodaElevation.hairline))
+                        .transition(.opacity)
                     }
                 }
+                .animation(SodaMotion.animation(
+                    reduceMotion: reduceMotion, kind: .standard),
+                           value: items.map(\.id))
             }
         }
     }

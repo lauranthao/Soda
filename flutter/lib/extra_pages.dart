@@ -79,7 +79,7 @@ Widget _extraEmpty(String text, {IconData icon = CupertinoIcons.music_note}) {
       padding: const EdgeInsets.all(24),
       child: Column(
         children: [
-          Icon(icon, size: 22, color: context.sodaAccent),
+          Icon(icon, size: 22, color: context.sodaAccentText),
           const SizedBox(height: 12),
           Text(
             text,
@@ -142,15 +142,15 @@ Widget _extraPrimaryButton(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               if (icon != null) ...[
-                Icon(icon, size: 18, color: Colors.white),
+                Icon(icon, size: 18, color: context.sodaOnAccent),
                 const SizedBox(width: 8),
               ],
               Text(
                 label,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w600,
-                  color: Colors.white,
+                  color: context.sodaOnAccent,
                 ),
               ),
             ],
@@ -226,7 +226,7 @@ Widget _extraRankBadge(BuildContext context, int index) {
         fontSize: 13,
         fontWeight: FontWeight.w700,
         fontFeatures: const [FontFeature.tabularFigures()],
-        color: index < 3 ? Colors.white : scheme.onSurfaceVariant,
+        color: index < 3 ? sodaBestForeground(color) : scheme.onSurfaceVariant,
       ),
     ),
   );
@@ -622,8 +622,8 @@ class _ReportPageState extends State<ReportPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text('Soda 听歌报告 · ${_period.label}',
-                style: const TextStyle(
-                    color: Colors.white,
+                style: TextStyle(
+                    color: context.sodaOnAccent,
                     fontSize: 15,
                     fontWeight: FontWeight.w600)),
             const SizedBox(height: 8),
@@ -632,15 +632,15 @@ class _ReportPageState extends State<ReportPage> {
               textBaseline: TextBaseline.alphabetic,
               children: [
                 Text('$_totalPlays',
-                    style: const TextStyle(
-                        color: Colors.white,
+                    style: TextStyle(
+                        color: context.sodaOnAccent,
                         fontSize: 48,
                         fontWeight: FontWeight.w700,
                         fontFeatures: [FontFeature.tabularFigures()])),
                 const SizedBox(width: 6),
                 Text('${_period.label}播放',
-                    style: const TextStyle(
-                        color: Colors.white,
+                    style: TextStyle(
+                        color: context.sodaOnAccent,
                         fontSize: 15,
                         fontWeight: FontWeight.w600)),
               ],
@@ -649,18 +649,18 @@ class _ReportPageState extends State<ReportPage> {
               '听过 ${_isAll ? store.playedSongs.length : _stats.distinctSongs} 首歌 · '
               '$_distinctArtists 位歌手 · 我喜欢 ${store.liked.length} 首',
               style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.9), fontSize: 13),
+                  color: context.sodaOnAccent.withValues(alpha: 0.9), fontSize: 13),
             ),
             if (!_isAll)
               Text('完整听完 ${_stats.completed} 首 · 跳过 ${_stats.skipped} 首',
                   style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.9),
+                      color: context.sodaOnAccent.withValues(alpha: 0.9),
                       fontSize: 13)),
             if (songs.isNotEmpty) ...[
               const SizedBox(height: 14),
-              const Text('最常听的歌',
+              Text('最常听的歌',
                   style: TextStyle(
-                      color: Colors.white,
+                      color: context.sodaOnAccent,
                       fontSize: 13,
                       fontWeight: FontWeight.w700)),
               for (var i = 0; i < songs.length; i++)
@@ -668,25 +668,25 @@ class _ReportPageState extends State<ReportPage> {
                     '${i + 1}. 《${songs[i].key.name}》— ${songs[i].key.artist}（${songs[i].value} 次）',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 13)),
+                    style: TextStyle(color: context.sodaOnAccent, fontSize: 13)),
             ],
             if (artists.isNotEmpty) ...[
               const SizedBox(height: 10),
-              const Text('最常听的歌手',
+              Text('最常听的歌手',
                   style: TextStyle(
-                      color: Colors.white,
+                      color: context.sodaOnAccent,
                       fontSize: 13,
                       fontWeight: FontWeight.w700)),
               for (var i = 0; i < artists.length; i++)
                 Text('${i + 1}. ${artists[i].key}（${artists[i].value} 次）',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 13)),
+                    style: TextStyle(color: context.sodaOnAccent, fontSize: 13)),
             ],
             const SizedBox(height: 14),
             Text('数据只保存在本机',
                 style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.75),
+                    color: context.sodaOnAccent.withValues(alpha: 0.75),
                     fontSize: 11)),
           ],
         ),
@@ -855,7 +855,7 @@ class _ReportPageState extends State<ReportPage> {
                 ),
               ],
             ),
-            child: Icon(icon, size: 20, color: Colors.white),
+            child: Icon(icon, size: 20, color: sodaBestForeground(color)),
           ),
           const SizedBox(height: 10),
           Row(
@@ -1073,7 +1073,7 @@ class _ReportPageState extends State<ReportPage> {
                               Icon(
                                 CupertinoIcons.waveform,
                                 size: 12,
-                                color: context.sodaAccent,
+                                color: context.sodaAccentText,
                               ),
                               const SizedBox(height: 3),
                             ],
@@ -1132,10 +1132,10 @@ class _ReportPageState extends State<ReportPage> {
                 ),
               ],
             ),
-            child: const Icon(
+            child: Icon(
               CupertinoIcons.music_note,
               size: 28,
-              color: Colors.white,
+              color: context.sodaOnAccent,
             ),
           ),
           const SizedBox(height: 12),
@@ -1482,7 +1482,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
                 SwitchListTile(
                   secondary: Icon(
                     CupertinoIcons.arrow_down_circle_fill,
-                    color: context.sodaAccent,
+                    color: context.sodaAccentText,
                   ),
                   title: const Text('离线模式'),
                   subtitle: const Text('开启后只播放已下载和本地歌曲'),
@@ -1496,7 +1496,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
                 ListTile(
                   leading: Icon(
                     CupertinoIcons.folder_fill,
-                    color: context.sodaAccent,
+                    color: context.sodaAccentText,
                   ),
                   title: Text('已下载 ${downloads.length} 首'),
                   subtitle: Text(
@@ -1525,7 +1525,7 @@ class _DownloadsPageState extends State<DownloadsPage> {
                           child: LinearProgressIndicator(
                             value: player.downloadProgress.clamp(0.0, 1.0),
                             minHeight: 6,
-                            color: context.sodaAccent,
+                            color: context.sodaAccentText,
                             backgroundColor:
                                 context.sodaAccent.withValues(alpha: 0.16),
                           ),
@@ -1712,7 +1712,7 @@ class _EqPageState extends State<EqPage> {
           _extraSection(context, '均衡器', [
             SwitchListTile(
               secondary:
-                  Icon(CupertinoIcons.waveform, color: context.sodaAccent),
+                  Icon(CupertinoIcons.waveform, color: context.sodaAccentText),
               title: const Text('均衡器'),
               subtitle: Text(_supported
                   ? '当前预设：${store.eqPreset}'
@@ -1955,7 +1955,7 @@ class _CarPageState extends State<CarPage> {
                             if (playing)
                               Icon(
                                 CupertinoIcons.waveform,
-                                color: context.sodaAccent,
+                                color: context.sodaAccentText,
                               ),
                           ],
                         ),
@@ -2585,14 +2585,14 @@ class DiagnosticsPage extends StatelessWidget {
                 ListTile(
                   leading: Icon(
                     CupertinoIcons.info_circle_fill,
-                    color: context.sodaAccent,
+                    color: context.sodaAccentText,
                   ),
                   title: const Text('Soda'),
                   subtitle: const Text('版本 0.1.1'),
                 ),
                 ListTile(
                   leading:
-                      Icon(CupertinoIcons.waveform, color: context.sodaAccent),
+                      Icon(CupertinoIcons.waveform, color: context.sodaAccentText),
                   title: const Text('线路配置'),
                   subtitle: Text(store.lineConfigVersion),
                 ),
@@ -2600,7 +2600,7 @@ class DiagnosticsPage extends StatelessWidget {
                   ListTile(
                     leading: Icon(
                       CupertinoIcons.exclamationmark_triangle_fill,
-                      color: context.sodaAccent,
+                      color: context.sodaAccentText,
                     ),
                     title: const Text('保存提醒'),
                     subtitle: Text(store.saveError!),
@@ -2808,7 +2808,7 @@ class _StoragePageState extends State<StoragePage> {
         child: Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
-            color: context.sodaAccent,
+            color: context.sodaAccentText,
           ),
         ),
       ),
@@ -2886,7 +2886,7 @@ class _StoragePageState extends State<StoragePage> {
                 ListTile(
                   leading: Icon(
                     CupertinoIcons.arrow_down_circle_fill,
-                    color: context.sodaAccent,
+                    color: context.sodaAccentText,
                   ),
                   title: Text('已下载 ${store.downloads.length} 首'),
                   subtitle: Text(
@@ -2908,7 +2908,7 @@ class _StoragePageState extends State<StoragePage> {
                 ListTile(
                   leading: Icon(
                     CupertinoIcons.folder_fill,
-                    color: context.sodaAccent,
+                    color: context.sodaAccentText,
                   ),
                   title: const Text('临时缓存'),
                   subtitle: Text(
@@ -2958,7 +2958,7 @@ class HelpPage extends StatelessWidget {
   Widget _row(BuildContext context, IconData icon, String title, String body) {
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      leading: Icon(icon, color: context.sodaAccent),
+      leading: Icon(icon, color: context.sodaAccentText),
       title: Text(
         title,
         style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),

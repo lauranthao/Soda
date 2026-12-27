@@ -211,6 +211,9 @@ private final class EQTapContext {
     var currentMakeup = 1.0
     var targetMakeup = 1.0
     var smoothing = false
+    // All five bands at (near) 0 dB: the biquads are identity,
+    // so process() can skip them once no glide is running.
+    var flat = true
     var framesSinceCoeffUpdate = 0
 
     init(state: EQState) {
@@ -271,6 +274,7 @@ private final class EQTapContext {
             }
             currentMakeup = targetMakeup
             smoothing = false
+            recomputeFlat()
             writeCoefficients(channelCount: count)
         } else {
             smoothing = true
@@ -310,8 +314,15 @@ private final class EQTapContext {
                 }
                 currentMakeup = targetMakeup
                 smoothing = false
+                recomputeFlat()
             }
             writeCoefficients(channelCount: appliedChannels)
+        }
+    }
+
+    private func recomputeFlat() {
+        flat = (0..<Self.bandCount).allSatisfy {
+            abs(currentGains[$0]) < 0.01
         }
     }
 
@@ -319,8 +330,21 @@ private final class EQTapContext {
     func process(channel: Int, sample: Float) -> Float {
         var value = Double(sample) * currentMakeup
         let base = channel * Self.bandCount
-        for band in 0..<Self.bandCount {
-            value = filters[base + band].process(value)
+        if flat, !smoothing {
+            // Identity bands: skip the biquad maths, keep the
+            // clamp, and keep each band's history tracking the
+            // signal so a later preset glide starts seamless.
+            let tracked = value.isFinite ? value : 0
+            for band in 0..<Self.bandCount {
+                filters[base + band].x2 = filters[base + band].x1
+                filters[base + band].x1 = tracked
+                filters[base + band].y2 = filters[base + band].y1
+                filters[base + band].y1 = tracked
+            }
+        } else {
+            for band in 0..<Self.bandCount {
+                value = filters[base + band].process(value)
+            }
         }
         guard value.isFinite else { return 0 }
         return Float(min(max(value, -1), 1))
@@ -342,11 +366,19 @@ final class SodaVisualizerFeed: @unchecked Sendable {
     private var writeIndex = 0
     private var totalWritten: UInt64 = 0
     private var sampleRate: Double = 44100
+    // Ingest only runs while the visualizer page is on screen;
+    // copying mono samples on every render callback for a page
+    // nobody is looking at is wasted realtime work. The flag
+    // has its own lock so the render thread never waits on it
+    // (a contended try-lock just skips one buffer).
+    private let enabledLock = UnsafeMutablePointer<os_unfair_lock>.allocate(capacity: 1)
+    private var enabledFlag = false
 
     init() {
         buffer = UnsafeMutableBufferPointer.allocate(capacity: capacity)
         buffer.initialize(repeating: 0)
         lock.initialize(to: os_unfair_lock())
+        enabledLock.initialize(to: os_unfair_lock())
     }
 
     deinit {
@@ -354,13 +386,28 @@ final class SodaVisualizerFeed: @unchecked Sendable {
         buffer.deallocate()
         lock.deinitialize(count: 1)
         lock.deallocate()
+        enabledLock.deinitialize(count: 1)
+        enabledLock.deallocate()
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        os_unfair_lock_lock(enabledLock)
+        enabledFlag = enabled
+        os_unfair_lock_unlock(enabledLock)
+    }
+
+    private var ingestEnabled: Bool {
+        guard os_unfair_lock_trylock(enabledLock) else { return false }
+        defer { os_unfair_lock_unlock(enabledLock) }
+        return enabledFlag
     }
 
     /// Called on the audio render thread with the processed
     /// buffers. Copies at most one buffer of mono samples.
     func ingest(buffers: UnsafeMutableAudioBufferListPointer,
                 frames: Int, rate: Double) {
-        guard frames > 0, os_unfair_lock_trylock(lock) else { return }
+        guard ingestEnabled, frames > 0,
+              os_unfair_lock_trylock(lock) else { return }
         defer { os_unfair_lock_unlock(lock) }
         if rate.isFinite, rate > 0 { sampleRate = rate }
         for frame in 0..<frames {

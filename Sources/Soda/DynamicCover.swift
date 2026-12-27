@@ -12,6 +12,13 @@ final class DynamicCover {
     private let queue = DispatchQueue(label: "soda.dynamic-cover", qos: .utility)
     private var inFlight: [String: [(URL?) -> Void]] = [:]
     private let lock = NSLock()
+    // Speculative prepares carry a generation; a newer prepare
+    // (the song changed) makes every still-queued older render
+    // stale, and the queue skips it instead of encoding a loop
+    // nobody will ask for. A real system request for the same
+    // artwork clears the speculative mark and promotes the job.
+    private var prepareGeneration = 0
+    private var speculativeGeneration: [String: Int] = [:]
     private init() {}
 
     static var isSupported: Bool {
@@ -182,13 +189,29 @@ final class DynamicCover {
     /// Render both variants ahead of the system's request so its
     /// video handler answers with a finished file immediately.
     func prepare(id: String, cover: UIImage) {
+        lock.lock()
+        prepareGeneration += 1
+        let generation = prepareGeneration
+        for suffix in ["1x1", "3x4"] {
+            speculativeGeneration["\(id)-hd-v3-\(suffix)"] = generation
+        }
+        lock.unlock()
         for (suffix, w, h) in [("1x1", 720, 720), ("3x4", 720, 960)] {
-            videoURL(artworkID: "\(id)-hd-v3-\(suffix)", cover: cover, width: w, height: h) { _ in }
+            videoURL(artworkID: "\(id)-hd-v3-\(suffix)", cover: cover,
+                     width: w, height: h, speculative: true) { _ in }
         }
     }
 
     private func videoURL(artworkID: String, cover: UIImage, width: Int, height: Int,
+                          speculative: Bool = false,
                           completion: @escaping (URL?) -> Void) {
+        if !speculative {
+            // The system is actually asking: this render is no
+            // longer speculative and must not be skipped.
+            lock.lock()
+            speculativeGeneration.removeValue(forKey: artworkID)
+            lock.unlock()
+        }
         let url = Self.cacheDir.appendingPathComponent("\(artworkID).mp4")
         // A tiny leftover from an interrupted render would poison
         // the cache forever: only a plausibly complete file counts.
@@ -215,14 +238,30 @@ final class DynamicCover {
             guard UIApplication.shared.applicationState == .active else {
                 self.lock.lock()
                 let waiters = self.inFlight.removeValue(forKey: artworkID) ?? []
+                self.speculativeGeneration.removeValue(forKey: artworkID)
                 self.lock.unlock()
                 DispatchQueue.main.async { waiters.forEach { $0(nil) } }
                 return
             }
+            // Queued behind another render while the song moved
+            // on: a newer prepare superseded this one, so skip
+            // the encode entirely.
+            self.lock.lock()
+            let stale = self.speculativeGeneration[artworkID]
+                .map { $0 != self.prepareGeneration } ?? false
+            if stale {
+                let waiters = self.inFlight.removeValue(forKey: artworkID) ?? []
+                self.speculativeGeneration.removeValue(forKey: artworkID)
+                self.lock.unlock()
+                DispatchQueue.main.async { waiters.forEach { $0(nil) } }
+                return
+            }
+            self.lock.unlock()
             let ok = Self.render(to: url, cover: cover, width: width, height: height)
             if ok { Self.prune() }
             self.lock.lock()
             let waiters = self.inFlight.removeValue(forKey: artworkID) ?? []
+            self.speculativeGeneration.removeValue(forKey: artworkID)
             self.lock.unlock()
             let delivered: URL? = ok ? url : nil
             DispatchQueue.main.async { waiters.forEach { $0(delivered) } }

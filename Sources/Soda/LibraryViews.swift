@@ -1466,6 +1466,7 @@ struct MiniPlayer: View {
     @Environment(\.sodaPalette) private var sodaPalette
     @EnvironmentObject var player: Player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject private var themeStore = ThemeStore.shared
     let open: () -> Void
     var inline = false
@@ -1484,10 +1485,13 @@ struct MiniPlayer: View {
                 .background {
                     RoundedRectangle(cornerRadius: SodaRadius.sheet,
                                      style: .continuous)
-                        .fill(.ultraThinMaterial)
+                        .fill(reduceTransparency
+                              ? AnyShapeStyle(sodaPalette.card)
+                              : AnyShapeStyle(.ultraThinMaterial))
                     RoundedRectangle(cornerRadius: SodaRadius.sheet,
                                      style: .continuous)
-                        .fill(themeStore.palette.accentSoft.opacity(0.55))
+                        .fill(themeStore.palette.accentSoft
+                            .opacity(reduceTransparency ? 0 : 0.55))
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: SodaRadius.sheet,
@@ -1523,7 +1527,7 @@ struct MiniPlayer: View {
                 .contentShape(Rectangle())
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SodaPressButtonStyle(variant: .dim))
             .accessibilityLabel("\(song.name)，\(song.artist)")
             .accessibilityHint("打开正在播放")
             Button { player.toggle() } label: {

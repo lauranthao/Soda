@@ -251,21 +251,57 @@ struct NativeSourceConfig: Codable, Sendable {
 
     static let defaults = NativeSourceConfig()
     private static let key = "nativeSource.config.v1"
+    // `current` is read on nearly every request; decoding and
+    // merging the stored JSON each time was pure repeat work.
+    // The resolved value is cached under a lock and dropped
+    // whenever save() / resetToDefaults() changes the store,
+    // so call sites keep reading `current` exactly as before.
+    private static let cacheLock = NSLock()
+    private static var cachedCurrent: NativeSourceConfig?
+    private static var cacheGeneration = 0
 
     static var current: NativeSourceConfig {
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let decoded = try? JSONDecoder().decode(NativeSourceConfig.self, from: data)
-        else { return .defaults }
-        // An app update ships a newer built-in configuration
-        // than the stored one: the built-in wins whole, or the
-        // repaired routes would wait for a config update the
-        // listener may never tap.
-        if decoded.version < NativeSourceConfig.defaults.version {
-            return .defaults
+        cacheLock.lock()
+        if let cachedCurrent {
+            cacheLock.unlock()
+            return cachedCurrent
         }
-        // A stored older configuration keeps its values, but the
-        // built-in defaults fill any route it predates.
-        return decoded.mergedOverDefaults.clamped
+        let generation = cacheGeneration
+        cacheLock.unlock()
+        let resolved: NativeSourceConfig
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode(NativeSourceConfig.self, from: data) {
+            // An app update ships a newer built-in configuration
+            // than the stored one: the built-in wins whole, or the
+            // repaired routes would wait for a config update the
+            // listener may never tap.
+            if decoded.version < NativeSourceConfig.defaults.version {
+                resolved = .defaults
+            } else {
+                // A stored older configuration keeps its values, but the
+                // built-in defaults fill any route it predates.
+                resolved = decoded.mergedOverDefaults.clamped
+            }
+        } else {
+            resolved = .defaults
+        }
+        cacheLock.lock()
+        // A save that landed while resolving wins: only cache
+        // this read if nothing invalidated it in between, and
+        // hand back the fresher value when one is already there.
+        if cachedCurrent == nil, generation == cacheGeneration {
+            cachedCurrent = resolved
+        }
+        let result = cachedCurrent ?? resolved
+        cacheLock.unlock()
+        return result
+    }
+
+    private static func invalidateCurrentCache() {
+        cacheLock.lock()
+        cachedCurrent = nil
+        cacheGeneration += 1
+        cacheLock.unlock()
     }
 
     /// Stored values win; routes added since the stored version
@@ -445,6 +481,7 @@ struct NativeSourceConfig: Codable, Sendable {
         guard version >= NativeSourceConfig.current.version else { return }
         if let data = try? JSONEncoder().encode(clamped) {
             UserDefaults.standard.set(data, forKey: Self.key)
+            Self.invalidateCurrentCache()
         }
     }
 
@@ -454,6 +491,7 @@ struct NativeSourceConfig: Codable, Sendable {
     @discardableResult
     static func resetToDefaults() -> NativeSourceConfig {
         UserDefaults.standard.removeObject(forKey: key)
+        invalidateCurrentCache()
         return .defaults
     }
 

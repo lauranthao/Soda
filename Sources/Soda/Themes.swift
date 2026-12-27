@@ -583,7 +583,7 @@ struct ThemeBackground: View {
             LinearGradient(
                 stops: [
                     .init(color: palette.accent.opacity(
-                        palette.isDark ? 0.13 : 0.09), location: 0),
+                        palette.isDark ? 0.13 : 0.04), location: 0),
                     .init(color: palette.accent.opacity(0), location: 0.5),
                 ],
                 startPoint: .top, endPoint: .bottom)

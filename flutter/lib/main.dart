@@ -39,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 195;
+const sodaBuild = 196;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -2843,6 +2843,11 @@ class Store extends ChangeNotifier {
   bool showTranslation = true;
   bool showRomaji = false;
   double lyricScale = 1.0;
+
+  /// Manual lyric timing shift in seconds, -2..2 in 0.1 steps.
+  /// Positive shows lyrics earlier (the lyric clock runs
+  /// ahead of the position), negative later; same sign as iOS.
+  double lyricOffset = 0;
   PlayerStyle style = PlayerStyle.classic;
   bool offline = false;
   Quality downloadQuality = Quality.lossless;
@@ -2894,6 +2899,7 @@ class Store extends ChangeNotifier {
     'translation',
     'romaji',
     'lyricScale',
+    'lyricOffset',
     'style',
     'offline',
     'downloadQuality',
@@ -2933,6 +2939,15 @@ class Store extends ChangeNotifier {
 
   void setAppearance(String value) {
     appearance = value;
+    save();
+  }
+
+  /// Steps the lyric offset, clamped to -2..2s at 0.1s grain;
+  /// notifies at once so the settings value and the live lyric
+  /// line move together, then persists.
+  void setLyricOffset(double value) {
+    lyricOffset = ((value * 10).round() / 10).clamp(-2.0, 2.0);
+    notifyListeners();
     save();
   }
 
@@ -3164,6 +3179,10 @@ class Store extends ChangeNotifier {
     final scale = j['lyricScale'];
     lyricScale =
         scale is num && scale.isFinite ? scale.toDouble().clamp(0.8, 1.6) : 1.0;
+    final offset = j['lyricOffset'];
+    lyricOffset = offset is num && offset.isFinite
+        ? ((offset.toDouble() * 10).round() / 10).clamp(-2.0, 2.0)
+        : 0;
     style = PlayerStyle.values.firstWhere((e) => e.name == j['style'],
         orElse: () => PlayerStyle.classic);
     offline = j['offline'] is bool ? j['offline'] as bool : false;
@@ -3324,6 +3343,7 @@ class Store extends ChangeNotifier {
         'translation': showTranslation,
         'romaji': showRomaji,
         'lyricScale': lyricScale,
+        'lyricOffset': lyricOffset,
         'style': style.name,
         'offline': offline,
         'downloadQuality': downloadQuality.name,
@@ -3615,6 +3635,12 @@ class PlayerCtl extends ChangeNotifier {
   double volume = 1.0;
   double speed = 1.0;
   Timer? _sleepTimer;
+  Timer? _sleepTick;
+  Timer? _sleepFadeTimer;
+
+  /// 1 normally; ramps to 0 over the sleep fade-out so the
+  /// stored volume itself never moves and restoring is exact.
+  double _sleepFadeFactor = 1;
   DateTime? sleepEndsAt;
   bool sleepAfterSong = false;
   double downloadProgress = -1;
@@ -3681,8 +3707,10 @@ class PlayerCtl extends ChangeNotifier {
 
   double get _effectiveVolume {
     final song = current;
-    if (!store.loudnessNormalize || song == null) return volume;
-    return (volume * SmartAudioEngine.loudnessGain(song.line)).clamp(0.0, 1.0);
+    final base = (!store.loudnessNormalize || song == null)
+        ? volume
+        : (volume * SmartAudioEngine.loudnessGain(song.line)).clamp(0.0, 1.0);
+    return (base * _sleepFadeFactor).clamp(0.0, 1.0);
   }
 
   /// Test seams: stand in for address resolution, the platform
@@ -3750,6 +3778,8 @@ class PlayerCtl extends ChangeNotifier {
     _disposed = true;
     _generation++;
     _sleepTimer?.cancel();
+    _sleepTick?.cancel();
+    _sleepFadeTimer?.cancel();
     _stallTimer?.cancel();
     _positionTrail?.cancel();
     for (final subscription in _subscriptions) {
@@ -4395,17 +4425,99 @@ class PlayerCtl extends ChangeNotifier {
     _notify();
   }
 
+  /// Time left on a timed sleep stop; null when off or set to
+  /// stop after the current song.
+  Duration? get sleepRemaining {
+    final ends = sleepEndsAt;
+    if (ends == null) return null;
+    final left = ends.difference(DateTime.now());
+    return left.isNegative ? Duration.zero : left;
+  }
+
+  /// mm:ss for the sleep countdown (minutes may pass 59 on a
+  /// 90-minute stop: 90:00, never 1:30:00).
+  @visibleForTesting
+  static String sleepCountdownText(Duration left) {
+    final total = left.inSeconds < 0 ? 0 : left.inSeconds;
+    return '${(total ~/ 60).toString().padLeft(2, '0')}:'
+        '${(total % 60).toString().padLeft(2, '0')}';
+  }
+
   void setSleepTimer(int? minutes, {bool afterSong = false}) {
     _sleepTimer?.cancel();
+    _sleepTick?.cancel();
+    _cancelSleepFade();
     sleepAfterSong = afterSong;
     sleepEndsAt =
         minutes == null ? null : DateTime.now().add(Duration(minutes: minutes));
     if (minutes != null) {
-      _sleepTimer = Timer(Duration(minutes: minutes), () {
-        sleepEndsAt = null;
-        pauseByUser();
+      _sleepTimer = Timer(Duration(minutes: minutes), _onSleepDue);
+      // One-second tick so the countdown text stays live
+      // wherever it is shown; cancelled with the timer.
+      _sleepTick = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (sleepEndsAt == null) {
+          _sleepTick?.cancel();
+          return;
+        }
+        _notify();
       });
     }
+    _notify();
+  }
+
+  /// 再延 10 分钟 on a running timed stop. No-op when off or
+  /// stopping after the current song.
+  void extendSleepTimer() {
+    final ends = sleepEndsAt;
+    if (ends == null) return;
+    final left = ends.difference(DateTime.now());
+    final minutes = (left.isNegative ? 0 : left.inMinutes) + 10;
+    // Keep the sub-minute remainder so extending never
+    // shortens the stop the user already had.
+    final seconds = (left.isNegative ? 0 : left.inSeconds % 60);
+    _sleepTimer?.cancel();
+    sleepEndsAt =
+        DateTime.now().add(Duration(minutes: minutes, seconds: seconds));
+    _sleepTimer =
+        Timer(Duration(minutes: minutes, seconds: seconds), _onSleepDue);
+    _notify();
+  }
+
+  void _cancelSleepFade() {
+    if (_sleepFadeTimer == null && _sleepFadeFactor == 1) return;
+    _sleepFadeTimer?.cancel();
+    _sleepFadeTimer = null;
+    _sleepFadeFactor = 1;
+      _player.setVolume(_effectiveVolume);
+    }
+
+  /// Due: fade the volume out over five seconds, pause, then
+  /// restore the exact pre-fade volume for the next play.
+  /// Nothing sounding means nothing to fade: pause at once.
+  void _onSleepDue() {
+    sleepEndsAt = null;
+    _sleepTick?.cancel();
+    if (!playing) {
+      pauseByUser();
+      return;
+    }
+    const steps = 50;
+    var step = 0;
+    _sleepFadeTimer?.cancel();
+    _sleepFadeTimer = Timer.periodic(const Duration(milliseconds: 100), (t) {
+      step++;
+      _sleepFadeFactor = (1 - step / steps).clamp(0.0, 1.0);
+      _player.setVolume(_effectiveVolume);
+      if (step >= steps) {
+        t.cancel();
+        _sleepFadeTimer = null;
+        pauseByUser().whenComplete(() {
+          _sleepFadeFactor = 1;
+          _player.setVolume(_effectiveVolume);
+          _notify();
+        });
+      }
+    });
     _notify();
   }
 
@@ -4467,7 +4579,13 @@ class PlayerCtl extends ChangeNotifier {
   /// harmony line starting inside the main line must not steal
   /// the highlight, and a same-timestamp second line must not
   /// hide the original: walk back to the main line.
-  int get lyricIndex => activeLyricIndex(lyricLines, position);
+  /// Playback position on the lyric clock: the manual offset
+  /// shifts every lyric surface together (current line, word
+  /// wipe, line progress, interlude dots), never the scrubber.
+  Duration get lyricPosition =>
+      position + Duration(milliseconds: (store.lyricOffset * 1000).round());
+
+  int get lyricIndex => activeLyricIndex(lyricLines, lyricPosition);
 
   @visibleForTesting
   static int activeLyricIndex(List<LyricLine> lines, Duration at) {
@@ -4837,7 +4955,7 @@ class Cover extends StatelessWidget {
       ),
       child: Icon(
         CupertinoIcons.music_note,
-        color: Colors.white.withValues(alpha: 0.85),
+        color: context.sodaAccentText.withValues(alpha: 0.8),
         size: size * 0.4,
       ),
     );
@@ -4954,7 +5072,9 @@ class SongRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final accent = context.sodaAccent;
+    // Playing title / index / equalizer are small foregrounds:
+    // the text-safe accent, not the raw fill colour.
+    final accent = context.sodaAccentText;
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: outerInset),
       child: SodaPressable(
@@ -5203,7 +5323,8 @@ class QuickAction extends StatelessWidget {
                     child: Icon(
                       icon,
                       size: 19,
-                      color: emphasized ? Colors.white : context.sodaAccent,
+                      color: emphasized ? context.sodaOnAccent
+                          : context.sodaAccentText,
                     ),
                   ),
                   const Spacer(),
@@ -5282,7 +5403,7 @@ class SodaChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final fg = selected ? Colors.white : scheme.onSurface;
+    final fg = selected ? context.sodaOnAccent : scheme.onSurface;
     return SodaPressable(
       radius: 999,
       onTap: onTap,
@@ -5413,7 +5534,7 @@ class ResultCard extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        color: context.sodaAccent,
+                        color: context.sodaAccentText,
                       ),
                     ),
                   ),
@@ -5476,7 +5597,7 @@ class SodaEmptyState extends StatelessWidget {
                 width: 0.5,
               ),
             ),
-            child: Icon(icon, size: 24, color: context.sodaAccent),
+            child: Icon(icon, size: 24, color: context.sodaAccentText),
           ),
           const SizedBox(height: SodaLayout.lg),
           Text(
@@ -5566,7 +5687,8 @@ class PlayShuffleActions extends StatelessWidget {
               children: [
                 Icon(icon,
                     size: 17,
-                    color: primary ? Colors.white : (context.sodaAccent)),
+                    color: primary ? context.sodaOnAccent
+                        : context.sodaAccentText),
                 const SizedBox(width: 6),
                 Text(
                   label,
@@ -5574,7 +5696,7 @@ class PlayShuffleActions extends StatelessWidget {
                     fontSize: 17,
                     fontWeight: FontWeight.w600,
                     letterSpacing: -0.2,
-                    color: primary ? Colors.white : (context.sodaAccent),
+                    color: primary ? context.sodaOnAccent : context.sodaAccentText,
                   ),
                 ),
               ],
@@ -5786,9 +5908,9 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
       brightness: spec.brightness,
     ).copyWith(
       primary: spec.accent,
-      onPrimary: spec.accent.computeLuminance() > 0.55
-          ? const Color(0xFF191A1C)
-          : Colors.white,
+      // Best-contrast foreground on the accent fill; the old
+      // luminance > 0.55 gate left white on most accents.
+      onPrimary: palette.onAccent,
       primaryContainer: spec.mini,
       onPrimaryContainer: onSurface,
       secondary: spec.accent,
@@ -5891,7 +6013,8 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
           (states) =>
-              states.contains(WidgetState.selected) ? Colors.white : null,
+              states.contains(WidgetState.selected) ? sodaBestForeground(palette.accentMuted)
+              : null,
         ),
         trackColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.selected)
@@ -5942,7 +6065,7 @@ class _SodaAppState extends State<SodaApp> with WidgetsBindingObserver {
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
-          foregroundColor: spec.accent,
+          foregroundColor: palette.accentText,
           minimumSize: const Size(0, SodaLayout.touchTarget),
           padding: const EdgeInsets.symmetric(horizontal: 14),
           textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
@@ -6699,7 +6822,7 @@ class PageHeader extends StatelessWidget {
                             fontSize: 11,
                             fontWeight: FontWeight.w800,
                             letterSpacing: 1.7,
-                            color: context.sodaAccent,
+                            color: context.sodaAccentText,
                           ),
                         ),
                         const SizedBox(height: 6),
@@ -6890,7 +7013,7 @@ class _RoamPageState extends State<RoamPage> {
             child: Row(
               children: [
                 Icon(CupertinoIcons.search,
-                    size: 18, color: context.sodaAccent),
+                    size: 18, color: context.sodaAccentText),
                 const SizedBox(width: SodaLayout.md),
                 Expanded(
                   child: Column(
@@ -7028,7 +7151,7 @@ class _RoamPageState extends State<RoamPage> {
                             ? CupertinoIcons.pause_fill
                             : CupertinoIcons.play_fill,
                         size: 20,
-                        color: Colors.white,
+                        color: context.sodaOnAccent,
                       ),
                     ),
                   ),
@@ -7456,7 +7579,7 @@ class _SearchPageState extends State<SearchPage> {
                           Expanded(child: _results(context)),
                         ],
                       )
-                    : _discover(context, scheme, accent),
+                    : _discover(context, scheme, context.sodaAccentText),
           ),
         ],
       ),
@@ -7738,7 +7861,7 @@ class _SearchPageState extends State<SearchPage> {
                 width: 18,
                 height: 18,
                 child: CircularProgressIndicator(
-                    strokeWidth: 2, color: context.sodaAccent),
+                    strokeWidth: 2, color: context.sodaAccentText),
               ),
               const SizedBox(width: 10),
               Text(
@@ -8016,18 +8139,18 @@ class LibraryPage extends StatelessWidget {
                           borderRadius: BorderRadius.circular(999),
                           gradient: context.sodaAccentGradient,
                         ),
-                        child: const Row(
+                        child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Icon(CupertinoIcons.plus,
-                                size: 17, color: Colors.white),
-                            SizedBox(width: 6),
+                                size: 17, color: context.sodaOnAccent),
+                            const SizedBox(width: 6),
                             Text(
                               '新建歌单',
                               style: TextStyle(
                                 fontSize: 17,
                                 fontWeight: FontWeight.w600,
-                                color: Colors.white,
+                                color: context.sodaOnAccent,
                               ),
                             ),
                           ],
@@ -8092,7 +8215,7 @@ class LibraryPage extends StatelessWidget {
                 padding: const EdgeInsets.all(SodaLayout.inset),
                 child: Text(
                   store.saveError!,
-                  style: TextStyle(color: context.sodaAccent),
+                  style: TextStyle(color: context.sodaAccentText),
                 ),
               ),
             const SizedBox(height: SodaLayout.xxl),
@@ -8448,27 +8571,86 @@ class _SettingsPageState extends State<SettingsPage> {
                   },
                 ),
                 ListTile(
-                  title: const Text('睡眠定时'),
+                  title: const Text('歌词偏移'),
+                  subtitle: const Text('歌词对不上时微调：正数让歌词提前，负数让歌词延后'),
                   trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: '歌词延后 0.1 秒',
+                        icon: const Icon(CupertinoIcons.minus_circle),
+                        onPressed: store.lyricOffset <= -2
+                            ? null
+                            : () =>
+                                store.setLyricOffset(store.lyricOffset - 0.1),
+                      ),
+                      SizedBox(
+                        width: 64,
+                        child: Text(
+                          store.lyricOffset == 0
+                              ? '无偏移'
+                              : '${store.lyricOffset > 0 ? '+' : ''}'
+                                  '${store.lyricOffset.toStringAsFixed(1)} 秒',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '歌词提前 0.1 秒',
+                        icon: const Icon(CupertinoIcons.plus_circle),
+                        onPressed: store.lyricOffset >= 2
+                            ? null
+                            : () =>
+                                store.setLyricOffset(store.lyricOffset + 0.1),
+                      ),
+                      if (store.lyricOffset != 0)
+                        TextButton(
+                          onPressed: () => store.setLyricOffset(0),
+                          child: const Text('重置'),
+                        ),
+                    ],
+                  ),
+                ),
+                AnimatedBuilder(
+                  animation: player,
+                  builder: (context, _) => ListTile(
+                    title: const Text('睡眠定时'),
+                    subtitle: player.sleepRemaining == null
+                        ? null
+                        : Text(
+                            '剩余 ${PlayerCtl.sleepCountdownText(player.sleepRemaining!)}，到点渐弱暂停'),
+                    trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       valueText(player.sleepEndsAt == null
                           ? (player.sleepAfterSong ? '播完这首停' : '关')
-                          : '到点自动暂停'),
+                          : PlayerCtl.sleepCountdownText(
+                                player.sleepRemaining!)),
+                        if (player.sleepEndsAt != null)
+                          TextButton(
+                            onPressed: player.extendSleepTimer,
+                            child: const Text('再延 10 分钟'),
+                          ),
                       PopupMenuButton<int>(
                         onSelected: (m) => player.setSleepTimer(
                             m == 0 ? null : m,
                             afterSong: m == -1),
                         itemBuilder: (_) => const [
-                          PopupMenuItem(value: 15, child: Text('15 分钟')),
+                          PopupMenuItem(value: 5, child: Text('5 分钟')),
+                            PopupMenuItem(value: 15, child: Text('15 分钟')),
                           PopupMenuItem(value: 30, child: Text('30 分钟')),
-                          PopupMenuItem(value: 60, child: Text('60 分钟')),
-                          PopupMenuItem(value: -1, child: Text('播完这首停')),
+                          PopupMenuItem(value: 45, child: Text('45 分钟')),
+                            PopupMenuItem(value: 60, child: Text('60 分钟')),
+                          PopupMenuItem(value: 90, child: Text('90 分钟')),
+                            PopupMenuItem(value: -1, child: Text('播完这首停')),
                           PopupMenuItem(value: 0, child: Text('取消定时')),
                         ],
                       ),
                     ],
                   ),
+                ),
                 ),
                 ListTile(
                   title: const Text('音效'),
@@ -8544,9 +8726,9 @@ class _SettingsPageState extends State<SettingsPage> {
                                         borderRadius: BorderRadius.circular(12),
                                         gradient: context.sodaAccentGradient,
                                       ),
-                                      child: const Icon(
+                                      child: Icon(
                                         CupertinoIcons.music_note,
-                                        color: Colors.white,
+                                        color: context.sodaOnAccent,
                                         size: 20,
                                       ),
                                     ),
@@ -8921,7 +9103,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             ],
                           ),
                         ),
-                        child: Icon(icon, size: 14, color: Colors.white),
+                        child: Icon(icon, size: 14, color: context.sodaOnAccent),
                       ),
                       const SizedBox(width: 10),
                       Text(
@@ -9087,6 +9269,262 @@ void sodaShowQueueSheet(
 
 // ------------------------------ player page --------------------------------
 
+/// Player-page song title: static when it fits on one line, a slow
+/// marquee when the measured text overflows. Only the song name
+/// scrolls; the artist line below never does. Reduced motion keeps
+/// the plain ellipsised title, and the animation stops while playback
+/// is paused, the route is covered (TickerMode off) or the app is
+/// not in the foreground. The visual copies carry no semantics and no
+/// gestures of their own, so the full name is announced once and the
+/// long-press for song info keeps working over the scrolling text.
+class SodaScrollingTitle extends StatefulWidget {
+  const SodaScrollingTitle({
+    super.key,
+    required this.text,
+    required this.style,
+    this.active = true,
+    this.onLongPress,
+  });
+  final String text;
+  final TextStyle style;
+
+  /// Playback state: a paused player freezes the title where it is.
+  final bool active;
+  final VoidCallback? onLongPress;
+
+  static const double pixelsPerSecond = 35;
+  static const double loopGap = 48;
+  static const Duration startPause = Duration(milliseconds: 1400);
+  static const Duration endPause = Duration(milliseconds: 1200);
+
+  /// One full loop: hold at the head, scroll until the tail shows,
+  /// hold there, then scroll across the gap until the head copy
+  /// takes over and the loop restarts seamlessly.
+  static Duration cycleDuration({
+    required double textWidth,
+    required double viewportWidth,
+  }) {
+    final travel = textWidth + loopGap;
+    final scrollMs = (travel / pixelsPerSecond * 1000).round();
+    return startPause + endPause + Duration(milliseconds: scrollMs);
+  }
+
+  /// Horizontal scroll offset at [elapsed] into the loop; zero when
+  /// the text fits.
+  static double offsetAt(
+    Duration elapsed, {
+    required double textWidth,
+    required double viewportWidth,
+  }) {
+    final overflow = textWidth - viewportWidth;
+    if (overflow <= 0) return 0;
+    final cycle =
+        cycleDuration(textWidth: textWidth, viewportWidth: viewportWidth);
+    var t = elapsed.inMicroseconds % cycle.inMicroseconds;
+    if (t < startPause.inMicroseconds) return 0;
+    t -= startPause.inMicroseconds;
+    final toTailUs = (overflow / pixelsPerSecond * 1e6).round();
+    if (t < toTailUs) return t / 1e6 * pixelsPerSecond;
+    t -= toTailUs;
+    if (t < endPause.inMicroseconds) return overflow;
+    t -= endPause.inMicroseconds;
+    return min(overflow + t / 1e6 * pixelsPerSecond, textWidth + loopGap);
+  }
+
+  @override
+  State<SodaScrollingTitle> createState() => _SodaScrollingTitleState();
+}
+
+class _SodaScrollingTitleState extends State<SodaScrollingTitle>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  late final AnimationController _controller;
+  bool _foreground = true;
+
+  // Desired animation state from the latest build; applied after the
+  // frame so the controller never starts or stops mid-build.
+  bool _desiredRun = false;
+  bool _desiredStatic = true;
+  Duration _cycle = Duration.zero;
+  bool _syncQueued = false;
+
+  // Text measurement cache, keyed by everything that changes width.
+  String? _measuredText;
+  TextStyle? _measuredStyle;
+  TextScaler? _measuredScaler;
+  TextDirection? _measuredDirection;
+  Locale? _measuredLocale;
+  double _textWidth = 0;
+  double _textHeight = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this);
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (foreground != _foreground) {
+      setState(() => _foreground = foreground);
+    }
+  }
+
+  @override
+  void didUpdateWidget(SodaScrollingTitle oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text) {
+      // New song: restart from the head, start pause included.
+      _controller.stop();
+      _controller.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _queueSync() {
+    if (_syncQueued) return;
+    _syncQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncQueued = false;
+      if (!mounted) return;
+      if (_desiredStatic) {
+        if (_controller.isAnimating) _controller.stop();
+        if (_controller.value != 0) _controller.value = 0;
+        return;
+      }
+      final cycleChanged =
+          _cycle > Duration.zero && _controller.duration != _cycle;
+      if (cycleChanged) _controller.duration = _cycle;
+      if (_desiredRun) {
+        // repeat() resumes from the frozen value; re-issuing it after
+        // a resize also picks up the new cycle length.
+        if (cycleChanged || !_controller.isAnimating) {
+          _controller.repeat();
+        }
+      } else if (_controller.isAnimating) {
+        _controller.stop();
+      }
+    });
+  }
+
+  void _measure(BuildContext context, TextStyle effectiveStyle) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    final locale = Localizations.maybeLocaleOf(context);
+    if (_measuredText == widget.text &&
+        _measuredStyle == effectiveStyle &&
+        _measuredScaler == scaler &&
+        _measuredDirection == direction &&
+        _measuredLocale == locale) {
+      return;
+    }
+    final painter = TextPainter(
+      text: TextSpan(text: widget.text, style: effectiveStyle),
+      maxLines: 1,
+      textDirection: direction,
+      textScaler: scaler,
+      locale: locale,
+    )..layout();
+    _measuredText = widget.text;
+    _measuredStyle = effectiveStyle;
+    _measuredScaler = scaler;
+    _measuredDirection = direction;
+    _measuredLocale = locale;
+    _textWidth = painter.width;
+    _textHeight = painter.height;
+    painter.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final effectiveStyle =
+        DefaultTextStyle.of(context).style.merge(widget.style);
+    _measure(context, effectiveStyle);
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final tickerOn = TickerMode.valuesOf(context).enabled;
+    return Semantics(
+      label: widget.text,
+      onLongPress: widget.onLongPress,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onLongPress: widget.onLongPress,
+        child: ExcludeSemantics(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final viewport = constraints.maxWidth;
+              final scrolls =
+                  viewport.isFinite && _textWidth - viewport > 1 && !reduced;
+              _desiredStatic = !scrolls;
+              _desiredRun = scrolls && widget.active && _foreground && tickerOn;
+              if (scrolls) {
+                _cycle = SodaScrollingTitle.cycleDuration(
+                    textWidth: _textWidth, viewportWidth: viewport);
+              }
+              _queueSync();
+              if (!scrolls) {
+                return Text(
+                  widget.text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: widget.style,
+                );
+              }
+              final rtl = Directionality.of(context) == TextDirection.rtl;
+              Widget copy() => Text(
+                    widget.text,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: widget.style,
+                  );
+              return ClipRect(
+                child: SizedBox(
+                  width: viewport,
+                  height: _textHeight,
+                  child: AnimatedBuilder(
+                    animation: _controller,
+                    builder: (context, child) {
+                      final dx = SodaScrollingTitle.offsetAt(
+                        _cycle * _controller.value,
+                        textWidth: _textWidth,
+                        viewportWidth: viewport,
+                      );
+                      return Transform.translate(
+                        offset: Offset(rtl ? dx : -dx, 0),
+                        child: child,
+                      );
+                    },
+                    child: OverflowBox(
+                      alignment:
+                          rtl ? Alignment.centerRight : Alignment.centerLeft,
+                      minWidth: 0,
+                      maxWidth: double.infinity,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          copy(),
+                          const SizedBox(width: SodaScrollingTitle.loopGap),
+                          copy(),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class PlayerPage extends StatefulWidget {
   const PlayerPage({super.key, required this.store, required this.player});
   final Store store;
@@ -9150,7 +9588,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           child: Icon(
                             CupertinoIcons.music_note_list,
                             size: 38,
-                            color: context.sodaAccent,
+                            color: context.sodaAccentText,
                           ),
                         ),
                         const SizedBox(height: SodaLayout.xl),
@@ -9614,6 +10052,70 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
+  /// Long-press on the title: the full name / artist / album
+  /// the one-line row truncates, with copy actions.
+  void _songInfo(BuildContext context, Song song) {
+    final lines = [
+      song.name,
+      song.artist,
+      if (song.album.isNotEmpty) song.album,
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText(
+                song.name,
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 6),
+              SelectableText(
+                song.album.isEmpty
+                    ? song.artist
+                    : '${song.artist} · ${song.album}',
+                style: TextStyle(
+                  fontSize: 15,
+                  color: Theme.of(sheetContext).colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  FilledButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: song.name));
+                      Navigator.pop(sheetContext);
+                      toast(context, '已复制歌名');
+                    },
+                    icon: const Icon(CupertinoIcons.doc_on_doc, size: 16),
+                    label: const Text('复制歌名'),
+                  ),
+                  const SizedBox(width: 10),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Clipboard.setData(ClipboardData(text: lines.join('\n')));
+                      Navigator.pop(sheetContext);
+                      toast(context, '已复制');
+                    },
+                    icon: const Icon(CupertinoIcons.doc_on_clipboard, size: 16),
+                    label: const Text('复制全部'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _titleRow(BuildContext context, Song song) {
     final scheme = Theme.of(context).colorScheme;
     Widget iconButton(IconData icon, VoidCallback onPressed,
@@ -9636,15 +10138,18 @@ class _PlayerPageState extends State<PlayerPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                song.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              SodaScrollingTitle(
+                // Fresh state per song, so the marquee restarts
+                // from the head on every track change.
+                key: ValueKey('player-title-${song.id}'),
+                text: song.name,
                 style: const TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w600,
                   letterSpacing: -0.3,
                 ),
+                active: widget.player.playing,
+                onLongPress: () => _songInfo(context, song),
               ),
               Semantics(
                 button: true,
@@ -9758,7 +10263,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   player.error!,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: context.sodaAccent),
+                  style: TextStyle(fontSize: 11, color: context.sodaAccentText),
                 ),
               ),
             const Spacer(),
@@ -9848,7 +10353,7 @@ class _PlayerPageState extends State<PlayerPage> {
                           : CupertinoIcons.play_fill,
                   key: ValueKey('${player.buffering}-${player.playing}'),
                   size: 30,
-                  color: Colors.white,
+                  color: context.sodaOnAccent,
                 ),
               ),
             ),
@@ -10034,7 +10539,7 @@ class _PlayerPageState extends State<PlayerPage> {
                   Icon(
                     CupertinoIcons.checkmark,
                     size: 16,
-                    color: context.sodaAccent,
+                    color: context.sodaAccentText,
                   ),
                 ],
               ],
@@ -10236,8 +10741,24 @@ class _PlayerPageState extends State<PlayerPage> {
         context: context,
         showDragHandle: true,
         builder: (context) => SafeArea(
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-              for (final m in [15, 30, 60])
+                child: AnimatedBuilder(
+                animation: widget.player,
+                builder: (context, _) =>
+                    Column(mainAxisSize: MainAxisSize.min, children: [
+                  if (widget.player.sleepRemaining != null) ...[
+                    ListTile(
+                      leading: const Icon(CupertinoIcons.moon_zzz),
+                      title: Text(
+                          '剩余 ${PlayerCtl.sleepCountdownText(widget.player.sleepRemaining!)}'),
+                      subtitle: const Text('到点渐弱暂停'),
+                      trailing: TextButton(
+                        onPressed: widget.player.extendSleepTimer,
+                        child: const Text('再延 10 分钟'),
+                      ),
+                    ),
+                    const Divider(height: 1),
+                  ],
+                  for (final m in [5, 15, 30, 45, 60, 90])
                 ListTile(
                     title: Text('$m 分钟'),
                     onTap: () {
@@ -10257,7 +10778,9 @@ class _PlayerPageState extends State<PlayerPage> {
                     widget.player.setSleepTimer(null);
                     Navigator.pop(context);
                   }),
-            ])));
+            ]),
+              ),
+            ));
   }
 
   void _speed(BuildContext context) {
@@ -10271,7 +10794,7 @@ class _PlayerPageState extends State<PlayerPage> {
                     title: Text('${v}x'),
                     trailing: widget.player.speed == v
                         ? Icon(CupertinoIcons.checkmark,
-                            color: context.sodaAccent)
+                            color: context.sodaAccentText)
                         : null,
                     onTap: () {
                       widget.player.setSpeed(v);

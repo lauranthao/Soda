@@ -230,7 +230,7 @@ class _LyricsViewState extends State<LyricsView> {
           children: [
             ListTile(
               leading:
-                  Icon(CupertinoIcons.doc_on_doc, color: context.sodaAccent),
+                  Icon(CupertinoIcons.doc_on_doc, color: context.sodaAccentText),
               title: const Text('复制这句歌词'),
               subtitle: Text(
                 line.text,
@@ -247,7 +247,7 @@ class _LyricsViewState extends State<LyricsView> {
             ListTile(
               leading: Icon(
                 CupertinoIcons.doc_on_doc_fill,
-                color: context.sodaAccent,
+                color: context.sodaAccentText,
               ),
               title: const Text('复制整段歌词'),
               onTap: () async {
@@ -258,7 +258,7 @@ class _LyricsViewState extends State<LyricsView> {
               },
             ),
             ListTile(
-              leading: Icon(CupertinoIcons.share, color: context.sodaAccent),
+              leading: Icon(CupertinoIcons.share, color: context.sodaAccentText),
               title: const Text('分享这句歌词'),
               subtitle: Text(
                 shareText,
@@ -337,7 +337,7 @@ class _LyricsViewState extends State<LyricsView> {
     );
     final words = line.words;
     if (isCurrent && line.hasWordTiming && words != null && words.isNotEmpty) {
-      final now = widget.player.position.inMilliseconds / 1000;
+      final now = widget.player.lyricPosition.inMilliseconds / 1000;
       return Text.rich(
         TextSpan(children: [
           for (final word in words)
@@ -417,7 +417,7 @@ class _LyricsViewState extends State<LyricsView> {
     final start = lines[i].time;
     final end = lines[i].end > start ? lines[i].end : start;
     if (end <= start) return 0;
-    final t = widget.player.position.inMilliseconds / 1000;
+    final t = widget.player.lyricPosition.inMilliseconds / 1000;
     return ((t - start) / (end - start)).clamp(0.0, 1.0).toDouble();
   }
 
@@ -433,7 +433,7 @@ class _LyricsViewState extends State<LyricsView> {
 
   Widget _interludeRow(BuildContext context, double start, double end) {
     final tint = Theme.of(context).colorScheme.onSurface;
-    final now = widget.player.position.inMilliseconds / 1000;
+    final now = widget.player.lyricPosition.inMilliseconds / 1000;
     final isCurrent = now >= start && now < end;
     final duration = end - start;
     final progress =
@@ -1204,7 +1204,7 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
                                             trailing: line == selected
                                                 ? Icon(
                                                     CupertinoIcons.checkmark,
-                                                    color: context.sodaAccent,
+                                                    color: context.sodaAccentText,
                                                   )
                                                 : null,
                                             onTap: () => setState(
@@ -1405,7 +1405,7 @@ class _LyricPosterPageState extends State<LyricPosterPage> {
               ),
               style: FilledButton.styleFrom(
                 backgroundColor: context.sodaAccent,
-                foregroundColor: Colors.white,
+                foregroundColor: context.sodaOnAccent,
                 minimumSize: const Size.fromHeight(50),
                 shape: const StadiumBorder(),
               ),
@@ -1544,7 +1544,7 @@ class _CommentsPageState extends State<CommentsPage> {
             fontSize: 12,
             fontWeight: FontWeight.w700,
             letterSpacing: 1.6,
-            color: context.sodaAccent,
+            color: context.sodaAccentText,
           ),
         ),
         const SizedBox(height: 4),
@@ -1574,7 +1574,7 @@ class _CommentsPageState extends State<CommentsPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          CircularProgressIndicator(color: context.sodaAccent),
+          CircularProgressIndicator(color: context.sodaAccentText),
           const SizedBox(height: 12),
           Text(
             '加载评论',
@@ -1602,7 +1602,7 @@ class _CommentsPageState extends State<CommentsPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 22, color: context.sodaAccent),
+            Icon(icon, size: 22, color: context.sodaAccentText),
             const SizedBox(height: 12),
             Text(
               title,
@@ -1658,7 +1658,7 @@ class _CommentsPageState extends State<CommentsPage> {
                 ? Text(
                     initial,
                     style: TextStyle(
-                      color: context.sodaAccent,
+                      color: context.sodaAccentText,
                       fontWeight: FontWeight.w700,
                     ),
                   )

@@ -435,6 +435,21 @@ class SodaPalette extends ThemeExtension<SodaPalette> {
   Color get accentLight => Color.lerp(spec.accent, Colors.white, 0.28)!;
   Color get accentDeep => Color.lerp(spec.accent, Colors.black, 0.22)!;
 
+  /// Foreground that reads on a solid accent fill (buttons,
+  /// badges, selected chips): whichever of black / white has
+  /// the higher contrast, same rule as iOS. White alone fails
+  /// 4.5:1 on most palettes here (light accents, every dark
+  /// scheme), so it is never hard-coded on an accent fill.
+  Color get onAccent => sodaBestForeground(spec.accent);
+
+  /// The accent made safe for small text and icons on the
+  /// page, card and selected tint (the brand accent itself
+  /// stays as-is for fills and large marks), same derivation
+  /// as iOS. Light palettes sit at 2.7–4.3:1 raw, under the
+  /// 4.5:1 small-text bar.
+  Color get accentText => sodaAdjustedForContrast(
+      spec.accent, [spec.background, spec.card, spec.mini]);
+
   /// Pale accent wash for selected rows and chips.
   Color get accentSoft => spec.mini;
 
@@ -476,11 +491,51 @@ class SodaPalette extends ThemeExtension<SodaPalette> {
   }
 }
 
+/// WCAG contrast ratio between two colours.
+double sodaContrastRatio(Color a, Color b) {
+  final la = a.computeLuminance();
+  final lb = b.computeLuminance();
+  final hi = la > lb ? la : lb;
+  final lo = la > lb ? lb : la;
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/// Black or white, whichever reads better on [background].
+Color sodaBestForeground(Color background) =>
+    sodaContrastRatio(background, Colors.black) >=
+            sodaContrastRatio(background, Colors.white)
+        ? Colors.black
+        : Colors.white;
+
+/// [color] shifted toward black or white (whichever direction
+/// gains contrast) until it reads at [minimum] against every
+/// background given, or the shift runs out. Port of the iOS
+/// derivation so both ends pick the same text-safe accent.
+Color sodaAdjustedForContrast(Color color, List<Color> backgrounds,
+    {double minimum = 4.5}) {
+  bool passes(Color candidate) =>
+      backgrounds.every((bg) => sodaContrastRatio(candidate, bg) >= minimum);
+  if (passes(color)) return color;
+  final darkest = backgrounds
+      .map((bg) => bg.computeLuminance())
+      .reduce((a, b) => a < b ? a : b);
+  final target = darkest > 0.18 ? Colors.black : Colors.white;
+  var step = 0.04;
+  while (step <= 1.0) {
+    final candidate = Color.lerp(color, target, step)!;
+    if (passes(candidate)) return candidate;
+    step += 0.04;
+  }
+  return target;
+}
+
 extension SodaPaletteContext on BuildContext {
   SodaPalette get sodaPalette =>
       Theme.of(this).extension<SodaPalette>() ?? SodaPalette(sodaThemes.first.light);
 
   Color get sodaAccent => sodaPalette.accent;
+  Color get sodaOnAccent => sodaPalette.onAccent;
+  Color get sodaAccentText => sodaPalette.accentText;
   Color get sodaAccentLight => sodaPalette.accentLight;
   Color get sodaAccentDeep => sodaPalette.accentDeep;
   Color get sodaAccentSoft => sodaPalette.accentSoft;
@@ -645,10 +700,10 @@ class _ThemeTile extends StatelessWidget {
                         color: spec.accent,
                         shape: BoxShape.circle,
                       ),
-                      child: const Icon(
+                      child: Icon(
                         CupertinoIcons.play_fill,
                         size: 9,
-                        color: Colors.white,
+                        color: sodaBestForeground(spec.accent),
                       ),
                     ),
                     const SizedBox(width: 6),

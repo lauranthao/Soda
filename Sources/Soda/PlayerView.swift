@@ -308,6 +308,232 @@ enum PlayerStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// Long-press on a player title shows the full song info
+/// (titles truncate to one line in every style).
+private struct SongTitleLongPress: ViewModifier {
+    let action: () -> Void
+    func body(content: Content) -> some View {
+        // Padding out then back keeps the layout untouched
+        // while the long-press target clears 44pt even on the
+        // smallest styled title.
+        content
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+            .onLongPressGesture(minimumDuration: 0.45) { action() }
+            .padding(.vertical, -12)
+            .accessibilityAction(named: "歌曲信息") { action() }
+    }
+}
+
+extension View {
+    fileprivate func songTitleLongPress(
+        _ action: @escaping () -> Void) -> some View {
+        modifier(SongTitleLongPress(action: action))
+    }
+}
+
+private struct MarqueeTextWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat { 0 }
+    static func reduce(value: inout CGFloat,
+                       nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct MarqueeContainerWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat { 0 }
+    static func reduce(value: inout CGFloat,
+                       nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Player song title: static when it fits the row, slow looping
+/// scroll when it overflows. Only the song name scrolls; the
+/// artist line keeps its own layout. Reduce Motion, a paused
+/// player, a hidden duplicate layer (`active` false) and the
+/// background all fall back to the previous single-line
+/// truncated rendering, and no animation runs in those states.
+///
+/// The scroll is a cancellable task driving one linear
+/// animation per pass instead of `repeatForever`: the head and
+/// tail pauses are exact, stopping is just task cancellation
+/// plus the static branch taking over, and nothing keeps
+/// animating after the view disappears. There is no scroll
+/// view or drag gesture here, so the long-press song-info
+/// gesture applied by the caller is never eaten.
+private struct MarqueeSongTitle: View {
+    let text: String
+    /// Changes on track change even when two songs share a
+    /// name, so the scroll always restarts from the head.
+    let resetID: String
+    let font: Font
+    var tracking: CGFloat = 0
+    /// nil keeps the inherited foreground style.
+    var color: Color? = nil
+    var alignment: Alignment = .leading
+    var minimumScaleFactor: CGFloat = 0.6
+    /// Playback / visibility gate from the call site.
+    var active: Bool = true
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var textWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
+    @State private var offset: CGFloat = 0
+
+    /// Blank space between the end of one pass and the head of
+    /// the next copy. Statics, not stored properties, so the
+    /// memberwise initializer stays usable at the call sites.
+    private static let gap: CGFloat = 48
+    private static let speed: CGFloat = 35 // points per second
+    private static let headPause: Double = 1.0
+    private static let tailPause: Double = 0.6
+
+    private var overflows: Bool {
+        containerWidth > 0 && textWidth > containerWidth + 1
+    }
+
+    private var shouldScroll: Bool {
+        active && !reduceMotion && scenePhase == .active && overflows
+    }
+
+    private var scrollDistance: CGFloat { textWidth + Self.gap }
+
+    /// Restart identity: a new song, a resize / rotation, a
+    /// font change or any gate flipping cancels the running
+    /// pass and starts again from the head.
+    private var scrollTaskID: String {
+        "\(resetID)|\(text)|\(shouldScroll)"
+            + "|\(Int(scrollDistance.rounded()))"
+            + "|\(Int(containerWidth.rounded()))"
+    }
+
+    var body: some View {
+        Group {
+            if shouldScroll {
+                // Two copies one gap apart: when the first has
+                // scrolled out, the second sits exactly where
+                // the first started, so resetting the offset
+                // is invisible. Scrolling always anchors to
+                // the leading edge, even in centred styles,
+                // so the head of the name is readable first.
+                HStack(spacing: Self.gap) {
+                    titleText
+                        .fixedSize(horizontal: true, vertical: false)
+                    titleText
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityHidden(true)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .offset(x: offset)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                titleText
+                    .minimumScaleFactor(minimumScaleFactor)
+                    .frame(maxWidth: .infinity, alignment: alignment)
+            }
+        }
+        // Clip the travelling copies to the row, but pad out
+        // and back vertically first so the caller's text
+        // shadow is not cut off at the title's frame.
+        .padding(.vertical, 8)
+        .clipped()
+        .padding(.vertical, -8)
+        .background(containerMeasurer)
+        .background(textMeasurer)
+        .onPreferenceChange(MarqueeContainerWidthKey.self) { width in
+            if abs(width - containerWidth) > 0.5 {
+                containerWidth = width
+            }
+        }
+        .onPreferenceChange(MarqueeTextWidthKey.self) { width in
+            if abs(width - textWidth) > 0.5 {
+                textWidth = width
+            }
+        }
+        // VoiceOver always hears the full name once, never the
+        // duplicate copy and never a truncated rendering.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
+        .task(id: scrollTaskID) { await runScroll() }
+        .onDisappear { resetOffset() }
+    }
+
+    @ViewBuilder
+    private var titleText: some View {
+        if let color = color {
+            Text(text)
+                .font(font).tracking(tracking)
+                .foregroundStyle(color)
+                .lineLimit(1)
+        } else {
+            Text(text)
+                .font(font).tracking(tracking)
+                .lineLimit(1)
+        }
+    }
+
+    private var containerMeasurer: some View {
+        GeometryReader { geometry in
+            Color.clear.preference(
+                key: MarqueeContainerWidthKey.self,
+                value: geometry.size.width)
+        }
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    /// Intrinsic single-line width at full font size, measured
+    /// off-layout in the background so it never affects the
+    /// row. Same font and tracking as the visible title.
+    private var textMeasurer: some View {
+        Text(text)
+            .font(font).tracking(tracking)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .hidden()
+            .background(GeometryReader { geometry in
+                Color.clear.preference(
+                    key: MarqueeTextWidthKey.self,
+                    value: geometry.size.width)
+            })
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+    }
+
+    private func runScroll() async {
+        resetOffset()
+        guard shouldScroll else { return }
+        let distance = scrollDistance
+        let duration = Double(distance / Self.speed)
+        while !Task.isCancelled {
+            withAnimation(.linear(duration: duration)
+                .delay(Self.headPause)) {
+                offset = -distance
+            }
+            do {
+                try await Task.sleep(
+                    for: .seconds(Self.headPause + duration
+                                  + Self.tailPause))
+            } catch {
+                return
+            }
+            if Task.isCancelled { return }
+            // The second copy is now where the first started;
+            // snapping back without animation is invisible,
+            // then the head pause runs again.
+            resetOffset()
+        }
+    }
+
+    private func resetOffset() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { offset = 0 }
+    }
+}
+
 // Spinning record wrapper. The angle state lives here, not in
 // PlayerView: updating it 20 times a second used to re-render
 // the whole player page, which broke the top-bar menu in the
@@ -330,7 +556,9 @@ struct DiscSpin<Content: View>: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60.0,
+        // 30 fps is plenty for a slow record turn and halves
+        // the redraw work of the spinning styles.
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0,
                                 paused: !spinning)) { timeline in
             content()
                 .rotationEffect(.degrees(angle(at: timeline.date)))
@@ -433,6 +661,7 @@ struct PlayerView: View {
     @State private var breathScale: CGFloat = 1
     @State private var artistHit: ArtistHit?
     @State private var showPoster = false
+    @State private var showSongInfo = false
     @State private var showRingtone = false
     @State private var editingQueue = false
     @State private var showClearQueueConfirm = false
@@ -458,6 +687,15 @@ struct PlayerView: View {
     @State private var knobStartLevel: Float?
     @Environment(\.scenePhase) private var scenePhase
     private var playerStyle: PlayerStyle { PlayerStyle(rawValue: playerStyleRaw) ?? .classic }
+
+    /// Full title / artist / album for the long-press title
+    /// sheet; the row itself truncates to one line.
+    private var songInfoText: String {
+        guard let song = player.current else { return "" }
+        var lines = [song.name, song.artist]
+        lines.append(song.album.isEmpty ? "专辑：未知" : "专辑：\(song.album)")
+        return lines.joined(separator: "\n")
+    }
 
     private var glassRim: LinearGradient {
         LinearGradient(colors: [.white.opacity(0.38), .white.opacity(0.06), .primary.opacity(0.05)],
@@ -617,6 +855,12 @@ struct PlayerView: View {
                                            set: { if !$0 { queueMessage = nil } })) {
             Button("好") { queueMessage = nil }
         } message: { Text(queueMessage ?? "") }
+        .alert("歌曲信息", isPresented: $showSongInfo) {
+            Button("复制") {
+                UIPasteboard.general.string = songInfoText
+            }
+            Button("好", role: .cancel) {}
+        } message: { Text(songInfoText) }
         .confirmationDialog("清空播放队列？",
                             isPresented: $showClearQueueConfirm,
                             titleVisibility: .visible) {
@@ -841,7 +1085,8 @@ struct PlayerView: View {
             VStack(spacing: 8) {
                 HStack(spacing: 12) {
                     artworkPlaceholder(side: 72, expanded: false)
-                    titleRow(song).frame(maxWidth: .infinity)
+                    titleRow(song, titleActive: !showsArtwork)
+                        .frame(maxWidth: .infinity)
                 }
                 .frame(width: controlsWidth)
                 .frame(minHeight: 72)
@@ -869,7 +1114,7 @@ struct PlayerView: View {
             VStack(spacing: 0) {
                 artworkPlaceholder(side: coverSize, expanded: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                titleRow(song)
+                titleRow(song, titleActive: showsArtwork)
                     .frame(width: controlsWidth, alignment: .leading)
                     .frame(minHeight: 56)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1787,11 +2032,14 @@ struct PlayerView: View {
             .buttonStyle(PlayerPressButtonStyle())
             .accessibilityLabel("回到封面")
             VStack(alignment: .leading, spacing: 3) {
-                Text(song.name)
-                    .font(.system(size: 21 * s, weight: .semibold,
-                                  design: styledSerif ? .serif : .default))
-                    .foregroundStyle(styledInk)
-                    .lineLimit(1).minimumScaleFactor(0.65)
+                MarqueeSongTitle(
+                    text: song.name, resetID: song.id,
+                    font: .system(size: 21 * s, weight: .semibold,
+                                  design: styledSerif ? .serif : .default),
+                    color: styledInk,
+                    minimumScaleFactor: 0.65,
+                    active: player.isPlaying)
+                    .songTitleLongPress { showSongInfo = true }
                 artistButton(song,
                              font: styledSerif
                                  ? .system(size: 14 * s, design: .serif).italic()
@@ -1811,6 +2059,7 @@ struct PlayerView: View {
                 }
             }
             .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+            .layoutPriority(1)
             Spacer(minLength: 8)
             likeButton(song, color: styledInk,
                        filled: playerStyle == .vinyl || playerStyle == .turntable
@@ -2491,10 +2740,14 @@ struct PlayerView: View {
             .accessibilityLabel("显示歌词")
             Spacer(minLength: 8)
             VStack(spacing: 7) {
-                Text(song.name)
-                    .font(.system(size: 38 * s, weight: .medium, design: .serif)).tracking(-0.6)
-                    .foregroundStyle(cream)
-                    .lineLimit(1).minimumScaleFactor(0.6)
+                MarqueeSongTitle(
+                    text: song.name, resetID: song.id,
+                    font: .system(size: 38 * s, weight: .medium,
+                                  design: .serif),
+                    tracking: -0.6, color: cream,
+                    alignment: .center,
+                    active: player.isPlaying)
+                    .songTitleLongPress { showSongInfo = true }
                 HStack(spacing: 0) {
                     Spacer()
                     artistButton(song,
@@ -2568,14 +2821,19 @@ struct PlayerView: View {
                 .accessibilityLabel("显示歌词")
             HStack(alignment: .bottom, spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(song.name)
-                        .font(.system(size: 38 * s, weight: .semibold, design: .serif)).tracking(-0.6)
-                        .lineLimit(1).minimumScaleFactor(0.6)
+                    MarqueeSongTitle(
+                        text: song.name, resetID: song.id,
+                        font: .system(size: 38 * s, weight: .semibold,
+                                      design: .serif),
+                        tracking: -0.6,
+                        active: player.isPlaying)
+                        .songTitleLongPress { showSongInfo = true }
                     artistButton(song,
                                  font: .system(size: 18 * s, design: .serif).italic(),
                                  color: .white.opacity(0.88))
                 }
                 .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
+                .layoutPriority(1)
                 Spacer(minLength: 8)
                 likeButton(song, color: .white, filled: sodaColor, size: 22)
                 Button { SodaShare.present(.song(song)) } label: {
@@ -2780,9 +3038,13 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(song.name)
-                        .font(.system(size: 26 * s, weight: .semibold)).tracking(-0.4)
-                        .lineLimit(1).minimumScaleFactor(0.65)
+                    MarqueeSongTitle(
+                        text: song.name, resetID: song.id,
+                        font: .system(size: 26 * s, weight: .semibold),
+                        tracking: -0.4,
+                        minimumScaleFactor: 0.65,
+                        active: player.isPlaying)
+                        .songTitleLongPress { showSongInfo = true }
                     HStack(spacing: 4) {
                         artistButton(song, font: .system(size: 16 * s),
                                      color: .white.opacity(0.75))
@@ -2800,6 +3062,7 @@ struct PlayerView: View {
                             .lineLimit(1)
                     }
                 }
+                .layoutPriority(1)
                 Spacer(minLength: 8)
                 likeButton(song, color: cream, filled: sodaColor, size: 22)
             }
@@ -2887,10 +3150,14 @@ struct PlayerView: View {
             .padding(.horizontal, 28)
             ZStack {
                 VStack(spacing: 5) {
-                    Text(song.name)
-                        .font(.system(size: 34 * s, weight: .medium, design: .serif)).tracking(-0.5)
-                        .foregroundStyle(cream)
-                        .lineLimit(1).minimumScaleFactor(0.6)
+                    MarqueeSongTitle(
+                        text: song.name, resetID: song.id,
+                        font: .system(size: 34 * s, weight: .medium,
+                                      design: .serif),
+                        tracking: -0.5, color: cream,
+                        alignment: .center,
+                        active: player.isPlaying)
+                        .songTitleLongPress { showSongInfo = true }
                     artistButton(song, font: .system(size: 17 * s),
                                  color: cream.opacity(0.85))
                     Text(song.album.isEmpty ? "\(player.actualQualityLabel)"
@@ -3064,9 +3331,13 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             ZStack {
                 VStack(spacing: 6) {
-                    Text(song.name)
-                        .font(.system(size: 36 * s, weight: .semibold)).tracking(-0.6)
-                        .lineLimit(1).minimumScaleFactor(0.6)
+                    MarqueeSongTitle(
+                        text: song.name, resetID: song.id,
+                        font: .system(size: 36 * s, weight: .semibold),
+                        tracking: -0.6,
+                        alignment: .center,
+                        active: player.isPlaying)
+                        .songTitleLongPress { showSongInfo = true }
                     artistButton(song, font: .system(size: 18 * s),
                                  color: .white.opacity(0.88))
                     qualityPill(border: .white.opacity(0.45), text: .white, icon: "sparkles")
@@ -3212,6 +3483,12 @@ struct PlayerView: View {
         }
     }
 
+    private func rateText(_ rate: Double) -> String {
+        rate == rate.rounded()
+            ? String(Int(rate))
+            : String(format: "%g", rate)
+    }
+
     // Every player action in one menu: the classic title row and
     // the styled top bars share it, so no style loses a feature.
     @ViewBuilder
@@ -3279,16 +3556,49 @@ struct PlayerView: View {
                 Label("歌曲评论", systemImage: "text.bubble")
             }
             Menu {
-                Button("15 分钟") { player.setSleep(minutes: 15) }
-                Button("30 分钟") { player.setSleep(minutes: 30) }
-                Button("60 分钟") { player.setSleep(minutes: 60) }
+                ForEach([0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { rate in
+                    Button { player.setPlaybackRate(rate) } label: {
+                        if player.playbackRate == rate {
+                            Label(rate == 1 ? "1×（正常）" : "\(rateText(rate))×",
+                                  systemImage: "checkmark")
+                        } else {
+                            Text(rate == 1 ? "1×（正常）" : "\(rateText(rate))×")
+                        }
+                    }
+                }
+            } label: {
+                Label(player.playbackRate == 1
+                      ? "播放速度"
+                      : "播放速度 · \(rateText(player.playbackRate))×",
+                      systemImage: "speedometer")
+            }
+            Menu {
+                if player.sleepEndsAt != nil {
+                    TimelineView(.periodic(from: Date(), by: 1)) { context in
+                        Text("剩余 \(player.sleepRemainingText(at: context.date) ?? "0:00")")
+                    }
+                    Button("再延 10 分钟") { player.extendSleep() }
+                    Divider()
+                }
+                ForEach([5, 15, 30, 45, 60, 90], id: \.self) { minutes in
+                    Button("\(minutes) 分钟") {
+                        player.setSleep(minutes: minutes)
+                    }
+                }
                 Button("播完这首停") { player.setSleepAfterCurrent() }
                 if player.sleepLabel != nil {
                     Button("取消定时", role: .destructive) { player.clearSleep() }
                 }
             } label: {
-                Label(player.sleepLabel.map { "睡眠定时 · " + $0 } ?? "睡眠定时",
-                      systemImage: "moon.zzz")
+                if player.sleepEndsAt != nil {
+                    TimelineView(.periodic(from: Date(), by: 1)) { context in
+                        Label("睡眠定时 · 剩余 \(player.sleepRemainingText(at: context.date) ?? "0:00")",
+                              systemImage: "moon.zzz")
+                    }
+                } else {
+                    Label(player.sleepLabel.map { "睡眠定时 · " + $0 } ?? "睡眠定时",
+                          systemImage: "moon.zzz")
+                }
             }
             Button { player.switchSource() } label: {
                 Label("一键换线", systemImage: "arrow.triangle.2.circlepath")
@@ -3316,12 +3626,19 @@ struct PlayerView: View {
             }
     }
 
-    private func titleRow(_ song: Song) -> some View {
+    /// `titleActive` is false for the classic page's hidden
+    /// duplicate layer, so only the visible title ever scrolls.
+    private func titleRow(_ song: Song,
+                          titleActive: Bool = true) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(song.name)
-                    .font(.title3.weight(.semibold)).tracking(-0.3)
-                    .foregroundStyle(.white).lineLimit(1)
+                MarqueeSongTitle(
+                    text: song.name, resetID: song.id,
+                    font: .title3.weight(.semibold),
+                    tracking: -0.3, color: .white,
+                    minimumScaleFactor: 1,
+                    active: titleActive && player.isPlaying)
+                    .songTitleLongPress { showSongInfo = true }
                 artistButton(song)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

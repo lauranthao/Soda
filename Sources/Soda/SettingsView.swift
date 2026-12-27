@@ -192,9 +192,9 @@ struct SettingsView: View {
         HStack(spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(sodaOnAccent)
                 .frame(width: 28, height: 28)
-                .background(LinearGradient(colors: [sodaLight, sodaMuted],
+                .background(LinearGradient(colors: [sodaColor, sodaMuted],
                                            startPoint: .topLeading, endPoint: .bottomTrailing),
                             in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             Text(title).font(.headline)
@@ -255,9 +255,18 @@ struct SettingsView: View {
                     Text("歌词对不上时微调：正数让歌词提前，负数让歌词延后，每步 0.5 秒。")
                         .font(.caption).foregroundStyle(sodaPalette.secondary)
                     Menu {
-                        Button("15 分钟") { player.setSleep(minutes: 15) }
-                        Button("30 分钟") { player.setSleep(minutes: 30) }
-                        Button("60 分钟") { player.setSleep(minutes: 60) }
+                        if player.sleepEndsAt != nil {
+                            TimelineView(.periodic(from: Date(), by: 1)) { context in
+                                Text("剩余 \(player.sleepRemainingText(at: context.date) ?? "0:00")")
+                            }
+                            Button("再延 10 分钟") { player.extendSleep() }
+                            Divider()
+                        }
+                        ForEach([5, 15, 30, 45, 60, 90], id: \.self) { minutes in
+                            Button("\(minutes) 分钟") {
+                                player.setSleep(minutes: minutes)
+                            }
+                        }
                         Button("播完这首停") { player.setSleepAfterCurrent() }
                         if player.sleepLabel != nil {
                             Button("取消定时", role: .destructive) { player.clearSleep() }
@@ -266,7 +275,15 @@ struct SettingsView: View {
                         HStack {
                             Text("睡眠定时").foregroundStyle(sodaPalette.text)
                             Spacer()
-                            Text(player.sleepLabel ?? "关").foregroundStyle(sodaPalette.secondary)
+                            if player.sleepEndsAt != nil {
+                                TimelineView(.periodic(from: Date(), by: 1)) { context in
+                                    Text("剩余 \(player.sleepRemainingText(at: context.date) ?? "0:00")")
+                                        .foregroundStyle(sodaPalette.secondary)
+                                        .monospacedDigit()
+                                }
+                            } else {
+                                Text(player.sleepLabel ?? "关").foregroundStyle(sodaPalette.secondary)
+                            }
                         }
                     }
                     } label: {
@@ -622,7 +639,7 @@ struct SettingsView: View {
                             Label("保存或分享备份文件", systemImage: "square.and.arrow.up")
                                 .font(.body.weight(.semibold))
                                 .frame(maxWidth: .infinity).frame(height: 50)
-                                .foregroundStyle(.white)
+                                .foregroundStyle(sodaOnAccent)
                                 .background(sodaGradient, in: Capsule())
                         }
                         .buttonStyle(SodaPressButtonStyle())
@@ -729,7 +746,7 @@ struct EmptyState: View {
     let title: String; let icon: String; var detail: String? = nil
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 38, weight: .semibold)).foregroundStyle(.white)
+            Image(systemName: icon).font(.system(size: 38, weight: .semibold)).foregroundStyle(sodaOnAccent)
                 .frame(width: 88, height: 88)
                 .background(sodaGradient, in: Circle())
                 .overlay(Circle().strokeBorder(.white.opacity(0.30), lineWidth: 0.5))

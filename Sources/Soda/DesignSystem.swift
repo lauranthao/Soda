@@ -433,17 +433,22 @@ struct DetailHeroArtwork: View, Equatable {
                         ],
                         startPoint: .top, endPoint: .bottom)
                 }
-            if isDark {
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0),
-                        .init(color: .black.opacity(0.24), location: 0.48),
-                        .init(color: .black.opacity(0.45), location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-                    .frame(height: height * 0.42)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-            }
+            // Bottom scrim in both schemes: the white hero text
+            // sits over the artwork fade, and in a light theme
+            // that fade ends on a pale page. Light themes get
+            // the deeper ramp; either way it only covers the
+            // text zone, the lower 42% of the hero.
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(isDark ? 0.24 : 0.38),
+                          location: 0.48),
+                    .init(color: .black.opacity(isDark ? 0.45 : 0.55),
+                          location: 1),
+                ],
+                startPoint: .top, endPoint: .bottom)
+                .frame(height: height * 0.42)
+                .frame(maxHeight: .infinity, alignment: .bottom)
             LinearGradient(
                 colors: [isDark ? .black.opacity(0.38)
                                 : .white.opacity(0.30), .clear],
@@ -911,8 +916,12 @@ enum SodaMotion {
     static func animation(reduceMotion: Bool, kind: Kind) -> Animation? {
         guard !reduceMotion else { return nil }
         switch kind {
-        case .theme, .standard:
+        case .theme:
             return .easeInOut(duration: kind.duration)
+        case .standard:
+            // Critically damped spring: settles like the system
+            // surfaces instead of easing on a fixed clock.
+            return .spring(response: 0.35, dampingFraction: 1.0)
         case .emphasis:
             return .spring(response: kind.duration, dampingFraction: 0.86)
         case .press:
@@ -989,18 +998,46 @@ enum SodaElevation {
 }
 
 /// One pressed feel for every tappable surface: a small settle
-/// and dim, both removed under Reduce Motion.
+/// and dim, both removed under Reduce Motion. The dim variant
+/// is for full-width rows, where scaling the whole row reads
+/// as the list itself moving; it only dims.
 struct SodaPressButtonStyle: ButtonStyle {
+    enum Variant {
+        case scale
+        case dim
+    }
+    var variant: Variant = .scale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(SodaMotion.pressedScale(
-                reduceMotion: reduceMotion,
-                isPressed: configuration.isPressed))
-            .opacity(configuration.isPressed ? 0.88 : 1)
+            .scaleEffect(variant == .scale
+                ? SodaMotion.pressedScale(
+                    reduceMotion: reduceMotion,
+                    isPressed: configuration.isPressed)
+                : 1)
+            .opacity(configuration.isPressed
+                     ? (variant == .dim ? 0.7 : 0.88) : 1)
             .animation(SodaMotion.animation(reduceMotion: reduceMotion,
                                             kind: .press),
                        value: configuration.isPressed)
+    }
+}
+
+/// Restrained haptics for the three moments that earn one:
+/// play/pause switching, liking, and refreshing a batch.
+/// UIKit's generator covers iOS 16, where SwiftUI's
+/// sensoryFeedback is unavailable; foreground only, and
+/// throttled so a batch action never buzzes repeatedly.
+@MainActor
+enum SodaHaptics {
+    private static var lastAt = Date.distantPast
+    static func light() {
+        guard UIApplication.shared.applicationState == .active,
+              Date().timeIntervalSince(lastAt) > 0.35 else { return }
+        lastAt = Date()
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.prepare()
+        generator.impactOccurred(intensity: 0.55)
     }
 }
 

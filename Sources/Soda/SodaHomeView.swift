@@ -18,7 +18,7 @@ struct SodaHomeView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: SodaSpacing.xl) {
+                LazyVStack(alignment: .leading, spacing: SodaSpacing.xl) {
                     SodaPageHeader(title: "主页",
                                    subtitle: "从最近播放开始，也可以探索新的声音与灵感。")
                         .padding(.horizontal, SodaLayout.inset)
@@ -91,7 +91,7 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle("专属精选推荐")
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: SodaSpacing.md) {
+                    LazyHStack(spacing: SodaSpacing.md) {
                         ForEach(featured) { item in
                             if let album = item.album {
                                 NavigationLink {
@@ -127,15 +127,22 @@ struct SodaHomeView: View {
             CoverImage(cover: item.cover, large: true)
                 .frame(width: 260, height: 332)
                 .clipped()
-            LinearGradient(colors: [.clear, .black.opacity(0.72)],
-                           startPoint: .center, endPoint: .bottom)
+            // Scrim starts earlier and ends deeper so the
+            // three text lines stay readable on bright covers.
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0.35),
+                .init(color: .black.opacity(0.78), location: 1),
+            ], startPoint: .top, endPoint: .bottom)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.eyebrow).font(.subheadline)
                     .foregroundStyle(.white.opacity(0.75))
+                    .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
                 Text(item.title).font(.title3.bold())
                     .foregroundStyle(.white).lineLimit(2)
+                    .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
                 Text(item.subtitle).font(.subheadline)
                     .foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                    .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
             }
             .padding(18)
         }
@@ -157,7 +164,7 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle(title)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: SodaSpacing.md) {
+                    LazyHStack(alignment: .top, spacing: SodaSpacing.md) {
                         ForEach(Array(songs.prefix(20))) { song in
                             Button { player.play(song, in: songs) } label: {
                                 coverCard(cover: song.cover,
@@ -179,7 +186,7 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle("我的歌单")
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: SodaSpacing.md) {
+                    LazyHStack(alignment: .top, spacing: SodaSpacing.md) {
                         ForEach(lists) { playlist in
                             NavigationLink {
                                 SongListView(title: playlist.name,
@@ -204,7 +211,7 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle("收藏专辑")
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: SodaSpacing.md) {
+                    LazyHStack(alignment: .top, spacing: SodaSpacing.md) {
                         ForEach(library.favouriteAlbums) { album in
                             NavigationLink { AlbumView(album: album) } label: {
                                 coverCard(cover: album.cover,
@@ -225,11 +232,11 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle("收藏歌手")
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: SodaSpacing.md) {
+                    LazyHStack(alignment: .top, spacing: SodaSpacing.md) {
                         ForEach(library.favouriteArtists) { artist in
                             NavigationLink { ArtistView(artist: artist) } label: {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    CoverImage(cover: artist.cover, large: true)
+                                    CoverImage(cover: artist.cover, large: false)
                                         .frame(width: 112, height: 112)
                                         .clipShape(Circle())
                                     Text(artist.name).font(.subheadline.weight(.medium))
@@ -251,7 +258,7 @@ struct SodaHomeView: View {
     private func coverCard(cover: String?, title: String,
                            subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            CoverImage(cover: cover, large: true)
+            CoverImage(cover: cover, large: false)
                 .frame(width: 140, height: 140)
                 .clipShape(RoundedRectangle(cornerRadius: 12,
                                             style: .continuous))
@@ -278,12 +285,12 @@ struct SodaHomeView: View {
                 toolRow("心情", "face.smiling") { SodaMoodView() }
                 Button { cover = .visualizer } label: {
                     rowLabel("律动工坊", "waveform")
-                }.buttonStyle(.plain)
+                }.buttonStyle(SodaPressButtonStyle(variant: .dim))
                 toolRow("音乐基因", "waveform.path.ecg") { SodaDNAView() }
                 toolRow("听歌洞察", "chart.bar.fill") { SodaIntelligenceView() }
                 toolRow("听歌报告", "chart.bar.doc.horizontal.fill") { ReportView() }
                 toolRow("音乐回忆", "clock.arrow.circlepath") { SodaMemoriesView() }
-                toolRow("智能资料库", "music.note.list") { SodaSmartLibraryView() }
+                toolRow("智能资料库", "music.note.list", divider: false) { SodaSmartLibraryView() }
                 // Equaliser, backup and the AutoMix switch live
                 // in Settings only; listing them here too made
                 // two places to change the same thing.
@@ -296,10 +303,11 @@ struct SodaHomeView: View {
         }
     }
 
-    private func rowLabel(_ title: String, _ icon: String) -> some View {
+    private func rowLabel(_ title: String, _ icon: String,
+                          divider: Bool = true) -> some View {
         HStack {
             Image(systemName: icon)
-                .foregroundStyle(sodaColor).frame(width: 28)
+                .foregroundStyle(sodaAccentText).frame(width: 28)
             Text(title).foregroundStyle(sodaPalette.text)
             Spacer()
             Image(systemName: "chevron.right")
@@ -308,14 +316,24 @@ struct SodaHomeView: View {
         }
         .padding(.vertical, 12)
         .contentShape(Rectangle())
+        .overlay(alignment: .bottom) {
+            // Hairline between tool rows, aligned to the title
+            // text (icon width plus the row spacing).
+            if divider {
+                Rectangle()
+                    .fill(sodaPalette.text.opacity(0.07))
+                    .frame(height: SodaElevation.hairline)
+                    .padding(.leading, 36)
+            }
+        }
     }
 
     private func toolRow<Destination: View>(
-        _ title: String, _ icon: String,
+        _ title: String, _ icon: String, divider: Bool = true,
         @ViewBuilder destination: () -> Destination) -> some View {
         NavigationLink { destination() } label: {
-            rowLabel(title, icon)
+            rowLabel(title, icon, divider: divider)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SodaPressButtonStyle(variant: .dim))
     }
 }
