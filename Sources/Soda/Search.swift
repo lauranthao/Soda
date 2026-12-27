@@ -353,7 +353,24 @@ enum SearchService {
     /// folds at all: each such song keys to itself instead
     /// of sharing one "unknown" bucket with every other
     /// unverifiable entry of the same name.
+    private static var foldKeyCache: [String: String] = [:]
+    private static let foldKeyLock = NSLock()
     static func foldKey(_ song: Song) -> String {
+        let cacheID = song.id + "|" + song.artist + "|"
+            + song.album + "|" + String(song.durationMS)
+        foldKeyLock.lock()
+        if let hit = foldKeyCache[cacheID] {
+            foldKeyLock.unlock(); return hit
+        }
+        foldKeyLock.unlock()
+        let key = foldKeyUncached(song)
+        foldKeyLock.lock()
+        if foldKeyCache.count > 2000 { foldKeyCache.removeAll() }
+        foldKeyCache[cacheID] = key
+        foldKeyLock.unlock()
+        return key
+    }
+    private static func foldKeyUncached(_ song: Song) -> String {
         let title = NativeSourceProvider
             .normalizedIdentityTitle(song.name)
         let artists = NativeSourceProvider.canonicalArtistSet(

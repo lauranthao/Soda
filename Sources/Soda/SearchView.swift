@@ -37,6 +37,8 @@ struct SearchView: View {
     @State private var hotWords: [String] = []
     @State private var hotLoaded = false
     @State private var expandedFolds: Set<String> = []
+    @State private var folds: [Fold] = []
+    @State private var foldMains: [Song] = []
     // Result cards already draw their own chevron inside the card.
     // A NavigationLink in a List adds a second system disclosure
     // chevron outside the card, so rows are Buttons that set one
@@ -70,7 +72,12 @@ struct SearchView: View {
     /// Same recording from several lines folds under the
     /// best-ranked card; other versions stay one tap away
     /// instead of flooding the list.
-    private var foldedResults: [Fold] {
+    // Folding runs once per result set, never in body:
+    // the computed-property version re-ran the whole
+    // fold (traditional/simplified transform per song)
+    // for every row on every redraw, which froze the
+    // page while results streamed in.
+    private func refreshFolds() {
         var order: [String] = []
         var groups: [String: [Song]] = [:]
         for song in results {
@@ -78,12 +85,13 @@ struct SearchView: View {
             if groups[key] == nil { order.append(key) }
             groups[key, default: []].append(song)
         }
-        return order.compactMap { key in
+        folds = order.compactMap { key in
             guard let songs = groups[key], let main = songs.first
             else { return nil }
             return Fold(key: key, main: main,
                         others: Array(songs.dropFirst()))
         }
+        foldMains = folds.map(\.main)
     }
     var body: some View {
         NavigationStack {
@@ -152,6 +160,8 @@ struct SearchView: View {
                 }
             }
             .floatingDetailBar(isDark: sodaPalette.isDark)
+            .onAppear { if folds.isEmpty, !results.isEmpty { refreshFolds() } }
+            .onChange(of: results) { _ in refreshFolds() }
             .onChange(of: keyword) { _ in
                 // Clearing the field is an explicit reset, not a
                 // query worth debouncing. Invalidate old requests now
@@ -289,7 +299,7 @@ struct SearchView: View {
                     ForEach(artists) { artist in
                         Button { route = .artist(artist) } label: {
                             SodaResultCard(title: artist.name, subtitle: artist.detail, cover: artist.cover, circular: true, badge: "歌手")
-                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden).transition(.opacity)
+                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
                     }
                     Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 case 2:
@@ -297,7 +307,7 @@ struct SearchView: View {
                     ForEach(albums) { album in
                         Button { route = .album(album) } label: {
                             SodaResultCard(title: album.name, subtitle: album.artist + " · " + album.detail, cover: album.cover, badge: "专辑")
-                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden).transition(.opacity)
+                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
                     }
                     Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 case 3:
@@ -305,7 +315,7 @@ struct SearchView: View {
                     ForEach(playlists) { hit in
                         Button { route = .playlist(hit) } label: {
                             SodaResultCard(title: hit.name, subtitle: hit.detail, cover: hit.cover, badge: "歌单")
-                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden).transition(.opacity)
+                        }.buttonStyle(SodaPressButtonStyle()).listRowSeparator(.hidden)
                     }
                     Color.clear.frame(height: SodaLayout.bottomClearance).listRowSeparator(.hidden)
                 default:
@@ -320,9 +330,8 @@ struct SearchView: View {
                         Text("已显示 \(results.count) 首\(hasMore ? "，下滑继续加载" : "")")
                             .font(.caption).foregroundStyle(sodaPalette.secondary)
                     }
-                    ForEach(foldedResults, id: \.key) { fold in
-                        SongRow(song: fold.main, list: foldedResults.map(\.main))
-                            .transition(.opacity)
+                    ForEach(folds, id: \.key) { fold in
+                        SongRow(song: fold.main, list: foldMains)
                             .onAppear {
                                 if hasMore, !loadingMore, !loadMoreStalled,
                                    fold.main.id == results.last?.id {
@@ -358,7 +367,6 @@ struct SearchView: View {
                                             .foregroundStyle(sodaPalette.secondary)
                                             .padding(.leading, 4)
                                     }
-                                    .transition(.opacity)
                                 }
                             }
                         }
@@ -380,10 +388,6 @@ struct SearchView: View {
             }.listStyle(.plain)
             .scrollContentBackground(.hidden)
             .listRowSeparatorTint(sodaPalette.text.opacity(0.07))
-            .animation(SodaMotion.animation(
-                reduceMotion: reduceMotion, kind: .standard),
-                       value: results.map(\.id) + artists.map(\.id)
-                           + albums.map(\.id) + playlists.map(\.id))
         }
     }
     @ViewBuilder
@@ -489,17 +493,26 @@ struct SearchView: View {
                 metaFailed = true
             }
         }
-        let songsTask = Task {
+        // Detached: merging/scoring a page on the main
+        // actor froze typing and scrolling while partials
+        // streamed in; only state assignment hops back.
+        let songsTask = Task.detached(priority: .userInitiated) {
             let found = await SearchService.searchPage(key, page: 0) { partial in
                 Task { @MainActor in
-                    if gen == generation { results = partial }
+                    guard gen == generation,
+                          partial.map(\.id) != results.map(\.id)
+                    else { return }
+                    results = partial
                 }
             }
-            guard !Task.isCancelled, gen == generation else { return }
-            results = found.songs; searching = false
-            failedPlatforms = found.failedPlatforms
-            failureSummary = found.failureSummary; hasMore = found.hasMore
-            platformPages = found.nextPages
+            await MainActor.run {
+                guard gen == generation else { return }
+                results = found.songs; searching = false
+                failedPlatforms = found.failedPlatforms
+                failureSummary = found.failureSummary
+                hasMore = found.hasMore
+                platformPages = found.nextPages
+            }
         }
         searchTasks = [metaTask, songsTask]
     }
@@ -516,14 +529,16 @@ struct SearchView: View {
         loadingMore = true
         let gen = generation
         let pages = platformPages
-        loadMoreTask = Task {
+        loadMoreTask = Task.detached(priority: .userInitiated) {
             let found = await SearchService.searchPage(key, pages: pages)
             // A cancelled load-more (leaving the page) used to
             // leave loadingMore set forever, disabling the button
             // and the infinite scroll on return.
-            if gen == generation, Task.isCancelled {
+            let cancelled = Task.isCancelled
+            await MainActor.run {
+            if gen == generation, cancelled {
                 loadingMore = false
-            } else if !Task.isCancelled, gen == generation {
+            } else if !cancelled, gen == generation {
                 var seen = Set(results.map(\.id))
                 let added = found.songs.filter { seen.insert($0.id).inserted }
                 results += added
@@ -538,6 +553,7 @@ struct SearchView: View {
                 failedPlatforms = found.failedPlatforms
                 failureSummary = found.failureSummary
                 loadingMore = false
+            }
             }
         }
     }

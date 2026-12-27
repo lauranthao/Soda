@@ -50,7 +50,7 @@ void main() {
   });
 
   test('build number is current', () {
-    expect(sodaBuild, 209);
+    expect(sodaBuild, 210);
   });
 
   test('http cover urls upgrade to https for Android', () {
