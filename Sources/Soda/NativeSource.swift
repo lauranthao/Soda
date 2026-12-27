@@ -113,11 +113,11 @@ struct NativeSourceConfig: Codable, Sendable {
     /// hedges included, so a dead route can never leave the
     /// listener waiting through serial timeouts.
     var resolveBudgetMS: Int = 8000
-    var hedgeFastMS: Int = 0
-    var hedgeNormalMS: Int = 0
-    var wyLosslessHedgeMS: Int = 0
-    var wyMirrorHedgeMS: Int = 0
-    var crossHedgeMS: Int = 0
+    var hedgeFastMS: Int = 350
+    var hedgeNormalMS: Int = 700
+    var wyLosslessHedgeMS: Int = 600
+    var wyMirrorHedgeMS: Int = 450
+    var crossHedgeMS: Int = 400
     var tierHoldMS: Int = 0
     var preresolveLeadSeconds: Int = 90
     /// Signed stream addresses die young; eight minutes
@@ -390,11 +390,11 @@ struct NativeSourceConfig: Codable, Sendable {
         copy.resolveBudgetMS = min(12_000, max(3_000, resolveBudgetMS))
         // Artist agreement has no configuration switch:
         // it is never loosened by a published value.
-        copy.hedgeFastMS = 0
-        copy.hedgeNormalMS = 0
-        copy.wyLosslessHedgeMS = 0
-        copy.wyMirrorHedgeMS = 0
-        copy.crossHedgeMS = 0
+        copy.hedgeFastMS = 350
+        copy.hedgeNormalMS = 700
+        copy.wyLosslessHedgeMS = 600
+        copy.wyMirrorHedgeMS = 450
+        copy.crossHedgeMS = 400
         copy.tierHoldMS = 0
         copy.preresolveLeadSeconds = min(120, max(5, preresolveLeadSeconds))
         copy.cacheMinutes = min(60, max(1, cacheMinutes))
@@ -675,12 +675,7 @@ struct NativeSourceProvider {
     private static func withBudget(
         _ attempt: @escaping Attempt
     ) async throws -> ResolvedStream {
-        // With imported scripts as fallback, the whole
-        // resolve stays inside ten seconds: the spinner
-        // always ends in sound or an error.
-        let budgetMS = LXScriptResolver.hasEnabled
-            ? min(NativeSourceConfig.current.resolveBudgetMS, 10_000)
-            : NativeSourceConfig.current.resolveBudgetMS
+        let budgetMS = NativeSourceConfig.current.resolveBudgetMS
         // Unstructured race, not a task group: a group
         // waits for every child on exit, so a loser that
         // ignores cancellation (a script continuation)
@@ -1054,23 +1049,9 @@ struct NativeSourceProvider {
     ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         guard let line, let id, !id.isEmpty, config.isEnabled(line.rawValue) else {
-            // No native handle/line: script and catalog search
-            // are independent sources. Start both rather than
-            // waiting for a script timeout before searching.
+            // No native handle/line: same-song catalog
+            // search is the only route, as in build 191.
             var attempts: [Attempt] = []
-            if LXScriptResolver.hasEnabled, !artist.isEmpty {
-                var scriptSong = Song(name: name, artist: artist,
-                                      album: album, durationMS: durationMS,
-                                      platform: .local, handle: id ?? "")
-                scriptSong.cover = cover
-                scriptSong.mediaMid = mediaMid
-                scriptSong.contentID = contentID
-                let candidate = scriptSong
-                attempts.append {
-                    try await LXScriptResolver.resolve(
-                        song: candidate, token: token, fresh: fresh)
-                }
-            }
             if config.isEnabled("cross"), !name.isEmpty {
                 attempts.append {
                     try await crossResolve(
@@ -1097,46 +1078,6 @@ struct NativeSourceProvider {
         // or at once when the native line fails.
         // The track's own handle is excluded from the search
         // so the race never duplicates the native request.
-        if !nativeOnly, LXScriptResolver.hasEnabled {
-            let platform: Platform = switch line {
-            case .wy: .netease
-            case .tx: .qq
-            case .kg: .kugou
-            case .kw: .kuwo
-            case .mg: .migu
-            case .qs: .qishui
-            case .bd: .bodian
-            }
-            var song = Song(name: name, artist: artist,
-                            album: album, durationMS: durationMS,
-                            platform: platform, handle: id)
-            song.cover = cover; song.mediaMid = mediaMid
-            song.contentID = contentID
-            song.numericID = numericID
-            let scriptCandidate = song
-            let scriptAttempt: Attempt = {
-                try await LXScriptResolver.resolve(
-                    song: scriptCandidate, token: token, fresh: fresh)
-            }
-            var backupAttempts: [Attempt] = [scriptAttempt]
-            if !name.isEmpty, config.isEnabled("cross") {
-                backupAttempts.append {
-                    try await Task.sleep(nanoseconds: 120_000_000)
-                    return try await crossResolve(
-                        name: name, artist: artist,
-                        durationMS: durationMS, token: token,
-                        album: album, imported: imported,
-                        excludeLine: line, excludeHandle: id)
-                }
-            }
-            let sourceFallback: Attempt = {
-                try await raceTiered(
-                    backupAttempts, wantedToken: token)
-            }
-            return try await preferred(
-                native, backup: sourceFallback, delayMS: 250,
-                wantedToken: token)
-        }
         if !nativeOnly, !name.isEmpty, config.isEnabled("cross") {
             if token == "master" {
                 // A same-song backup landing first is held

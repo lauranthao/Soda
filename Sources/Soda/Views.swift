@@ -100,7 +100,6 @@ struct ContentView: View {
     /// up; presented when the cover closes instead of being
     /// dropped under it.
     @State private var pendingLink: SodaDeepLink?
-    @State private var scriptMessage: String?
     @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         tabInterface
@@ -175,10 +174,6 @@ struct ContentView: View {
             }
         }
         .onOpenURL { url in
-            if url.isFileURL {
-                importScriptFile(url)
-                return
-            }
             guard let link = SodaDeepLink.parse(url) else { return }
             openShared(link)
         }
@@ -220,58 +215,30 @@ struct ContentView: View {
     }
 
     private enum RootAlert: Equatable {
-        case script, save, playback
+        case save, playback
     }
     private var rootAlert: RootAlert? {
-        if scriptMessage != nil { return .script }
         if library.saveError != nil { return .save }
         if player.error != nil && !showPlayer { return .playback }
         return nil
     }
     private var rootAlertTitle: String {
         switch rootAlert {
-        case .script: return "解析脚本"
         case .save: return "资料保存"
         case .playback, nil: return "播放失败"
         }
     }
     private var rootAlertMessage: String {
         switch rootAlert {
-        case .script: return scriptMessage ?? ""
         case .save: return library.saveError ?? ""
         case .playback, nil: return player.error ?? ""
         }
     }
     private func dismissRootAlert() {
         switch rootAlert {
-        case .script: scriptMessage = nil
         case .save: library.saveError = nil
         case .playback: player.error = nil
         case nil: break
-        }
-    }
-
-    private func importScriptFile(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try LXScriptFiles.readCoordinatedData(url)
-            guard let text = LXScriptFiles.decodeText(data) else {
-                scriptMessage = "文件内容不是可读文本，导入失败。"
-                return
-            }
-            Task {
-                do {
-                    let entry = try await LXScriptStore.shared.importScript(
-                        text: text,
-                        fallbackName: url.deletingPathExtension().lastPathComponent)
-                    scriptMessage = "已导入「\(entry.name)」，播放时先用它。"
-                } catch {
-                    scriptMessage = "导入失败：\(error.localizedDescription)"
-                }
-            }
-        } catch {
-            scriptMessage = "文件读不了：\(error.localizedDescription)"
         }
     }
 

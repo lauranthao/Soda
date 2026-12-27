@@ -42,30 +42,6 @@
 		</dict>
 	</array>
 	<key>NSPhotoLibraryAddUsageDescription</key><string>把生成的听歌报告和回忆卡片保存到相册。</string>
-	<key>CFBundleDocumentTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeName</key><string>解析脚本</string>
-			<key>CFBundleTypeRole</key><string>Viewer</string>
-			<key>LSHandlerRank</key><string>Alternate</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>public.javascript-source</string>
-				<string>public.plain-text</string>
-				<string>public.text</string>
-				<string>public.source-code</string>
-			</array>
-		</dict>
-	</array>
-	<key>UTImportedTypeDeclarations</key>
-	<array>
-		<dict>
-			<key>UTTypeIdentifier</key><string>public.javascript-source</string>
-			<key>UTTypeConformsTo</key><array><string>public.source-code</string></array>
-			<key>UTTypeTagSpecification</key>
-			<dict><key>public.filename-extension</key><array><string>js</string></array></dict>
-		</dict>
-	</array>
 	<key>UIFileSharingEnabled</key><true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
 </dict>
