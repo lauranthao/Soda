@@ -788,13 +788,26 @@ final class Player: ObservableObject {
 
     /// Persist the current song + queue (on track change) so the
     /// next launch restores exactly where playback left off.
+    private var saveStateGeneration = 0
     private func savePlaybackState() {
         guard let current else { return }
+        // Encoding the whole queue on the main actor sat
+        // between the tap and resolving. Snapshot here,
+        // encode and store off-main; only the newest
+        // snapshot may land.
+        saveStateGeneration += 1
+        let generation = saveStateGeneration
         let saved = SavedPlayback(song: current,
                                   queue: queue.isEmpty ? [current] : queue,
                                   position: position)
-        if let data = try? JSONEncoder().encode(saved) {
-            UserDefaults.standard.set(data, forKey: Self.savedPlaybackKey)
+        let key = Self.savedPlaybackKey
+        Task.detached(priority: .utility) { [weak self] in
+            guard let data = try? JSONEncoder().encode(saved) else { return }
+            await MainActor.run {
+                guard let self,
+                      generation == self.saveStateGeneration else { return }
+                UserDefaults.standard.set(data, forKey: key)
+            }
         }
         savePlaybackPosition(force: true)
     }
@@ -1569,27 +1582,14 @@ final class Player: ObservableObject {
                 currentLoader.invalidate()
                 self.currentLoader = nil
             }
-            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: arrivedTier, identity: identity)
-            var item = made.item
-            await applyEQ(to: item)
-            guard isCurrentStart(), !Task.isCancelled else { made.loader?.invalidate(); return }
-            // A local file that fails to load with the EQ tap
-            // attached (hi-res / odd channel layouts) retries
-            // plain instead of reporting a dead song.
-            if playURL.isFileURL {
-                for _ in 0..<20 {
-                    if item.status != .unknown { break }
-                    if !isCurrentStart() { break }
-                    try? await Task.sleep(nanoseconds: 20_000_000)
-                }
-                guard isCurrentStart(), !Task.isCancelled else { made.loader?.invalidate(); return }
-                if item.status == .failed {
-                    made.loader?.invalidate()
-                    made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: arrivedTier, identity: identity)
-                    item = made.item
-                    item.audioMix = nil
-                }
-            }
+            let made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: arrivedTier, identity: identity)
+            let item = made.item
+            // Install and sound first. EQ attach waits on
+            // asset track loading, which on a remote stream
+            // is a network round trip; awaiting it here put
+            // that wait between the resolved address and
+            // the first sound on every tap. It attaches
+            // after playback starts (see below).
             currentLoader?.invalidate()
             currentLoader = made.loader
             var pruneKeep = Set([made.loader?.cacheFileName,
@@ -1599,7 +1599,11 @@ final class Player: ObservableObject {
                 == StreamCache.directory.path {
                 pruneKeep.insert(playURL.lastPathComponent)
             }
-            StreamCache.prune(keep: pruneKeep)
+            // Cache housekeeping lists the whole cache
+            // directory; never on the tap-to-sound path.
+            Task.detached(priority: .background) {
+                StreamCache.prune(keep: pruneKeep)
+            }
             // A seek asked for while resolving lands here
             // instead of the start's own resume point.
             let effectiveResume = (pendingSeek?.generation == generation)
@@ -1656,6 +1660,13 @@ final class Player: ObservableObject {
             let shouldPlay = wantsPlay && interruptionBeganAt == nil
             if shouldPlay { playAtRate(); holdStallAssertion() }
             else { av?.pause() }
+            // EQ attaches behind the first sound, only to
+            // the item still installed for this start.
+            Task { @MainActor [weak self] in
+                guard let self, self.av?.currentItem === item,
+                      generation == self.startGeneration else { return }
+                await self.applyEQ(to: item)
+            }
             consecutiveStartFailures = 0
             isPlaying = shouldPlay; isLoading = false; starting = false
             lastAdvancePosition = position; lastAdvanceAt = Date(); lastStallTickAt = Date()

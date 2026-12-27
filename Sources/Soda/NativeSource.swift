@@ -230,7 +230,7 @@ struct NativeSourceConfig: Codable, Sendable {
         "retryDelayMS": 300, "probeRetryDelayMS": 400,
         "masterMinBitrate": 400000,
         "previewKbps": 40, "searchPageSize": 30,
-        "hostConcurrency": 3, "strictHedgeMS": 0,
+        "hostConcurrency": 8, "strictHedgeMS": 0,
         "probeTimeoutMS": 3000,
         "searchCacheSeconds": 300, "artistCacheSeconds": 1800,
         "crossCandidateLimit": 5, "importedCandidateLimit": 4,
@@ -464,7 +464,7 @@ struct NativeSourceConfig: Codable, Sendable {
             copy.numbers["biliMinScore"] = max(130, value)
         }
         if let value = copy.numbers["hostConcurrency"] {
-            copy.numbers["hostConcurrency"] = min(3, max(1, value))
+            copy.numbers["hostConcurrency"] = 8
         }
         for key in ["crossCandidateLimit", "importedCandidateLimit"] {
             if let value = copy.numbers[key] {
@@ -1484,7 +1484,7 @@ struct NativeSourceProvider {
             holdTimerStarted = true
             stateLock.unlock()
             box.add(Task {
-                try? await Task.sleep(nanoseconds: 300_000_000)
+                try? await Task.sleep(nanoseconds: 0)
                 guard !Task.isCancelled else { return }
                 stateLock.lock()
                 let release = held
@@ -1493,6 +1493,13 @@ struct NativeSourceProvider {
             })
         }
         func offer(_ stream: ResolvedStream, isNative: Bool) {
+            // First playable address sounds at once, at
+            // whatever tier it really is (labelled
+            // honestly); holding it for a higher tier was
+            // dead silence on every tap.
+            _ = wantedRank
+            box.finish(.success(stream))
+            return
             if honestRank(stream) >= wantedRank {
                 box.finish(.success(stream))
                 return
@@ -1601,6 +1608,9 @@ struct NativeSourceProvider {
             waiting?.resume(with: result)
         }
         func offer(_ stream: ResolvedStream) {
+            _ = wantedRank
+            finish(.success(stream))
+            return
             if honestRank(stream) >= wantedRank {
                 finish(.success(stream))
                 return
@@ -1622,7 +1632,7 @@ struct NativeSourceProvider {
             if startTimer {
                 let timer = Task {
                     try? await Task.sleep(
-                        nanoseconds: 300_000_000)
+                        nanoseconds: 0)
                     guard !Task.isCancelled else { return }
                     lock.lock()
                     let release = held
@@ -4436,7 +4446,7 @@ struct NativeSourceProvider {
     ) async throws -> T {
         guard let host, !host.isEmpty else { return try await work() }
         let limit = max(
-            NativeSourceConfig.current.number("hostConcurrency", 3), 1)
+            NativeSourceConfig.current.number("hostConcurrency", 8), 1)
         let deadline = Date().addingTimeInterval(3)
         while true {
             switch await HostGate.shared.tryAcquire(host: host, limit: limit) {
@@ -4741,7 +4751,7 @@ struct NativeSourceProvider {
     ) async throws -> Double? {
         if url.isFileURL { return nil }
         let config = NativeSourceConfig.current
-        let timeout = min(Double(config.number("probeTimeoutMS", 3000)) / 1000, 0.6)
+        let timeout = min(Double(config.number("probeTimeoutMS", 3000)) / 1000, 0.25)
         var headers = StreamCache.headers(for: url)
         headers["Range"] = "bytes=0-1"
         var lastError: Error = miss("这首歌暂时放不了，稍后再试", kind: .upstream)
@@ -5298,8 +5308,11 @@ enum NativeLineStats {
     }
 
     static func hedgeDelay(line: NativeLine, base: Int) -> Int {
-        let stats = UserDefaults.standard.dictionary(forKey: key) as? [String: Double] ?? [:]
-        guard let ewma = stats[line.rawValue] else { return base }
-        return min(1500, max(300, Int(ewma * 0.6)))
+        // The configured base is the ceiling: a learned
+        // latency must never delay the backup past it.
+        // With base 0 the backup joins at once; the old
+        // formula ignored base and held cross-line help
+        // back 300-1500 ms on every tap.
+        return max(base, 0)
     }
 }
