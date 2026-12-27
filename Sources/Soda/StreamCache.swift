@@ -23,12 +23,17 @@ enum StreamCache {
     /// bytes gathered under older rules are then no longer
     /// trusted for direct playback and are re-resolved under
     /// the current rules instead of replayed as-is.
+    // 4: the exact handle now always beats a same-song
+    // backup, albums must agree and the length ceiling is
+    // two seconds; bytes gathered when a fast backup could
+    // beat the tapped entry may be a different take filed
+    // under this song, so they are re-resolved.
     // 3: responses whose MIME type is a page, a playlist or
     // other non-audio body are no longer accepted as stream
     // bytes; entries gathered before that check may hold an
     // error page recorded as a complete song, so they are
     // re-resolved instead of replayed.
-    static let matchRuleVersion = 3
+    static let matchRuleVersion = 4
 
     /// Who a cache entry claims to be. A complete file is only
     /// played straight from disk when every field still matches

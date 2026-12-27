@@ -166,10 +166,10 @@ void main() {
       expect(Api.parserHosts(), ['music.example.org']);
       expect(Api.configTimeout('parser', 6), const Duration(seconds: 9));
       expect(Api.configTimeout('mirror', 3), const Duration(seconds: 15));
-      // Published 5/8/18 may only tighten to the 2/3/3 ceilings.
-      expect(Api.matchTolerancesMS(), (2000, 3000, 3000));
+      // Published 5/8/18 may only tighten to the 1/2/2 ceilings.
+      expect(Api.matchTolerancesMS(), (1000, 2000, 2000));
       Api.lineConfig = {'matchTier1Seconds': 1};
-      expect(Api.matchTolerancesMS(), (1000, 3000, 3000));
+      expect(Api.matchTolerancesMS(), (1000, 2000, 2000));
     });
 
     test('all search lines off reports failure without network', () async {

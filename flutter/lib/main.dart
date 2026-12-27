@@ -39,7 +39,7 @@ part 'share_link.dart';
 /// context.sodaAccent everywhere else.
 const sodaRed = Color(0xFFD94B43);
 const sodaVersion = '0.1.1 (build $sodaBuild)';
-const sodaBuild = 213;
+const sodaBuild = 214;
 
 abstract final class SodaLayout {
   static const inset = 20.0;
@@ -511,7 +511,7 @@ class Api {
   }
 
   /// Match tolerances: config may only tighten the built-in
-  /// 2 / 3 / 3 s ceilings, never widen them.
+  /// 1 / 2 / 2 s ceilings, never widen them.
   @visibleForTesting
   static (int, int, int) matchTolerancesMS() {
     int cap(String name, int ceiling) {
@@ -522,9 +522,9 @@ class Api {
       return ceiling;
     }
 
-    final t1 = cap('matchTier1Seconds', 2000);
-    final t2 = max(t1, cap('matchTier2Seconds', 3000));
-    final t3 = max(t2, cap('matchTier3Seconds', 3000));
+    final t1 = cap('matchTier1Seconds', 1000);
+    final t2 = max(t1, cap('matchTier2Seconds', 2000));
+    final t3 = max(t2, cap('matchTier3Seconds', 2000));
     return (t1, t2, t3);
   }
 
@@ -1011,13 +1011,11 @@ class Api {
       // the winner is judged by the tier that actually
       // arrived, so a fast low tier cannot beat a pending
       // higher one inside the hold window.
-      work = _raceByActualQuality([
-        (ceiling: quality.rank, delay: Duration.zero,
-            run: () => _nativeResolve(song, quality)),
-        (ceiling: quality.rank,
-            delay: configHedge('crossHedgeMS', 400),
-            run: () => _crossResolve(song, quality)),
-      ]);
+      work = _nativeFirst(
+        () => _nativeResolve(song, quality),
+        () => _crossResolve(song, quality),
+        configHedge('crossHedgeMS', 400),
+      );
     } else if (nativeOn) {
       work = _nativeResolve(song, quality);
     } else if (crossOn) {
@@ -1034,6 +1032,40 @@ class Api {
       if (identical(_inFlight[key], future)) _inFlight.remove(key);
     });
     return future;
+  }
+
+  /// The tapped entry's own handle is the recording by
+  /// definition. The same-song backup warms up behind it
+  /// but is held until the native line fails or stays
+  /// silent for five seconds; it never wins on speed
+  /// while the exact answer is still coming.
+  static Future<ResolvedStream> _nativeFirst(
+    Future<ResolvedStream> Function() native,
+    Future<ResolvedStream> Function() backup,
+    Duration backupDelay,
+  ) async {
+    final started = DateTime.now();
+    Future<ResolvedStream>? backupFuture;
+    Future<ResolvedStream> startBackup() =>
+        backupFuture ??= backup();
+    final warmup = Future<void>.delayed(backupDelay, () {
+      startBackup().ignore();
+    });
+    final nativeFuture = native();
+    nativeFuture.ignore();
+    try {
+      final stream = await nativeFuture.timeout(
+        const Duration(seconds: 5),
+      );
+      warmup.ignore();
+      return stream;
+    } catch (_) {
+      final elapsed = DateTime.now().difference(started);
+      if (elapsed < backupDelay) {
+        await Future<void>.delayed(backupDelay - elapsed);
+      }
+      return await startBackup();
+    }
   }
 
   static Future<ResolvedStream> _nativeResolve(Song song, Quality quality) {
@@ -2214,6 +2246,36 @@ class Api {
     final a = markersOf(candidate);
     final b = markersOf(want);
     if (a.length != b.length || !a.containsAll(b)) return null;
+    // Same release or no match: when both sides name an
+    // album, a different album is a different take even
+    // with title, singers and length agreeing. Filing
+    // tags strip off; a single filed under the song title
+    // and an unknown album carry no release evidence.
+    String release(String album) {
+      var value = normalizeTitle(album);
+      for (final tag in [
+        'deluxeedition', 'deluxe', 'remastered', 'remaster',
+        'anniversaryedition', 'anniversary', 'explicit',
+        'cleanversion', 'single', 'ep', '豪华版', '重制版',
+        '重制', '周年版', '单曲',
+      ]) {
+        if (value.endsWith(tag)) {
+          value = value.substring(0, value.length - tag.length);
+        }
+      }
+      return value;
+    }
+
+    final wantAlbum = release(want.album);
+    final gotAlbum = release(candidate.album);
+    final titleKey = normalizeTitle(_cleanTitle(want.name, want.artist));
+    if (wantAlbum.isNotEmpty &&
+        gotAlbum.isNotEmpty &&
+        wantAlbum != titleKey &&
+        gotAlbum != titleKey &&
+        wantAlbum != gotAlbum) {
+      return null;
+    }
     // The full credited set must be equal (aliases fold to
     // one spelling): a lead-only agreement let a duet stand
     // in for the solo take. No artist is no evidence.

@@ -102,13 +102,13 @@ enum LineConfigSignature {
 /// the first update check.
 struct NativeSourceConfig: Codable, Sendable {
     var version: Int = 12
-    var matchTier1Seconds: Int = 2
-    var matchTier2Seconds: Int = 3
+    var matchTier1Seconds: Int = 1
+    var matchTier2Seconds: Int = 2
     /// Third match tier: exact title + exact artist + same
     /// version words may differ in length by this much.
     /// Tightened from 18 s: that window let different cuts
     /// and edits through as the same recording.
-    var matchTier3Seconds: Int = 3
+    var matchTier3Seconds: Int = 2
     /// Hard ceiling for one whole resolve, all lines and
     /// hedges included, so a dead route can never leave the
     /// listener waiting through serial timeouts.
@@ -384,9 +384,9 @@ struct NativeSourceConfig: Codable, Sendable {
         // Published configuration may only tighten the
         // match windows, never loosen them past the
         // built-in ceilings.
-        copy.matchTier1Seconds = min(2, max(0, matchTier1Seconds))
-        copy.matchTier2Seconds = min(3, max(copy.matchTier1Seconds, matchTier2Seconds))
-        copy.matchTier3Seconds = min(3, max(copy.matchTier2Seconds, matchTier3Seconds))
+        copy.matchTier1Seconds = min(1, max(0, matchTier1Seconds))
+        copy.matchTier2Seconds = min(2, max(copy.matchTier1Seconds, matchTier2Seconds))
+        copy.matchTier3Seconds = min(2, max(copy.matchTier2Seconds, matchTier3Seconds))
         copy.resolveBudgetMS = min(12_000, max(3_000, resolveBudgetMS))
         // Artist agreement has no configuration switch:
         // it is never loosened by a published value.
@@ -1090,25 +1090,19 @@ struct NativeSourceProvider {
         // so the race never duplicates the native request.
         if !nativeOnly, !name.isEmpty, config.isEnabled("cross") {
             if token == "master" {
-                // A same-song backup landing first is held
-                // for the native line's master answer
-                // instead of winning on speed alone: most
-                // "no master" reports were a fast lower
-                // tier beating a slower master reply.
-                let delay = NativeLineStats.hedgeDelay(
-                    line: line, base: config.crossHedgeMS)
-                return try await raceTiered([
+                // Same exact-handle rule as every tier:
+                // the backup warms up behind the native
+                // line but never beats it on speed.
+                return try await preferred(
                     native,
-                    {
-                        try await Task.sleep(
-                            nanoseconds: UInt64(max(delay, 0)) * 1_000_000)
-                        return try await crossResolve(
-                            name: name, artist: artist,
-                            durationMS: durationMS, token: token,
-                            album: album, imported: imported,
-                            excludeLine: line, excludeHandle: id)
-                    },
-                ], wantedToken: token)
+                    backup: { try await crossResolve(
+                        name: name, artist: artist,
+                        durationMS: durationMS, token: token,
+                        album: album, imported: imported,
+                        excludeLine: line, excludeHandle: id) },
+                    delayMS: NativeLineStats.hedgeDelay(
+                        line: line, base: config.crossHedgeMS),
+                    wantedToken: token)
             }
             return try await preferred(
                 native,
@@ -1418,6 +1412,7 @@ struct NativeSourceProvider {
         var backupError: Error?
         var held: ResolvedStream?
         var holdTimerStarted = false
+        let startedAt = Date()
         func startHoldTimer() {
             stateLock.lock()
             guard !holdTimerStarted, held != nil else {
@@ -1426,7 +1421,13 @@ struct NativeSourceProvider {
             holdTimerStarted = true
             stateLock.unlock()
             box.add(Task {
-                try? await Task.sleep(nanoseconds: 0)
+                // Native silence deadline: long enough for
+                // a slow exact answer, short enough that a
+                // hung line does not eat the whole budget.
+                let remaining = 5.0
+                    - Date().timeIntervalSince(startedAt)
+                try? await Task.sleep(nanoseconds: UInt64(
+                    max(remaining, 0) * 1_000_000_000))
                 guard !Task.isCancelled else { return }
                 stateLock.lock()
                 let release = held
@@ -1435,12 +1436,30 @@ struct NativeSourceProvider {
             })
         }
         func offer(_ stream: ResolvedStream, isNative: Bool) {
-            // First playable address sounds at once, at
-            // whatever tier it really is (labelled
-            // honestly); holding it for a higher tier was
-            // dead silence on every tap.
             _ = wantedRank
-            box.finish(.success(stream))
+            if isNative {
+                // The tapped entry's own handle is the
+                // recording by definition; it wins the
+                // moment it answers, at whatever tier.
+                box.finish(.success(stream))
+                return
+            }
+            // A same-song backup is an inference, however
+            // strict: it used to win on speed while the
+            // exact handle was still answering, and a
+            // same-metadata different take played instead
+            // of the tapped song. It is held until the
+            // native line fails, or stays silent past the
+            // deadline below and is presumed hung.
+            stateLock.lock()
+            if nativeError != nil {
+                stateLock.unlock()
+                box.finish(.success(stream))
+                return
+            }
+            held = stream
+            stateLock.unlock()
+            startHoldTimer()
         }
         func fail(_ error: Error, isNative: Bool) {
             stateLock.lock()
@@ -2738,13 +2757,17 @@ struct NativeSourceProvider {
             // primary-artist rule alone earns only tier 1.
             artistSetMatches(wantArtist: artist, candidateNames: names)
         }
+        let wantAlbum = album
         func tier(
             title: String, album: String = "", names: [String],
             lengthMS: Int
         ) -> (tier: Int, diff: Int)? {
             let diff: Int? = durationMS > 0 && lengthMS > 0
                 ? abs(lengthMS - durationMS) : nil
-            guard let earned = matchTier(
+            guard albumAgrees(
+                    candidateAlbum: album, wantAlbum: wantAlbum,
+                    title: name),
+                  let earned = matchTier(
                 titleMatches: sameRecordingTitle(
                     candidate: title, want: name, artist: artist),
                 artistAgrees: artistAgrees(names),
@@ -3215,6 +3238,45 @@ struct NativeSourceProvider {
         return versionMarkerSet(album).subtracting(filingTags)
     }
 
+    /// Album identity for a same-song candidate. When both
+    /// sides name an album, the albums must be the same
+    /// release: same title, same singers and a length two
+    /// seconds apart still described a different album's
+    /// take (a re-recording, a compilation edit) often
+    /// enough that it played as the wrong version. Filing
+    /// tags (single / deluxe / remaster / anniversary /
+    /// explicit) are not the release name and strip off;
+    /// an album filed under the song's own title is a
+    /// single filing and carries no release evidence, and
+    /// an unknown album on either side is no evidence
+    /// either way.
+    static func albumAgrees(
+        candidateAlbum: String, wantAlbum: String, title: String
+    ) -> Bool {
+        func release(_ album: String) -> String {
+            var value = normalizedTitle(album)
+            for tag in ["deluxeedition", "deluxe", "remastered",
+                        "remaster", "anniversaryedition",
+                        "anniversary", "explicit", "cleanversion",
+                        "single", "ep", "豪华版", "重制版", "重制",
+                        "周年版", "单曲"] {
+                if value.hasSuffix(tag) {
+                    value = String(value.dropLast(tag.count))
+                }
+            }
+            return value
+        }
+        let want = release(wantAlbum)
+        let got = release(candidateAlbum)
+        let titleKey = normalizedTitle(
+            cleanedImportTitle(title, artist: ""))
+        if want.isEmpty || got.isEmpty
+            || want == titleKey || got == titleKey {
+            return true
+        }
+        return want == got
+    }
+
     /// Markers a candidate carries from title and album
     /// together, compared against the wanted title markers.
     static func candidateMarkerSet(
@@ -3271,6 +3333,9 @@ struct NativeSourceProvider {
             for candidate in found {
                 guard sameRecordingTitle(
                         candidate: candidate.name, want: name, artist: artist),
+                      albumAgrees(
+                        candidateAlbum: candidate.album,
+                        wantAlbum: album, title: name),
                       candidateMarkerSet(
                         title: candidate.name,
                         album: candidate.album) == wantMarkers
@@ -3622,7 +3687,6 @@ struct NativeSourceProvider {
                 let diff = abs(length - durationMS)
                 if diff <= 1_000 { score += 30 }
                 else if diff <= 2_000 { score += 20 }
-                else if diff <= 3_000 { score += 10 }
                 else { continue }
                 if best == nil || score > (best?.score ?? 0) {
                     best = (bvid, score)
@@ -3864,6 +3928,9 @@ struct NativeSourceProvider {
         let gotMarkers = candidateMarkerSet(
             title: candidate.name, album: candidate.album)
         if wantMarkers != gotMarkers { return nil }
+        if !albumAgrees(
+            candidateAlbum: candidate.album, wantAlbum: wantAlbum,
+            title: wantName ?? cleanName) { return nil }
         var expanded = artists
         for one in artists {
             if let alias = mergedAliases[one.lowercased()] {
@@ -3897,7 +3964,6 @@ struct NativeSourceProvider {
         let diff = abs(candidate.durationMS - durationMS)
         if diff <= 1_000 { score += 30 }
         else if diff <= 2_000 { score += 20 }
-        else if diff <= 3_000 { score += 10 }
         else { return nil }
         return score >= 150 ? score : nil
     }
@@ -4902,7 +4968,7 @@ actor HostGate {
 /// directly instead of re-searching every catalog.
 actor IdentityCache {
     static let shared = IdentityCache()
-    private static let defaultsKey = "nativeIdentityCache.v4"
+    private static let defaultsKey = "nativeIdentityCache.v5"
     private static let lifetime: TimeInterval = 3 * 24 * 3600
     private static let capacity = 500
 
@@ -5063,7 +5129,7 @@ private actor NativeSourceCache {
     }
     private static let negativeLifetime: TimeInterval = 10 * 60
     private static let capacity = 200
-    private static let defaultsKey = "nativeSourceCache.v2"
+    private static let defaultsKey = "nativeSourceCache.v3"
 
     private struct Stored: Codable {
         let url: String
@@ -5195,8 +5261,21 @@ private actor NativeSourceCache {
             return parts
         }
         func belongs(_ key: String) -> Bool {
-            guard let parts = components(key), parts.count == 6
-            else { return false }
+            guard let parts = components(key) else { return false }
+            // Current keys carry album and markers too
+            // (8 parts, exact length last); the old check
+            // demanded 6 parts and a seconds value, so it
+            // matched nothing and a wrong or dead address
+            // survived every invalidation.
+            if parts.count == 8 {
+                return parts[0] == (line ?? "cross")
+                    && parts[1] == (id ?? "")
+                    && parts[3] == name
+                    && parts[4] == artist
+                    && (Int(parts[7]) ?? -1) / 1000
+                        == durationSeconds
+            }
+            guard parts.count == 6 else { return false }
             return parts[0] == (line ?? "cross")
                 && parts[1] == (id ?? "")
                 && parts[3] == name

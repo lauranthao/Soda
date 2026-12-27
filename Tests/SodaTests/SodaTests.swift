@@ -123,7 +123,7 @@ final class SameSongMatchingTests: XCTestCase {
             "https://api.qijieya.cn/meting/")
         XCTAssertTrue(NativeSourceConfig.isAllowedHost("api.qijieya.cn"))
         XCTAssertEqual(NativeSourceConfig.defaults.cacheMinutes, 8)
-        XCTAssertEqual(NativeSourceConfig.defaults.matchTier3Seconds, 3)
+        XCTAssertEqual(NativeSourceConfig.defaults.matchTier3Seconds, 2)
         XCTAssertEqual(NativeSourceConfig.defaults.resolveBudgetMS, 15000)
     }
     func testCrossRoutesWireAllFourCatalogs() {
@@ -145,14 +145,14 @@ final class SameSongMatchingTests: XCTestCase {
             NativeSourceProvider.matchTier(
                 titleMatches: title, artistAgrees: agrees,
                 artistExact: exact, versionMatches: version,
-                diffMS: diff, tier1MS: 2000, tier2MS: 3000,
-                tier3MS: 3000)
+                diffMS: diff, tier1MS: 1000, tier2MS: 2000,
+                tier3MS: 2000)
         }
-        XCTAssertEqual(tier(diff: 2000), 1)
-        XCTAssertEqual(tier(diff: 3000), 2)
-        // Three seconds is the hard ceiling, and the full
+        XCTAssertEqual(tier(diff: 1000), 1)
+        XCTAssertEqual(tier(diff: 2000), 2)
+        // Two seconds is the hard ceiling, and the full
         // credited set must be equal at every tier.
-        XCTAssertNil(tier(diff: 3001))
+        XCTAssertNil(tier(diff: 2001))
         XCTAssertNil(tier(diff: 1000, exact: false))
         XCTAssertNil(tier(diff: 1000, version: false))
         XCTAssertNil(tier(diff: 1000, title: false))
@@ -2517,7 +2517,7 @@ final class Build194Tests: XCTestCase {
     }
 
     func testMatchRuleVersionBumped() {
-        XCTAssertEqual(StreamCache.matchRuleVersion, 3)
+        XCTAssertEqual(StreamCache.matchRuleVersion, 4)
     }
 
     func testAggregateScoreExactTitleWins() {
@@ -2541,6 +2541,31 @@ final class Build194Tests: XCTestCase {
                         handle: "2")
         XCTAssertNotEqual(SearchService.foldKey(studio),
                           SearchService.foldKey(live))
+    }
+
+    func testAlbumMustAgreeForSameSong() {
+        // Same title and singers on another album is a
+        // different take; filing tags and single filings
+        // carry no release evidence.
+        XCTAssertFalse(NativeSourceProvider.albumAgrees(
+            candidateAlbum: "另一张专辑", wantAlbum: "原专辑",
+            title: "歌"))
+        XCTAssertTrue(NativeSourceProvider.albumAgrees(
+            candidateAlbum: "原专辑 (Deluxe)", wantAlbum: "原专辑",
+            title: "歌"))
+        XCTAssertTrue(NativeSourceProvider.albumAgrees(
+            candidateAlbum: "歌 - Single", wantAlbum: "原专辑",
+            title: "歌"))
+        XCTAssertTrue(NativeSourceProvider.albumAgrees(
+            candidateAlbum: "", wantAlbum: "原专辑", title: "歌"))
+        let albumA = Song(name: "歌", artist: "歌手", album: "甲专辑",
+                          durationMS: 200000, platform: .netease,
+                          handle: "1")
+        let albumB = Song(name: "歌", artist: "歌手", album: "乙专辑",
+                          durationMS: 200000, platform: .qq,
+                          handle: "2")
+        XCTAssertNotEqual(SearchService.foldKey(albumA),
+                          SearchService.foldKey(albumB))
     }
 
 }

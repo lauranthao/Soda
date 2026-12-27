@@ -408,7 +408,7 @@ void main() {
       expect(Api.versionMarkers('Alive (Live)'), {'live'});
     });
 
-    test('match tiers are 2 / 3 / 3 seconds, unknown earns none', () {
+    test('match tiers are 1 / 2 / 2 seconds, unknown earns none', () {
       final want = Song(
         name: '屋顶',
         artist: '周杰伦',
@@ -417,10 +417,10 @@ void main() {
         handle: '1',
       );
       expect(Api.matchTier(cand('屋顶', '周杰伦', 319000), want), 1);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 321000), want), 1);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 321001), want), 2);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 322000), want), 2);
-      expect(Api.matchTier(cand('屋顶', '周杰伦', 322001), want), isNull);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 320000), want), 1);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 320001), want), 2);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 321000), want), 2);
+      expect(Api.matchTier(cand('屋顶', '周杰伦', 321001), want), isNull);
       // A duet never stands in for the solo take.
       expect(Api.matchTier(cand('屋顶', '周杰伦 / 温岚', 319000), want),
           isNull);

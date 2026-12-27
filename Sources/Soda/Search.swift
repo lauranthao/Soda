@@ -383,11 +383,18 @@ enum SearchService {
         let markers = NativeSourceProvider.candidateMarkerSet(
             title: song.name, album: song.album)
             .sorted().joined(separator: ",")
+        // The release is part of the identity: the same
+        // title and singers on a different album is a
+        // different take, and folding it under one card
+        // hid it behind a main card that played another
+        // version than the one listed.
+        let album = NativeSourceProvider
+            .normalizedIdentityTitle(song.album)
         let bucket = String((song.durationMS + 500) / 1000)
         // Length-prefixed fields: a title or artist carrying
         // the separator can never shift a field boundary and
         // fold into a different recording.
-        return [title, artists, markers, bucket]
+        return [title, artists, markers, album, bucket]
             .map { "\($0.utf8.count):\($0)" }
             .joined(separator: "|")
     }
@@ -761,14 +768,20 @@ enum SearchService {
     private static func strictSameSongDiff(
         candidate: Song, title: String, artist: String?,
         wantDurationMS: Int?, toleranceMS: Int,
-        allowUnknownLength: Bool = false
+        allowUnknownLength: Bool = false,
+        wantAlbum: String = ""
     ) -> Int? {
         guard NativeSourceProvider.sameRecordingTitle(
                 candidate: candidate.name, want: title,
                 artist: artist ?? ""),
+              NativeSourceProvider.albumAgrees(
+                candidateAlbum: candidate.album,
+                wantAlbum: wantAlbum, title: title),
               NativeSourceProvider.candidateMarkerSet(
                 title: candidate.name, album: candidate.album)
                 == NativeSourceProvider.versionMarkerSet(title)
+                    .union(NativeSourceProvider
+                        .albumVersionMarkerSet(wantAlbum))
         else { return nil }
         // The full credited set must be equal: a lead-only
         // agreement let a duet stand in for the solo take.
@@ -825,7 +838,7 @@ enum SearchService {
             if reading.durationMS == nil {
                 guard lengths.count == verified.count,
                       let lo = lengths.first, let hi = lengths.last,
-                      hi - lo <= 3_000 else { return nil }
+                      hi - lo <= 2_000 else { return nil }
             }
             let median = lengths.isEmpty ? 0 : lengths[lengths.count / 2]
             return verified.min { lhs, rhs in
@@ -1384,7 +1397,8 @@ enum SearchService {
                     candidate: candidate, title: reading.title,
                     artist: reading.artist,
                     wantDurationMS: song.durationMS,
-                    toleranceMS: toleranceMS)
+                    toleranceMS: toleranceMS,
+                    wantAlbum: song.album)
             }.min()
             guard let diff else { continue }
             // A zero length difference with a cover cannot be
