@@ -654,7 +654,13 @@ struct NativeSourceProvider {
     private static func withBudget(
         _ attempt: @escaping Attempt
     ) async throws -> ResolvedStream {
-        let budgetMS = NativeSourceConfig.current.resolveBudgetMS
+        // With imported scripts leading, the whole resolve
+        // (scripts, own line, fallback) stays inside ten
+        // seconds: the spinner always ends in sound or an
+        // error, never in an open-ended wait.
+        let budgetMS = LXScriptResolver.hasEnabled
+            ? min(NativeSourceConfig.current.resolveBudgetMS, 10_000)
+            : NativeSourceConfig.current.resolveBudgetMS
         return try await withThrowingTaskGroup(of: ResolvedStream.self) { group in
             group.addTask { try await attempt() }
             group.addTask {
@@ -749,7 +755,7 @@ struct NativeSourceProvider {
             let configVersion = NativeSourceConfig.current.version
             do {
                 var stream = try await Self.withBudget {
-                    try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: target.contentID, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube, album: song.album)
+                    try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: target.contentID, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube, album: song.album, cover: song.cover)
                 }
                 // Final honesty cap: no route reports above
                 // the picked tier or above its measured rate.
@@ -889,14 +895,17 @@ struct NativeSourceProvider {
         line: NativeLine?, id: String?, token: String,
         mediaMid: String?, numericID: String?, contentID: String?,
         name: String, artist: String, durationMS: Int, imported: Bool = false,
-        album: String = "", nativeOnly: Bool = false
+        album: String = "", nativeOnly: Bool = false,
+        cover: String? = nil
     ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         guard let line, let id, !id.isEmpty, config.isEnabled(line.rawValue) else {
             if LXScriptResolver.hasEnabled, !artist.isEmpty {
-                let song = Song(name: name, artist: artist,
+                var song = Song(name: name, artist: artist,
                                 album: album, durationMS: durationMS,
                                 platform: .local, handle: id ?? "")
+                song.cover = cover; song.mediaMid = mediaMid
+                song.contentID = contentID
                 if let stream = try? await LXScriptResolver.resolve(
                     song: song, token: token) {
                     return stream
@@ -936,9 +945,11 @@ struct NativeSourceProvider {
             case .qs: .qishui
             case .bd: .bodian
             }
-            let song = Song(name: name, artist: artist,
+            var song = Song(name: name, artist: artist,
                             album: album, durationMS: durationMS,
                             platform: platform, handle: id)
+            song.cover = cover; song.mediaMid = mediaMid
+            song.contentID = contentID
             if let stream = try? await LXScriptResolver.resolve(
                 song: song, token: token) {
                 return stream

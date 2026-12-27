@@ -434,7 +434,7 @@ final class LXScriptRuntime: @unchecked Sendable {
             return
         }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 8
+        request.timeoutInterval = 3.5
         if let method = options?
             .objectForKeyedSubscript("method")?.toString(),
            !method.isEmpty, method != "undefined" {
@@ -457,7 +457,7 @@ final class LXScriptRuntime: @unchecked Sendable {
             }
         }
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForRequest = 3.5
         config.httpMaximumConnectionsPerHost = 2
         URLSession(configuration: config).dataTask(with: request) {
             [weak self] data, response, error in
@@ -598,95 +598,236 @@ final class LXScriptRuntime: @unchecked Sendable {
         }
     }
 
-    /// Ask this script for a playable address. Serial by
-    /// design: the caller walks enabled scripts in order and
-    /// the first address that comes back is the one played.
-    func musicURL(song: Song, token: String) async throws -> URL {
+    struct Answer { let url: URL; let quality: String }
+
+    /// LX quality ladder, low to high.
+    static let qualityOrder = ["128k", "320k", "flac", "flac24bit"]
+    static func lxQuality(token: String) -> String {
+        switch token {
+        case "master", "hires", "flac24bit": return "flac24bit"
+        case "lossless", "flac": return "flac"
+        case "high", "320k": return "320k"
+        default: return "128k"
+        }
+    }
+    /// Never ask a script for a tier it did not declare:
+    /// scripts reject (or silently hang on) unknown tiers.
+    /// Clamp down to the highest declared tier at or below
+    /// the request; no declaration means ask as requested.
+    static func clampedQuality(token: String,
+                               declared: [String]) -> String {
+        let wanted = lxQuality(token: token)
+        let known = declared.filter { qualityOrder.contains($0) }
+        guard !known.isEmpty else { return wanted }
+        let wantRank = qualityOrder.firstIndex(of: wanted) ?? 1
+        let atOrBelow = known.filter {
+            (qualityOrder.firstIndex(of: $0) ?? 0) <= wantRank
+        }
+        return atOrBelow.max {
+            (qualityOrder.firstIndex(of: $0) ?? 0)
+                < (qualityOrder.firstIndex(of: $1) ?? 0)
+        } ?? known.min {
+            (qualityOrder.firstIndex(of: $0) ?? 0)
+                < (qualityOrder.firstIndex(of: $1) ?? 0)
+        } ?? wanted
+    }
+    static func sourceKey(for platform: Platform) -> String? {
+        switch platform {
+        case .netease: return "wy"
+        case .qq: return "tx"
+        case .kugou: return "kg"
+        case .kuwo: return "kw"
+        case .migu: return "mg"
+        default: return nil
+        }
+    }
+    static func intervalText(durationMS: Int) -> String {
+        let total = max(0, durationMS / 1000)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    /// Ask this script for a playable address. One hard
+    /// deadline covers script start, async init and the
+    /// request itself, so a hanging script costs seconds,
+    /// not an endless spinner, and the caller falls through
+    /// to the native line right after.
+    func musicURL(song: Song, token: String,
+                  timeout: TimeInterval = 4) async throws -> Answer {
         guard let script = LXScriptFiles.scriptText(entry) else {
             throw LXScriptError.noAddress
         }
-        let quality = token == "master" ? "flac24bit" : token
-        let sourceKey: String
-        switch song.platform {
-        case .netease: sourceKey = "wy"
-        case .qq: sourceKey = "tx"
-        case .kugou: sourceKey = "kg"
-        case .kuwo: sourceKey = "kw"
-        case .migu: sourceKey = "mg"
-        default: sourceKey = "wy"
+        guard let sourceKey = Self.sourceKey(for: song.platform) else {
+            throw LXScriptError.notCompatible
+        }
+        let deadline = Date().addingTimeInterval(timeout)
+        return try await withCheckedThrowingContinuation { cont in
+            var resumed = false
+            let finishLock = NSLock()
+            let finish: (Result<Answer, Error>) -> Void = { result in
+                finishLock.lock()
+                let first = !resumed
+                resumed = true
+                finishLock.unlock()
+                if first { cont.resume(with: result) }
+            }
+            DispatchQueue.global().asyncAfter(
+                deadline: .now() + timeout) {
+                finish(.failure(LXScriptError.timedOut))
+            }
+            queue.async { [weak self] in
+                guard let self else {
+                    finish(.failure(LXScriptError.notCompatible)); return
+                }
+                guard let ctx = self.makeContext(script: script) else {
+                    let why = self.lastError
+                    finish(.failure(why.isEmpty
+                        ? LXScriptError.notCompatible
+                        : LXScriptError.scriptError(why)))
+                    return
+                }
+                self.context = ctx
+                // Scripts may register the handler or declare
+                // sources after an async init request; give
+                // that a short slice of the same deadline.
+                self.waitForHandler(deadline: deadline) { handler in
+                    guard let handler, !handler.isUndefined else {
+                        finish(.failure(LXScriptError.notCompatible))
+                        return
+                    }
+                    self.lock.lock()
+                    var declared = self.declaredSources[sourceKey] ?? []
+                    self.lock.unlock()
+                    if declared.isEmpty {
+                        declared = self.entry.sources[sourceKey] ?? []
+                    }
+                    // Declared sources without this line: the
+                    // script cannot serve it, do not ask.
+                    self.lock.lock()
+                    let declaredAny = !self.declaredSources.isEmpty
+                        || !self.entry.sources.isEmpty
+                    self.lock.unlock()
+                    if declaredAny, declared.isEmpty {
+                        finish(.failure(LXScriptError.notCompatible))
+                        return
+                    }
+                    let quality = Self.clampedQuality(
+                        token: token, declared: declared)
+                    let payload = Self.payload(
+                        song: song, sourceKey: sourceKey,
+                        quality: quality, declared: declared)
+                    ctx.exception = nil
+                    guard let result = handler.call(
+                        withArguments: [payload]),
+                          !result.isUndefined, !result.isNull else {
+                        let why = ctx.exception?.toString() ?? ""
+                        finish(.failure(why.isEmpty
+                            ? LXScriptError.noAddress
+                            : LXScriptError.scriptError(why)))
+                        return
+                    }
+                    let accept: (JSValue?) -> Void = { value in
+                        var text = ""
+                        if let value, value.isString {
+                            text = value.toString() ?? ""
+                        } else if let url = value?
+                            .objectForKeyedSubscript("url")?.toString(),
+                                  url != "undefined" {
+                            text = url
+                        }
+                        if let url = LXScriptFiles.publicHTTPS(text) {
+                            finish(.success(Answer(
+                                url: url, quality: quality)))
+                        } else {
+                            finish(.failure(LXScriptError.badAddress))
+                        }
+                    }
+                    if result.isString
+                        || result.objectForKeyedSubscript("url")?
+                            .isString == true {
+                        accept(result)
+                        return
+                    }
+                    // Promise path. invokeMethod binds `this`
+                    // to the promise; extracting `then` and
+                    // calling it bare throws inside the engine
+                    // and the promise never settles.
+                    let onOK: @convention(block) (JSValue?) -> Void = {
+                        accept($0)
+                    }
+                    let onFail: @convention(block) (JSValue?) -> Void = {
+                        value in
+                        let why = value?.objectForKeyedSubscript(
+                            "message")?.toString()
+                        finish(.failure(
+                            why.flatMap { $0 == "undefined" ? nil : $0 }
+                                .map { LXScriptError.scriptError($0) }
+                                ?? LXScriptError.noAddress))
+                    }
+                    guard result.hasProperty("then") else {
+                        finish(.failure(LXScriptError.noAddress))
+                        return
+                    }
+                    result.invokeMethod(
+                        "then", withArguments: [onOK, onFail] as [Any])
+                    if let exception = ctx.exception {
+                        finish(.failure(LXScriptError.scriptError(
+                            exception.toString() ?? "")))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Poll on the script queue until the request handler
+    /// registers or the init slice of the deadline passes.
+    private func waitForHandler(
+        deadline: Date, then: @escaping (JSValue?) -> Void
+    ) {
+        lock.lock()
+        let handler = requestHandler
+        let done = initDone
+        lock.unlock()
+        if handler != nil || done
+            || Date() > deadline.addingTimeInterval(-3) {
+            then(handler)
+            return
+        }
+        queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { then(nil); return }
+            self.waitForHandler(deadline: deadline, then: then)
+        }
+    }
+
+    /// LX musicInfo shape: interval is mm:ss text, types and
+    /// _types carry per-tier entries (hash for the third
+    /// line), img/pic both name the cover.
+    static func payload(song: Song, sourceKey: String,
+                        quality: String,
+                        declared: [String]) -> [String: Any] {
+        var types: [String: Any] = [:]
+        for tier in declared.isEmpty ? qualityOrder : declared {
+            var entry: [String: Any] = ["size": ""]
+            if sourceKey == "kg" { entry["hash"] = song.handle }
+            types[tier] = entry
         }
         let musicInfo: [String: Any] = [
             "name": song.name, "singer": song.artist,
             "albumName": song.album,
-            "interval": song.durationMS / 1000,
+            "albumId": "", "albumMid": "",
+            "interval": intervalText(durationMS: song.durationMS),
             "songmid": song.handle, "id": song.handle,
-            "hash": song.handle, "copyrightId": song.handle,
-            "albumId": "", "pic": song.cover ?? "",
+            "hash": song.handle, "copyrightId": song.contentID ?? song.handle,
+            "contentId": song.contentID ?? song.handle,
+            "strMediaMid": song.mediaMid ?? song.handle,
+            "mediaMid": song.mediaMid ?? song.handle,
+            "pic": song.cover ?? "", "img": song.cover ?? "",
             "source": sourceKey,
+            "types": types, "_types": types,
         ]
-        let payload: [String: Any] = [
+        return [
             "action": "musicUrl", "source": sourceKey,
             "info": ["type": quality, "musicInfo": musicInfo],
         ]
-        return try await withCheckedThrowingContinuation { cont in
-            var resumed = false
-            let finish: (Result<URL, Error>) -> Void = { result in
-                if !resumed { resumed = true; cont.resume(with: result) }
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 7) {
-                finish(.failure(LXScriptError.timedOut))
-            }
-            queue.async { [weak self] in
-                guard let self, let ctx = self.makeContext(script: script)
-                else { finish(.failure(LXScriptError.notCompatible)); return }
-                self.context = ctx
-                self.lock.lock()
-                let handler = self.requestHandler
-                self.lock.unlock()
-                guard let handler, !handler.isUndefined else {
-                    finish(.failure(LXScriptError.notCompatible)); return
-                }
-                guard let result = handler.call(withArguments: [payload]),
-                      !result.isUndefined, !result.isNull else {
-                    finish(.failure(LXScriptError.noAddress)); return
-                }
-                if result.isString {
-                    let text = result.toString() ?? ""
-                    if let url = LXScriptFiles.publicHTTPS(text) {
-                        finish(.success(url))
-                    } else { finish(.failure(LXScriptError.badAddress)) }
-                    return
-                }
-                // Promise path.
-                let onOK: @convention(block) (JSValue?) -> Void = { value in
-                    var text = ""
-                    if let value, value.isString {
-                        text = value.toString() ?? ""
-                    } else if let url = value?
-                        .objectForKeyedSubscript("url")?.toString(),
-                              url != "undefined" {
-                        text = url
-                    }
-                    if let url = LXScriptFiles.publicHTTPS(text) {
-                        finish(.success(url))
-                    } else { finish(.failure(LXScriptError.badAddress)) }
-                }
-                let onFail: @convention(block) (JSValue?) -> Void = { _ in
-                    finish(.failure(LXScriptError.noAddress))
-                }
-                let then = result.objectForKeyedSubscript("then")
-                guard let then, !then.isUndefined else {
-                    if let text = result
-                        .objectForKeyedSubscript("url")?.toString(),
-                       text != "undefined",
-                       let url = LXScriptFiles.publicHTTPS(text) {
-                        finish(.success(url))
-                    } else { finish(.failure(LXScriptError.noAddress)) }
-                    return
-                }
-                then.call(withArguments: [onOK, onFail] as [Any])
-            }
-        }
     }
 }
 
@@ -694,19 +835,36 @@ enum LXScriptResolver {
     static var hasEnabled: Bool {
         LXScriptFiles.loadIndex().contains { $0.enabled }
     }
-    /// Enabled scripts in the user's order, one at a time.
+    /// Enabled scripts in the user's order, one at a time,
+    /// sharing one 4 second budget across all of them so
+    /// several hanging scripts cannot stack into a minute
+    /// of spinner before the native line gets its turn.
     static func resolve(song: Song, token: String) async throws
         -> ResolvedStream {
         var lastError: Error = LXScriptError.noAddress
+        let deadline = Date().addingTimeInterval(4)
         for entry in LXScriptFiles.loadIndex() where entry.enabled {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0.3 else {
+                lastError = LXScriptError.timedOut
+                break
+            }
             do {
-                let url = try await LXScriptRuntime(entry: entry)
-                    .musicURL(song: song, token: token)
-                let actual = token == "master" ? "flac24bit" : token
+                let answer = try await LXScriptRuntime(entry: entry)
+                    .musicURL(song: song, token: token,
+                              timeout: remaining)
                 return ResolvedStream(
-                    url: url, source: "script", actualToken: actual)
+                    url: answer.url, source: "script",
+                    actualToken: answer.quality)
             } catch {
                 lastError = error
+                let reason = (error as? LocalizedError)?
+                    .errorDescription ?? error.localizedDescription
+                Task { @MainActor in
+                    SodaDiagnostics.shared.record(
+                        category: "解析脚本",
+                        message: "「\(entry.name)」\(reason)")
+                }
                 continue
             }
         }

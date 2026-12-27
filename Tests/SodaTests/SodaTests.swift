@@ -2467,6 +2467,11 @@ final class Build194Tests: XCTestCase {
           throw new Error('text')
         on(EVENT_NAMES.request, ({ action, source, info }) => {
           if (action !== 'musicUrl') return Promise.reject(new Error('x'))
+          if (info.type !== 'flac') return Promise.reject(new Error('tier ' + info.type))
+          if (info.musicInfo.interval !== '03:25')
+            return Promise.reject(new Error('interval ' + info.musicInfo.interval))
+          if (!info.musicInfo.types.flac || !info.musicInfo._types['320k'])
+            return Promise.reject(new Error('types'))
           return new Promise(resolve => setTimeout(
             () => resolve('https://example.com/song.mp3'), 10))
         })
@@ -2484,10 +2489,44 @@ final class Build194Tests: XCTestCase {
                          atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(
             at: LXScriptFiles.fileURL(entry.id)) }
+        let song = Song(name: "a", artist: "b", durationMS: 205000,
+                        platform: .netease, handle: "1")
+        // Master request clamps to the declared flac tier.
+        let answer = try await LXScriptRuntime(entry: entry)
+            .musicURL(song: song, token: "master")
+        XCTAssertEqual(answer.url.absoluteString,
+                       "https://example.com/song.mp3")
+        XCTAssertEqual(answer.quality, "flac")
+        XCTAssertEqual(LXScriptRuntime.clampedQuality(
+            token: "hires", declared: ["128k"]), "128k")
+        XCTAssertEqual(LXScriptRuntime.clampedQuality(
+            token: "standard", declared: ["320k", "flac"]), "320k")
+    }
+
+    func testImportedScriptHangTimesOut() async throws {
+        let script = """
+        const { EVENT_NAMES, on, send } = globalThis.lx
+        on(EVENT_NAMES.request, () => new Promise(() => {}))
+        send(EVENT_NAMES.inited, {
+          sources: { wy: { qualitys: ['320k'] } } })
+        """
+        let entry = LXScriptEntry(
+            id: "hang", name: "Hang", version: "1", author: "",
+            digest: "", enabled: true,
+            sources: ["wy": ["320k"]], addedAt: 0)
+        try script.write(to: LXScriptFiles.fileURL(entry.id),
+                         atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(
+            at: LXScriptFiles.fileURL(entry.id)) }
         let song = Song(name: "a", artist: "b", durationMS: 1000,
                         platform: .netease, handle: "1")
-        let url = try await LXScriptRuntime(entry: entry)
-            .musicURL(song: song, token: "320k")
-        XCTAssertEqual(url.absoluteString, "https://example.com/song.mp3")
+        let started = Date()
+        do {
+            _ = try await LXScriptRuntime(entry: entry)
+                .musicURL(song: song, token: "320k", timeout: 0.5)
+            XCTFail("hanging script must time out")
+        } catch LXScriptError.timedOut {
+            XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        }
     }
 }
