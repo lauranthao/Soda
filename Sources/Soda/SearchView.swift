@@ -221,7 +221,13 @@ struct SearchView: View {
     }
     @ViewBuilder private var content: some View {
         if searching && results.isEmpty && artists.isEmpty {
-            SodaLoadingState(text: "搜索中").frame(maxHeight: .infinity)
+            // Skeleton rows in the shape of the results
+            // that are coming (song rows, or result cards
+            // on the meta tabs) instead of a lone spinner:
+            // the page keeps its layout while lines answer,
+            // and first results land without a jump.
+            SearchSkeletonRows(tab: tab)
+                .frame(maxHeight: .infinity, alignment: .top)
         } else if !searched {
             List {
                 if !history.isEmpty {
@@ -457,6 +463,7 @@ struct SearchView: View {
         searchedKeyword = key
         guard !key.isEmpty else {
             results = []; artists = []; albums = []; playlists = []
+            expandedFolds = []
             searched = false; searching = false
             failedPlatforms = []; failureSummary = nil; metaFailed = false
             hasMore = false; platformPages = [:]
@@ -466,9 +473,21 @@ struct SearchView: View {
         SodaEventStore.shared.record(.searchPerformed, detail: key, source: "search")
         platformPages = [:]; hasMore = false; failedPlatforms = []
         failureSummary = nil; metaFailed = false; loadMoreStalled = false
-        // Cached results show at once, marked as updating until
-        // the fresh answer lands.
-        if let hit = SearchService.cached(key) { results = hit; hasMore = true }
+        // A new keyword starts from a clean page: the
+        // previous keyword's songs, artists, albums and
+        // playlists must not sit under the new keyword
+        // (tappable, and indistinguishable from its own
+        // results) while the fresh answer is in flight.
+        // Cached songs for this keyword show at once,
+        // marked as updating until the fresh answer lands,
+        // but hasMore stays false until that answer reports
+        // the real next pages: opening load-more on the
+        // cache alone guessed page 1 for every line, and a
+        // line whose fresh first page then failed had that
+        // page skipped for good.
+        artists = []; albums = []; playlists = []
+        expandedFolds = []
+        results = SearchService.cached(key) ?? []
         searching = true
         let metaTask = Task {
             do {
@@ -506,11 +525,17 @@ struct SearchView: View {
     }
     func loadMore() {
         let key = searchedKeyword
-        guard !key.isEmpty, hasMore, !loadingMore else { return }
+        // No paging until the fresh first page has landed
+        // and reported each line's next page. Guessing
+        // page 1 for every line (the old cache path) raced
+        // the first page and could skip a failed line's
+        // first page entirely; an empty platformPages
+        // means there is nothing safe to page from yet.
+        guard !key.isEmpty, hasMore, !loadingMore,
+              !searching, !platformPages.isEmpty else { return }
         loadingMore = true
         let gen = generation
-        let pages = platformPages.isEmpty
-            ? ["线路一": 1, "线路二": 1, "线路三": 1] : platformPages
+        let pages = platformPages
         loadMoreTask = Task {
             let found = await SearchService.searchPage(key, pages: pages)
             // A cancelled load-more (leaving the page) used to
@@ -535,6 +560,75 @@ struct SearchView: View {
                 loadingMore = false
             }
         }
+    }
+}
+
+/// Placeholder rows shown while a search with no results
+/// yet is in flight. Pure shape, no fake titles: artwork
+/// block plus two text bars at varied widths, pulsing
+/// gently unless Reduce Motion is on.
+private struct SearchSkeletonRows: View {
+    @Environment(\.sodaPalette) private var sodaPalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let tab: Int
+    @State private var pulsing = false
+    private let titleWidths: [CGFloat] = [0.62, 0.45, 0.71, 0.52,
+                                          0.66, 0.40, 0.58, 0.49]
+    private let subtitleWidths: [CGFloat] = [0.38, 0.30, 0.44, 0.34,
+                                             0.41, 0.28, 0.36, 0.32]
+    var body: some View {
+        VStack(spacing: tab == 0 ? 18 : 12) {
+            ForEach(Array(titleWidths.enumerated()), id: \.offset) { index, _ in
+                row(index)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, SodaLayout.inset)
+        .padding(.top, 8)
+        .opacity(pulsing ? 0.55 : 1)
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.easeInOut(duration: 0.9)
+                .repeatForever(autoreverses: true)) {
+                pulsing = true
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("搜索中")
+    }
+    @ViewBuilder private func row(_ index: Int) -> some View {
+        let content = HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: tab == 1 ? 29 : 10,
+                             style: .continuous)
+                .fill(sodaPalette.text.opacity(0.10))
+                .frame(width: tab == 0 ? SodaLayout.trackArtwork : 58,
+                       height: tab == 0 ? SodaLayout.trackArtwork : 58)
+            VStack(alignment: .leading, spacing: 8) {
+                bar(width: titleWidths[index], height: 15)
+                bar(width: subtitleWidths[index], height: 12)
+            }
+            Spacer(minLength: 0)
+        }
+        if tab == 0 {
+            content.padding(.horizontal, 10)
+        } else {
+            content
+                .padding(14)
+                .background(sodaPalette.card.opacity(0.6),
+                            in: RoundedRectangle(
+                                cornerRadius: SodaRadius.card,
+                                style: .continuous))
+        }
+    }
+    private func bar(width fraction: CGFloat,
+                     height: CGFloat) -> some View {
+        GeometryReader { geo in
+            Capsule()
+                .fill(sodaPalette.text.opacity(0.10))
+                .frame(width: geo.size.width * fraction,
+                       height: height)
+        }
+        .frame(height: height)
     }
 }
 

@@ -21,14 +21,34 @@ struct LibraryView: View {
     }()
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
-    @State private var showImport = false
-    @State private var showCreate = false
+    /// One presentation slot for the import sheet, cover
+    /// picker, create/delete/message alerts: separate
+    /// modifiers on one view swallow each other.
+    private enum LibraryPresentation: Identifiable {
+        case importList, create, coverPicker
+        case message(String)
+        case deletePlaylist(Playlist)
+        var id: String {
+            switch self {
+            case .importList: return "import"
+            case .create: return "create"
+            case .coverPicker: return "cover"
+            case .message(let text): return "message-" + text
+            case .deletePlaylist(let list): return "delete-" + list.id
+            }
+        }
+        var isAlert: Bool {
+            switch self {
+            case .create, .message, .deletePlaylist: return true
+            case .importList, .coverPicker: return false
+            }
+        }
+    }
+    @State private var presentation: LibraryPresentation?
     @State private var newName = ""
-    @State private var message: String?
     @State private var coverTargetID: String?
     @State private var importDone = 0
     @State private var importTotal = 0
-    @State private var showCoverPicker = false
     @State private var coverItem: PhotosPickerItem?
     // One route value for the whole quick-action grid. Four
     // NavigationLinks inside a single List row share the row's
@@ -41,9 +61,6 @@ struct LibraryView: View {
         var id: String { rawValue }
     }
     @State private var route: LibraryRoute?
-    /// Playlist awaiting the delete confirmation; swipe and the
-    /// context menu both land here instead of deleting at once.
-    @State private var pendingDeletePlaylist: Playlist?
     var body: some View {
         NavigationStack {
             List {
@@ -100,7 +117,10 @@ struct LibraryView: View {
                                 } ?? playlist.songs.first?.cover,
                                 subtitle: playlist.creator,
                                 intro: playlist.description,
-                                sharePayload: .ownPlaylist(playlist))
+                                sharePayload: playlist.songs.contains {
+                                    $0.platform != .local
+                                        && $0.localFile == nil
+                                } ? .ownPlaylist(playlist) : nil)
                         } label: {
                             HStack(spacing: 12) {
                                 if let coverFile = playlist.coverFile {
@@ -132,10 +152,10 @@ struct LibraryView: View {
                         .contextMenu {
                             Button {
                                 coverTargetID = playlist.id
-                                showCoverPicker = true
+                                presentation = .coverPicker
                             } label: { Label("更换封面", systemImage: "photo") }
                             Button(role: .destructive) {
-                                pendingDeletePlaylist = playlist
+                                presentation = .deletePlaylist(playlist)
                             } label: { Label("删除歌单", systemImage: "trash") }
                             if playlist.coverFile != nil {
                                 Button(role: .destructive) {
@@ -149,7 +169,7 @@ struct LibraryView: View {
                         // the swipe asks first like every other
                         // delete in the app.
                         if let first = offsets.first {
-                            pendingDeletePlaylist = library.playlists[first]
+                            presentation = .deletePlaylist(library.playlists[first])
                         }
                     }
                 } header: {
@@ -160,12 +180,12 @@ struct LibraryView: View {
                 Section {
                     VStack(spacing: SodaSpacing.sm) {
                         SodaButton(title: "新建歌单", icon: "plus", kind: .primary) {
-                            showCreate = true
+                            presentation = .create
                         }
                         HStack(spacing: SodaSpacing.sm) {
                             SodaButton(title: "导入歌单", icon: "link",
                                        kind: .secondary) {
-                                showImport = true
+                                presentation = .importList
                             }
                             SodaButton(title: importTotal > 0
                                            ? "导入中 \(importDone)/\(importTotal)"
@@ -206,22 +226,6 @@ struct LibraryView: View {
                 }
             }
             .floatingDetailBar(isDark: sodaPalette.isDark)
-            .confirmationDialog(
-                "删除歌单「\(pendingDeletePlaylist?.name ?? "")」？",
-                isPresented: Binding(
-                    get: { pendingDeletePlaylist != nil },
-                    set: { if !$0 { pendingDeletePlaylist = nil } }),
-                titleVisibility: .visible) {
-                Button("删除歌单", role: .destructive) {
-                    if let pendingDeletePlaylist {
-                        library.deletePlaylist(pendingDeletePlaylist.id)
-                    }
-                    pendingDeletePlaylist = nil
-                }
-                Button("取消", role: .cancel) { pendingDeletePlaylist = nil }
-            } message: {
-                Text("歌单里的歌曲记录会一起移除，已下载的本地文件不受影响。")
-            }
             // navigationDestination(item:) is iOS 17; deployment is
             // iOS 16, so drive the same single push with isPresented.
             .navigationDestination(isPresented: Binding(
@@ -243,8 +247,15 @@ struct LibraryView: View {
                     FavouriteAlbumsView()
                 }
             }
-            .sheet(isPresented: $showImport) { ImportView().sodaBottomSheet(.medium) }
-            .photosPicker(isPresented: $showCoverPicker, selection: $coverItem, matching: .images)
+            .sheet(isPresented: Binding(
+                get: { presentation?.id == "import" },
+                set: { if !$0 { presentation = nil } })) {
+                ImportView().sodaBottomSheet(.medium)
+            }
+            .photosPicker(isPresented: Binding(
+                get: { presentation?.id == "cover" },
+                set: { if !$0 { presentation = nil } }),
+                selection: $coverItem, matching: .images)
             .onChange(of: coverItem) { item in
                 guard let item, let target = coverTargetID else { return }
                 Task { @MainActor in
@@ -253,26 +264,55 @@ struct LibraryView: View {
                        let jpeg = image.jpegData(compressionQuality: 0.85) {
                         library.setPlaylistCover(target, jpeg: jpeg)
                     } else {
-                        message = "封面读取失败，换一张试试"
+                        presentation = .message("封面读取失败，换一张试试")
                     }
                     coverItem = nil; coverTargetID = nil
                 }
             }
-            .alert("新建歌单", isPresented: $showCreate) {
-                TextField("歌单名", text: $newName)
-                Button("取消", role: .cancel) { newName = "" }
-                Button("创建") {
-                    let name = newName.trimmingCharacters(in: .whitespaces)
-                    if !name.isEmpty { library.addPlaylist(name: name, songs: []) }
-                    newName = ""
+            .alert(libraryAlertTitle, isPresented: Binding(
+                get: { presentation?.isAlert == true },
+                set: { if !$0 { presentation = nil } })) {
+                switch presentation {
+                case .create:
+                    TextField("歌单名", text: $newName)
+                    Button("取消", role: .cancel) { newName = "" }
+                    Button("创建") {
+                        let name = newName
+                            .trimmingCharacters(in: .whitespaces)
+                        if !name.isEmpty {
+                            library.addPlaylist(name: name, songs: [])
+                            SodaToastCenter.shared
+                                .show("已新建歌单「\(name)」")
+                        }
+                        newName = ""
+                    }
+                case .deletePlaylist(let playlist):
+                    Button("删除歌单", role: .destructive) {
+                        library.deletePlaylist(playlist.id)
+                    }
+                    Button("取消", role: .cancel) {}
+                default:
+                    Button("好") { presentation = nil }
                 }
+            } message: {
+                Text(libraryAlertMessage)
             }
-            .background {
-                Color.clear
-                    .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                        Button("好") { message = nil }
-                    } message: { Text(message ?? "") }
-            }
+        }
+    }
+    private var libraryAlertTitle: String {
+        switch presentation {
+        case .create: return "新建歌单"
+        case .deletePlaylist(let playlist):
+            return "删除歌单「\(playlist.name)」？"
+        default: return "提示"
+        }
+    }
+    private var libraryAlertMessage: String {
+        switch presentation {
+        case .message(let text): return text
+        case .deletePlaylist:
+            return "歌单里的歌曲记录会一起移除，已下载的本地文件不受影响。"
+        default: return ""
         }
     }
     // UIKit document picker with asCopy: the system hands over a
@@ -294,9 +334,13 @@ struct LibraryView: View {
                     importDone += 1
                 }
                 importTotal = 0; importDone = 0
-                message = failed.isEmpty
-                    ? "已导入 \(ok) 个文件，在「已下载 / 本地」里"
-                    : "导入成功 \(ok) 个，失败 \(failed.count) 个：\(failed.joined(separator: "、"))"
+                if failed.isEmpty {
+                    SodaToastCenter.shared.show(
+                        "已导入 \(ok) 个文件，在「已下载 / 本地」里")
+                } else {
+                    presentation = .message(
+                        "导入成功 \(ok) 个，失败 \(failed.count) 个：\(failed.joined(separator: "、"))")
+                }
             }
         }
     }
@@ -483,14 +527,26 @@ struct SongListView: View {
     @State private var downloading = false
     @State private var downloadDone = 0
     @State private var downloadTotal = 0
-    @State private var message: String?
+    /// One presentation slot: rename / delete / failure
+    /// alert and the artist-info sheet never compete.
+    private enum ListPresentation: Identifiable {
+        case rename, delete, artistInfo
+        case message(String)
+        var id: String {
+            switch self {
+            case .rename: return "rename"
+            case .delete: return "delete"
+            case .artistInfo: return "artistInfo"
+            case .message(let text): return "message-" + text
+            }
+        }
+        var isAlert: Bool { id != "artistInfo" }
+    }
+    @State private var presentation: ListPresentation?
     @State private var query = ""
     @State private var sort: SongListFilter.Sort = .original
     @State private var editing = false
-    @State private var showRename = false
     @State private var renameText = ""
-    @State private var showDeleteConfirm = false
-    @State private var showArtistInfo = false
     @State private var showSearch = false
     @State private var showAllSongs = false
     let title: String; let songs: [Song]
@@ -575,6 +631,15 @@ struct SongListView: View {
     var infoGenre: String? = nil
     var infoBio: String? = nil
 
+    private var albumCollectID: String {
+        "album:" + displayTitle + "|" + (subtitle ?? "")
+            + "|" + (liveSongs.first?.id ?? "")
+    }
+    private var albumCollected: Bool {
+        library.isCollected(sourceID: albumCollectID,
+                            name: displayTitle, creator: subtitle,
+                            songs: liveSongs)
+    }
     private var isOwnPlaylist: Bool {
         if case .playlist = live { return true }
         return false
@@ -851,14 +916,27 @@ struct SongListView: View {
                     if isOwnPlaylist {
                         Button {
                             renameText = displayTitle
-                            showRename = true
+                            presentation = .rename
                         } label: { Label("重命名歌单", systemImage: "textformat") }
                     }
                     if albumStyle, live == nil {
                         Button {
-                            library.addPlaylist(name: displayTitle, songs: liveSongs)
-                            message = "整张专辑已收藏到我的歌单"
-                        } label: { Label("收藏整张专辑到歌单", systemImage: "heart") }
+                            let nowSaved = library.toggleCollected(
+                                sourceID: albumCollectID,
+                                name: displayTitle,
+                                creator: subtitle,
+                                description: nil, createdAt: nil,
+                                songs: liveSongs)
+                            SodaToastCenter.shared.show(nowSaved
+                                ? "整张专辑已收藏到我的歌单"
+                                : "已取消收藏这张专辑")
+                        } label: {
+                            Label(albumCollected
+                                  ? "已收藏，点按取消"
+                                  : "收藏整张专辑到歌单",
+                                  systemImage: albumCollected
+                                  ? "heart.fill" : "heart")
+                        }
                     }
                     if artistStyle {
                         Button {
@@ -877,38 +955,41 @@ struct SongListView: View {
                     if isOwnPlaylist {
                         Divider()
                         Button(role: .destructive) {
-                            showDeleteConfirm = true
+                            presentation = .delete
                         } label: { Label("删除歌单", systemImage: "trash") }
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
-        .alert("重命名歌单", isPresented: $showRename) {
-            TextField("歌单名", text: $renameText)
-            Button("取消", role: .cancel) {}
-            Button("保存") {
-                if case .playlist(let id) = live {
-                    library.renamePlaylist(id, to: renameText)
+        .alert(listAlertTitle, isPresented: Binding(
+            get: { presentation?.isAlert == true },
+            set: { if !$0 { presentation = nil } })) {
+            switch presentation {
+            case .rename:
+                TextField("歌单名", text: $renameText)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    if case .playlist(let id) = live {
+                        library.renamePlaylist(id, to: renameText)
+                    }
                 }
-            }
-        }
-        .confirmationDialog("删除歌单「\(displayTitle)」？",
-                            isPresented: $showDeleteConfirm,
-                            titleVisibility: .visible) {
-            Button("删除歌单", role: .destructive) {
-                if case .playlist(let id) = live {
-                    library.deletePlaylist(id)
+            case .delete:
+                Button("删除歌单", role: .destructive) {
+                    if case .playlist(let id) = live {
+                        library.deletePlaylist(id)
+                    }
+                    dismiss()
                 }
-                dismiss()
+                Button("取消", role: .cancel) {}
+            default:
+                Button("好") { presentation = nil }
             }
-            Button("取消", role: .cancel) {}
         } message: {
-            Text("歌单里的歌曲记录会一起移除，已下载的本地文件不受影响。")
+            Text(listAlertMessage)
         }
-        .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("好") { message = nil }
-        } message: { Text(message ?? "") }
-        .sheet(isPresented: $showArtistInfo) {
+        .sheet(isPresented: Binding(
+            get: { presentation?.id == "artistInfo" },
+            set: { if !$0 { presentation = nil } })) {
             ArtistInfoSheet(
                 name: displayTitle,
                 cover: cover ?? liveSongs.first?.cover,
@@ -917,6 +998,11 @@ struct SongListView: View {
                 songCount: liveSongs.count)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.hidden)
+        }
+        .onChange(of: listIdentity) { _ in
+            query = ""; sort = .original; editing = false
+            showSearch = false; showAllSongs = false
+            presentation = nil
         }
         .onChange(of: query) { _ in if editing { editing = false } }
         .onChange(of: sort) { _ in if editing { editing = false } }
@@ -928,20 +1014,55 @@ struct SongListView: View {
         }
     }
 
+    private var listAlertTitle: String {
+        switch presentation {
+        case .rename: return "重命名歌单"
+        case .delete: return "删除歌单「\(displayTitle)」？"
+        default: return "提示"
+        }
+    }
+    private var listAlertMessage: String {
+        switch presentation {
+        case .message(let text): return text
+        case .delete:
+            return "歌单里的歌曲记录会一起移除，已下载的本地文件不受影响。"
+        default: return ""
+        }
+    }
+    /// Identity of the list being shown; when a reused page
+    /// is handed a different list, search/sort/edit state
+    /// from the previous one must not leak across.
+    private var listIdentity: String {
+        switch live {
+        case .liked: return "liked"
+        case .recent: return "recent"
+        case .playlist(let id): return "playlist-" + id
+        case nil:
+            return title + "|" + (subtitle ?? "") + "|"
+                + (songs.first?.id ?? "")
+        }
+    }
+
     /// One hero action row for artist, album, playlist
     /// and liked pages: a glass circle, the big white
     /// play circle, favourite — centred under the name.
     /// The left circle is artist info on the artist page
     /// and shuffle everywhere else.
     private var detailHeroActions: some View {
-        let playingHere = player.isPlaying
-            && player.current != nil
+        // The current song belonging to this list is the
+        // state that matters, playing or paused: the big
+        // button pauses it or resumes it in place, and only
+        // starts the list from the top when nothing here is
+        // current. (Paused used to restart from track one.)
+        let currentHere = player.current != nil
             && liveSongs.contains { $0.id == player.current?.id }
+        let playingHere = currentHere && player.isPlaying
         return HStack(spacing: 26) {
             Button {
                 if artistStyle {
-                    showArtistInfo = true
+                    presentation = .artistInfo
                 } else {
+                    SodaHaptics.light()
                     player.shuffle = true
                     if let song = liveSongs.randomElement() {
                         player.play(song, in: liveSongs)
@@ -961,7 +1082,8 @@ struct SongListView: View {
             .buttonStyle(SodaPressButtonStyle())
             .accessibilityLabel(artistStyle ? "歌手简介" : "随机播放")
             Button {
-                if playingHere {
+                SodaHaptics.light()
+                if currentHere {
                     player.toggle()
                 } else if let first = liveSongs.first {
                     player.shuffle = false
@@ -979,7 +1101,8 @@ struct SongListView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(SodaPressButtonStyle())
-            .accessibilityLabel(playingHere ? "暂停" : "播放全部")
+            .accessibilityLabel(playingHere ? "暂停"
+                                : currentHere ? "继续播放" : "播放全部")
             if let favourite {
                 Button(action: favourite.toggle) {
                     Image(systemName: favourite.isOn
@@ -1029,24 +1152,43 @@ struct SongListView: View {
     /// "热门单曲 >" header: tapping it opens every song on
     /// its own page, same as the row closing the section.
     private var rankingHeader: some View {
-        Button {
-            showAllSongs = true
-        } label: {
-            HStack(spacing: 6) {
+        // The chevron promises songs beyond the hot singles;
+        // when the section already is the whole catalogue it
+        // is a plain title, not a button to the same list.
+        let hasMore = featuredExpandsToAll
+            && DetailCatalog.hasSongsBeyondHotSingles(
+                total: liveSongs.count, featured: featuredSongs.count)
+        return Group {
+            if hasMore {
+                Button {
+                    showAllSongs = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(featuredTitle ?? "热门单曲")
+                            .font(.title2.weight(.bold))
+                            .tracking(-0.5)
+                            .foregroundStyle(sodaPalette.text)
+                        Image(systemName: "chevron.right")
+                            .font(.headline.weight(.bold))
+                            .foregroundStyle(sodaPalette.secondary)
+                        Spacer()
+                    }
+                    .frame(minHeight: SodaLayout.touchTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("热门单曲，打开全部歌曲")
+            } else {
                 Text(featuredTitle ?? "热门单曲")
                     .font(.title2.weight(.bold))
                     .tracking(-0.5)
                     .foregroundStyle(sodaPalette.text)
-                Image(systemName: "chevron.right")
-                    .font(.headline.weight(.bold))
-                    .foregroundStyle(sodaPalette.secondary)
-                Spacer()
+                    .frame(maxWidth: .infinity,
+                           minHeight: SodaLayout.touchTarget,
+                           alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
             }
-            .frame(minHeight: SodaLayout.touchTarget)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("热门单曲，打开全部歌曲")
     }
 
     /// The "全部歌曲" row closing the hot-singles section:
@@ -1173,7 +1315,10 @@ struct SongListView: View {
         let pending = liveSongs.filter { song in
             song.localFile == nil && !library.downloads.contains { $0.id == song.id }
         }
-        guard !pending.isEmpty else { message = "这个歌单已经全部下载过了"; return }
+        guard !pending.isEmpty else {
+            SodaToastCenter.shared.show("这个歌单已经全部下载过了")
+            return
+        }
         downloading = true; downloadDone = 0; downloadTotal = pending.count
         Task {
             var failed = 0
@@ -1183,9 +1328,13 @@ struct SongListView: View {
                 downloadDone += 1
             }
             downloading = false
-            message = failed == 0
-                ? "全部下载完成，共 \(pending.count) 首"
-                : "下载完成：成功 \(pending.count - failed) 首，失败 \(failed) 首，失败的可以单独重试"
+            if failed == 0 {
+                SodaToastCenter.shared.show(
+                    "全部下载完成，共 \(pending.count) 首")
+            } else {
+                presentation = .message(
+                    "下载完成：成功 \(pending.count - failed) 首，失败 \(failed) 首，失败的可以单独重试")
+            }
         }
     }
 }
@@ -1350,13 +1499,30 @@ struct FavouriteAlbumsView: View {
 }
 
 struct ImportView: View {
+    private var importAlertTitle: String {
+        if case .imported = alert { return "导入完成" }
+        return "提示"
+    }
     @Environment(\.sodaPalette) private var sodaPalette
     @Environment(\.dismiss) var dismiss
     @EnvironmentObject var library: Library
     @State private var text = ""
     @State private var busy = false
-    @State private var message: String?
-    @State private var imported: String?
+    private enum ImportAlert: Identifiable {
+        case message(String), imported(String)
+        var id: String {
+            switch self {
+            case .message(let text): return "m-" + text
+            case .imported(let text): return "i-" + text
+            }
+        }
+        var text: String {
+            switch self {
+            case .message(let text), .imported(let text): return text
+            }
+        }
+    }
+    @State private var alert: ImportAlert?
     @State private var importTask: Task<Void, Never>?
     @State private var importGeneration = 0
     var body: some View {
@@ -1385,8 +1551,7 @@ struct ImportView: View {
                     let generation = importGeneration
                     let sourceText = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     busy = true
-                    message = nil
-                    imported = nil
+                    alert = nil
                     importTask?.cancel()
                     importTask = Task { @MainActor in
                         defer {
@@ -1400,18 +1565,23 @@ struct ImportView: View {
                             guard !Task.isCancelled,
                                   generation == importGeneration else { return }
                             guard !playlist.songs.isEmpty else {
-                                message = "没有导入到歌曲，请检查歌单链接或文本格式后重试。"
+                                alert = .message("没有导入到歌曲，请检查歌单链接或文本格式后重试。")
                                 return
                             }
-                            library.addPlaylist(playlist)
+                            let added = library.addPlaylist(playlist)
                             let dropped = playlist.importDropped ?? 0
-                            imported = dropped > 0
-                                ? "已导入「\(playlist.name)」\(playlist.songs.count) 首，有 \(dropped) 首没读进来。"
-                                : "已导入「\(playlist.name)」\(playlist.songs.count) 首。"
+                            if !added {
+                                alert = .imported(
+                                    "「\(playlist.name)」已经在我的歌单里了，没有重复导入。")
+                            } else {
+                                alert = .imported(dropped > 0
+                                    ? "已导入「\(playlist.name)」\(playlist.songs.count) 首，有 \(dropped) 首没读进来。"
+                                    : "已导入「\(playlist.name)」\(playlist.songs.count) 首。")
+                            }
                         } catch {
                             guard !Task.isCancelled,
                                   generation == importGeneration else { return }
-                            message = sodaHumanMessage(error, fallback: "导入失败，检查链接或文本格式后重试。")
+                            alert = .message(sodaHumanMessage(error, fallback: "导入失败，检查链接或文本格式后重试。"))
                         }
                     }
                 }
@@ -1434,12 +1604,17 @@ struct ImportView: View {
                         .disabled(busy)
                 }
             }
-            .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                Button("好") { message = nil }
-            } message: { Text(message ?? "") }
-            .alert("导入完成", isPresented: Binding(get: { imported != nil }, set: { if !$0 { imported = nil } })) {
-                Button("好") { imported = nil; dismiss() }
-            } message: { Text(imported ?? "") }
+            .alert(importAlertTitle, isPresented: Binding(
+                get: { alert != nil },
+                set: { if !$0 { alert = nil } })) {
+                Button("好") {
+                    let wasImported: Bool
+                    if case .imported = alert { wasImported = true }
+                    else { wasImported = false }
+                    alert = nil
+                    if wasImported { dismiss() }
+                }
+            } message: { Text(alert?.text ?? "") }
         }
     }
 }
@@ -1510,8 +1685,19 @@ struct MiniPlayer: View {
         HStack(spacing: 4) {
             Button(action: open) {
                 HStack(alignment: .center, spacing: 10) {
+                    // Paused, the cover settles smaller like
+                    // the player page artwork (0.86); the
+                    // frame keeps its size so the bar never
+                    // jumps. No progress line on the mini
+                    // player: chen settled that, it stays out.
                     SodaArtwork(cover: song.cover,
                                 size: inline ? 30 : 36)
+                        .scaleEffect(player.isPlaying || player.isLoading
+                                     ? 1 : 0.86)
+                        .animation(reduceMotion ? nil
+                                   : .spring(response: 0.45,
+                                             dampingFraction: 0.72),
+                                   value: player.isPlaying)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(song.name)
                             .font(inline ? .caption2.weight(.semibold)
@@ -1630,11 +1816,10 @@ struct ArtistInfoSheet: View {
             // and close button off screen.
             let photoHeight = min(440, geo.size.width * 1.12)
             ZStack(alignment: .topLeading) {
-                CoverImage(cover: cover, large: true)
+                BlurredCoverImage(cover: cover)
                     .frame(width: geo.size.width,
                            height: geo.size.height)
                     .clipped()
-                    .blur(radius: 60)
                     .overlay(Color.black.opacity(0.45))
                     .accessibilityHidden(true)
                 ScrollView {
@@ -1661,7 +1846,7 @@ struct ArtistInfoSheet: View {
                             if let genre, !genre.isEmpty {
                                 Text("类型")
                                     .font(.subheadline)
-                                    .foregroundStyle(.white.opacity(0.65))
+                                    .foregroundStyle(.white.opacity(0.80))
                                     .padding(.top, 22)
                                 Text(genre)
                                     .font(.body)

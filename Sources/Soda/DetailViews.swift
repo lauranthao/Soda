@@ -239,7 +239,11 @@ struct ArtistView: View {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
     var body: some View {
-        Group {
+        // Album shelves are grouped/filtered data; computing
+        // them once per body pass instead of in the branch
+        // test and again inside it.
+        let sections = albumSections
+        return Group {
             if songs.isEmpty && loading {
                 // Header paints immediately; songs stream in behind it.
                 ScrollView {
@@ -260,7 +264,7 @@ struct ArtistView: View {
                 .ignoresSafeArea(edges: .top)
                 .floatingDetailBar(isDark: sodaPalette.isDark)
             }
-            else if songs.isEmpty, let trailingSections {
+            else if songs.isEmpty, let sections {
                 // No playable songs loaded, but albums exist:
                 // show them instead of a dead-end empty page.
                 ScrollView {
@@ -271,7 +275,7 @@ struct ArtistView: View {
                                    motionURL: heroArtwork?.videoURL) {
                             EmptyView()
                         }
-                        trailingSections
+                        sections
                     }
                     .padding(.bottom, SodaLayout.bottomClearance)
                 }
@@ -298,7 +302,7 @@ struct ArtistView: View {
                              featuredSongs: DetailCatalog.hotSingles(songs),
                              intro: introText,
                              sharePayload: .artist(artist, cover: heroArtwork?.imageURL ?? artist.cover),
-                             trailing: albumSections,
+                             trailing: sections,
                              featuredExpandsToAll: true,
                              artistStyle: true,
                              heroMotionURL: heroArtwork?.videoURL,
@@ -307,9 +311,14 @@ struct ArtistView: View {
             }
         }
         .themeBackground()
+        // A reused page (sheet item swapped, related-artist
+        // push) must not keep the previous artist's songs,
+        // albums or hero while the new ones load.
+        .id(artist.id)
         .task(id: artist.id) {
             guard fixtureSongs == nil else { return }
-            loading = true
+            songs = []; albums = []; heroArtwork = nil
+            loading = true; albumsLoading = true
             for await batch in SearchService.artistSongsStream(artist.id) {
                 if Task.isCancelled { return }
                 songs = batch.songs
@@ -319,8 +328,9 @@ struct ArtistView: View {
         }
         .task(id: "hero-art-\(artist.id)") {
             guard fixtureSongs == nil else { return }
-            heroArtwork = await AppleArtistArtwork
+            let artwork = await AppleArtistArtwork
                 .fetch(artistName: artist.name)
+            if !Task.isCancelled { heroArtwork = artwork }
         }
         .task(id: "albums-\(artist.id)") {
             guard fixtureSongs == nil else { return }
@@ -442,12 +452,6 @@ struct ArtistView: View {
         )
     }
 
-    /// Empty-songs page: album shelves on their own.
-    private var trailingSections: AnyView? {
-        guard let albumSections else { return nil }
-        return albumSections
-    }
-
     @ViewBuilder
     private func albumCard(_ album: AlbumHit) -> some View {
         if DetailCatalog.isLocalAlbum(album) {
@@ -526,6 +530,7 @@ struct AlbumView: View {
             }
         }
         .themeBackground()
+        .id(album.id)
         .navigationDestination(isPresented: Binding(
             get: { artistTarget != nil },
             set: { if !$0 { artistTarget = nil } }
@@ -536,6 +541,9 @@ struct AlbumView: View {
         }
         .task(id: "album-content-\(album.id)") {
             guard fixtureSongs == nil else { return }
+            songs = []; related = []
+            metaPublishTime = nil; metaType = nil
+            artistTarget = nil; loading = true
             let loadedSongs = await SearchService.albumSongs(album.id)
             guard !Task.isCancelled else { return }
             songs = loadedSongs
@@ -639,7 +647,13 @@ struct PlaylistHitView: View {
         _songs = State(initialValue: fixtureSongs ?? [])
         _loading = State(initialValue: fixtureSongs == nil)
     }
-    @State private var saved = false
+    /// Collected state read from the library itself, so it
+    /// survives reopening the page and cancelling here
+    /// removes the copy there.
+    private var saved: Bool {
+        library.isCollected(sourceID: hit.id, name: hit.name,
+                            creator: creatorText, songs: songs)
+    }
     private var creatorText: String? {
         return loaded?.creator ?? hit.creator
     }
@@ -666,12 +680,13 @@ struct PlaylistHitView: View {
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
     private func collect() {
-        guard !saved else { return }
-        library.addPlaylist(Playlist(
-            name: hit.name, songs: songs,
+        let nowSaved = library.toggleCollected(
+            sourceID: hit.id, name: hit.name,
             creator: creatorText, description: descriptionText,
-            createdAt: loaded?.createdAt ?? hit.createdAt))
-        saved = true
+            createdAt: loaded?.createdAt ?? hit.createdAt,
+            songs: songs)
+        SodaToastCenter.shared.show(nowSaved
+            ? "已收藏到我的歌单" : "已取消收藏")
     }
     var body: some View {
         Group {
@@ -691,7 +706,7 @@ struct PlaylistHitView: View {
                              subtitle: subtitleText,
                              favourite: .init(
                                 isOn: saved,
-                                label: saved ? "已收藏到我的歌单" : "收藏到我的歌单",
+                                label: saved ? "已收藏，点按取消" : "收藏到我的歌单",
                                 toggle: { collect() }),
                              intro: descriptionText,
                              sharePayload: .playlist(hit),
@@ -703,10 +718,14 @@ struct PlaylistHitView: View {
             }
         }
         .themeBackground()
-        .task {
+        .id(hit.id)
+        .task(id: hit.id) {
             guard fixtureSongs == nil else { return }
-            loaded = try? await SearchService.neteasePlaylist(hit.id)
-            songs = loaded?.songs ?? []
+            songs = []; related = []; loaded = nil; loading = true
+            let fetched = try? await SearchService.neteasePlaylist(hit.id)
+            guard !Task.isCancelled else { return }
+            loaded = fetched
+            songs = fetched?.songs ?? []
             loading = false
         }
         .task(id: "related-playlists-\(hit.id)") {
@@ -803,6 +822,7 @@ struct CommentsView: View {
                 }
             }
             .themeBackground()
+            .id(song.id)
             .floatingDetailBar(isDark: sodaPalette.isDark)
             .toolbar { Button("关闭") { dismiss() } }
             .task(id: song.id) {
@@ -834,7 +854,11 @@ struct ReportView: View {
     }
 
     var body: some View {
-        ScrollView {
+        // Ranked lists sort the whole stats table; compute
+        // once per pass instead of in every section/header.
+        let topSongs = library.topSongs
+        let topArtists = library.topArtists
+        return ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 PageTitleHeader(title: "听歌报告")
                 heroCard
@@ -842,8 +866,8 @@ struct ReportView: View {
                 saveButton
                 SodaReportRangeSection()
                 statGrid
-                if !library.topArtists.isEmpty { artistsSection }
-                if !library.topSongs.isEmpty { songsSection }
+                if !topArtists.isEmpty { artistsSection(topArtists) }
+                if !topSongs.isEmpty { songsSection(topSongs) }
                 if library.totalPlays == 0 { emptyCard }
                 Text("数据只保存在这台手机上")
                     .font(.caption).foregroundStyle(sodaPalette.secondary)
@@ -925,6 +949,10 @@ struct ReportView: View {
 
     @MainActor
     private func renderShareImage() async {
+        // Drop the previous render first: while the new one
+        // is being made the share button must not hand out
+        // last week's numbers.
+        shareURL = nil
         posterCover = await CoverCache.shared.image(for: topCover)
         // Only known durations count; an unknown duration
         // contributes nothing instead of an invented minute.
@@ -1028,11 +1056,11 @@ struct ReportView: View {
             .strokeBorder(sodaPalette.separator, lineWidth: 0.5))
     }
 
-    private var artistsSection: some View {
+    private func artistsSection(_ topArtists: [(String, Int)]) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             SodaSectionHeader(title: "最常听歌手", subtitle: "按播放次数")
             VStack(spacing: 18) {
-                ForEach(Array(library.topArtists.enumerated()), id: \.offset) { index, item in
+                ForEach(Array(topArtists.enumerated()), id: \.offset) { index, item in
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 12) {
                             rankBadge(index)
@@ -1061,13 +1089,13 @@ struct ReportView: View {
         }
     }
 
-    private var songsSection: some View {
+    private func songsSection(_ topSongs: [PlayStat]) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             SodaSectionHeader(title: "最常听歌曲", subtitle: "点一首直接播放")
             VStack(spacing: 0) {
-                ForEach(Array(library.topSongs.enumerated()), id: \.element.song.id) { index, stat in
+                ForEach(Array(topSongs.enumerated()), id: \.element.song.id) { index, stat in
                     Button {
-                        player.play(stat.song, in: library.topSongs.map { $0.song })
+                        player.play(stat.song, in: topSongs.map { $0.song })
                     } label: {
                         HStack(spacing: 12) {
                             rankBadge(index)
@@ -1102,7 +1130,7 @@ struct ReportView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(SodaPressButtonStyle())
-                    if index < library.topSongs.count - 1 {
+                    if index < topSongs.count - 1 {
                         Divider().padding(.leading, 92)
                     }
                 }
@@ -1200,7 +1228,7 @@ struct ReportPosterView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("听歌报告")
                         .font(.caption.weight(.semibold)).tracking(1.2)
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(.white.opacity(0.74))
                     Text("全部时间")
                         .font(.title3.weight(.bold)).tracking(-0.4)
                         .foregroundStyle(.white)
@@ -1241,7 +1269,7 @@ struct ReportPosterView: View {
                 Capsule().fill(sodaGradient).frame(width: 28, height: 4)
                 Text("Soda")
                     .font(.caption.weight(.semibold)).tracking(0.6)
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(.white.opacity(0.74))
             }
         }
         .padding(24)
@@ -1296,7 +1324,7 @@ struct ReportPosterView: View {
                     }
                     Spacer(minLength: 0)
                     Text("\(entry.plays) 次")
-                        .font(.caption).foregroundStyle(.white.opacity(0.55))
+                        .font(.caption).foregroundStyle(.white.opacity(0.74))
                         .monospacedDigit()
                 }
             }
@@ -1361,7 +1389,7 @@ struct StorageSpaceView: View {
                         ZStack(alignment: .leading) {
                             Capsule().fill(sodaPalette.secondary.opacity(0.2))
                             if deviceTotal > 0 {
-                                Capsule().fill(sodaColor)
+                                Capsule().fill(sodaAccentText)
                                     .frame(width: geo.size.width * CGFloat(min(1, Double(deviceUsed) / Double(deviceTotal))))
                             }
                         }

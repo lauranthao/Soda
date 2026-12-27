@@ -492,6 +492,24 @@ enum LyricsPresentationStyle: String, CaseIterable {
             || abs(distance) > 4 { return 0 }
         return min(2.4, CGFloat(abs(distance)) * 0.6)
     }
+    /// Distance-graded row scale, the third leg of the
+    /// focus hierarchy beside opacity and blur: the sung
+    /// line sits at full size and neighbours step down
+    /// gently instead of every inactive line sharing one
+    /// flat 0.98. Browsing flattens the grade (the reader
+    /// is scanning, not following) and the seek target
+    /// reads at full size like the active line. Scale is
+    /// visual only, so rows never reflow as focus moves.
+    static func rowScale(distance: Int, browsing: Bool,
+                         isSeekTarget: Bool) -> CGFloat {
+        if browsing || isSeekTarget || distance == 0 { return 1 }
+        switch abs(distance) {
+        case 1: return 0.97
+        case 2: return 0.94
+        case 3: return 0.92
+        default: return 0.90
+        }
+    }
 }
 extension PlayerStyle {
     var lyricsPresentation: LyricsPresentationStyle {
@@ -811,6 +829,9 @@ struct LyricsView: View {
                 distance: distance, browsing: browsing,
                 increasedContrast: contrast == .increased,
                 reduceTransparency: reduceTransparency)
+        let scale = LyricsPresentationStyle.rowScale(
+            distance: distance, browsing: browsing,
+            isSeekTarget: isSeekTarget)
         let annotationSize = UIFont.preferredFont(forTextStyle: .title3).pointSize
             * min(1.6, max(0.8, lyricFontScale))
         return Button {
@@ -863,7 +884,11 @@ struct LyricsView: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
             .opacity(opacity)
-            .scaleEffect(isActive || browsing || isSeekTarget ? 1 : 0.98, anchor: .leading)
+            .scaleEffect(scale,
+                         anchor: presentation.centered ? .center : .leading)
+            .animation(reduceMotion ? nil
+                : .interpolatingSpring(mass: 1, stiffness: 100, damping: 18),
+                value: scale)
             .shadow(color: tint.opacity(isActive ? 0.14 : 0), radius: 12)
             .animation(reduceMotion ? nil
                 : .interpolatingSpring(mass: 1, stiffness: 100, damping: 18),

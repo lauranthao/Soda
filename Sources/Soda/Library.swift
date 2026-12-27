@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import UserNotifications
 import CryptoKit
 
@@ -8,6 +9,119 @@ private struct Lossy<Value: Decodable>: Decodable {
     var value: Value?
     init(from decoder: Decoder) throws {
         value = try? Value(from: decoder)
+    }
+}
+
+/// Serial background writer for the library file. Every save
+/// (debounced or flushed) runs on this one queue in issue
+/// order, so a slow encode of an older snapshot can never
+/// land after a newer one, and the main thread never pays
+/// the full-library encode + backup copy + write that used
+/// to stall taps (like / recent / playlist edits all save).
+/// Backup rotation is atomic too: the current main file is
+/// copied to a temp file and renamed over the .bak, so a
+/// crash mid-rotation leaves either the old or the new
+/// backup, never a missing or half-copied one; the main
+/// file itself is written with .atomic (temp + rename).
+private final class LibrarySaveCoordinator: @unchecked Sendable {
+    private let queue = DispatchQueue(
+        label: "com.haostudio.soda.library-save", qos: .utility)
+    private let lock = NSLock()
+    private var pending: DispatchWorkItem?
+    private var generation = 0
+    /// Sticky until a write actually succeeds: a debounced
+    /// save that gets coalesced away must not consume the
+    /// one-time "do not overwrite the good backup with the
+    /// corrupt main file" protection.
+    private var preserveBackupPending = false
+
+    /// Queue a debounced write; returns its generation so the
+    /// caller can ignore completions of superseded writes.
+    func schedule(file: URL, preserveBackup: Bool,
+                  encode: @escaping @Sendable () throws -> Data,
+                  completion: @escaping @Sendable (Int, Bool) -> Void) -> Int {
+        lock.lock()
+        generation += 1
+        let gen = generation
+        preserveBackupPending = preserveBackupPending || preserveBackup
+        pending?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let superseded = gen != self.generation
+            self.lock.unlock()
+            // A newer snapshot is already queued behind this
+            // one on the serial queue; writing this stale
+            // copy first would only waste the encode.
+            guard !superseded else { return }
+            completion(gen, self.write(file: file, encode: encode))
+        }
+        pending = item
+        lock.unlock()
+        queue.asyncAfter(deadline: .now() + 0.4, execute: item)
+        return gen
+    }
+
+    /// Write now, waiting behind any in-flight write so file
+    /// order still matches issue order. Returns the
+    /// generation and whether the write landed. Used where
+    /// the caller must know the result before proceeding
+    /// (backup import rollback, app leaving the foreground).
+    func flush(file: URL, preserveBackup: Bool,
+               encode: @escaping @Sendable () throws -> Data)
+        -> (generation: Int, ok: Bool) {
+        lock.lock()
+        generation += 1
+        let gen = generation
+        preserveBackupPending = preserveBackupPending || preserveBackup
+        pending?.cancel()
+        pending = nil
+        lock.unlock()
+        var ok = false
+        queue.sync { ok = write(file: file, encode: encode) }
+        return (gen, ok)
+    }
+
+    /// Runs only on the serial queue.
+    private func write(file: URL,
+                       encode: @Sendable () throws -> Data) -> Bool {
+        do {
+            let data = try encode()
+            lock.lock()
+            let preserve = preserveBackupPending
+            lock.unlock()
+            let backup = file.appendingPathExtension("bak")
+            if !preserve,
+               FileManager.default.fileExists(atPath: file.path) {
+                // Best effort, as before: a failed backup
+                // rotation must not block the save itself.
+                let temp = backup.appendingPathExtension("tmp")
+                try? FileManager.default.removeItem(at: temp)
+                if (try? FileManager.default.copyItem(
+                        at: file, to: temp)) != nil {
+                    if FileManager.default.fileExists(
+                        atPath: backup.path) {
+                        _ = try? FileManager.default.replaceItemAt(
+                            backup, withItemAt: temp)
+                    } else {
+                        try? FileManager.default.moveItem(
+                            at: temp, to: backup)
+                    }
+                    try? FileManager.default.removeItem(at: temp)
+                }
+            }
+            try data.write(to: file, options: .atomic)
+            if preserve {
+                // Main file is good again; only now may the
+                // next save rotate it into the backup.
+                lock.lock()
+                preserveBackupPending = false
+                lock.unlock()
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 }
 
@@ -36,12 +150,23 @@ final class Library: ObservableObject {
     /// the next save must not copy the corrupt main file over
     /// the good backup before writing.
     private var preserveBackupOnce = false
+    private let saveCoordinator = LibrarySaveCoordinator()
+    /// Newest issued save; completions of older writes are
+    /// ignored so a stale failure cannot resurrect an error
+    /// a newer successful save already cleared.
+    private var latestSaveGeneration = 0
+    /// A save is queued, in flight, or failed and not yet
+    /// retried: leaving the foreground flushes it.
+    private var saveDirty = false
 
     private var file: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("soda-library.json")
     }
-    private struct Store: Codable {
+    // Value-type snapshot handed to the background writer;
+    // copy-on-write arrays make the hand-off safe while the
+    // main actor keeps mutating its own copies.
+    private struct Store: Codable, @unchecked Sendable {
         var liked: [Song] = []; var playlists: [Playlist] = []
         var recent: [Song] = []; var downloads: [Song] = []
         var stats: [PlayStat]?; var todayPlays: Int?; var todayKey: String?; var playDays: [String: Int]?
@@ -84,20 +209,41 @@ final class Library: ObservableObject {
         }
     }
     init() {
+        // Debounced saves land 0.4s after the last edit; if
+        // the app leaves the foreground inside that window
+        // (or the last write failed), flush synchronously
+        // instead of losing the edit to a later kill.
+        for name in [UIApplication.willResignActiveNotification,
+                     UIApplication.didEnterBackgroundNotification,
+                     UIApplication.willTerminateNotification] {
+            NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.saveDirty else { return }
+                    self.flushSave()
+                }
+            }
+        }
         guard let data = try? Data(contentsOf: file), !data.isEmpty else { return }
         if let s = try? JSONDecoder().decode(Store.self, from: data) {
-            liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
-            likedIDs = Set(s.liked.map(\.id))
+            liked = Self.dedupedSongs(s.liked)
+            playlists = s.playlists.map { var pl = $0; pl.songs = Self.dedupedSongs(pl.songs); return pl }
+            recent = Self.dedupedSongs(s.recent); downloads = Self.dedupedSongs(s.downloads)
+            likedIDs = Set(liked.map(\.id))
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
             playHours = s.playHours ?? [:]; playHistory = s.playHistory ?? []
-            favouriteArtists = s.favouriteArtists ?? []; favouriteAlbums = s.favouriteAlbums ?? []
+            favouriteArtists = Self.dedupedByID(s.favouriteArtists ?? [])
+            favouriteAlbums = Self.dedupedByID(s.favouriteAlbums ?? [])
         } else if let bak = try? Data(contentsOf: file.appendingPathExtension("bak")),
                   let s = try? JSONDecoder().decode(Store.self, from: bak) {
-            liked = s.liked; playlists = s.playlists; recent = s.recent; downloads = s.downloads
-            likedIDs = Set(s.liked.map(\.id))
+            liked = Self.dedupedSongs(s.liked)
+            playlists = s.playlists.map { var pl = $0; pl.songs = Self.dedupedSongs(pl.songs); return pl }
+            recent = Self.dedupedSongs(s.recent); downloads = Self.dedupedSongs(s.downloads)
+            likedIDs = Set(liked.map(\.id))
             stats = s.stats ?? []; todayPlays = s.todayPlays ?? 0; todayKey = s.todayKey ?? ""; playDays = s.playDays ?? [:]
             playHours = s.playHours ?? [:]; playHistory = s.playHistory ?? []
-            favouriteArtists = s.favouriteArtists ?? []; favouriteAlbums = s.favouriteAlbums ?? []
+            favouriteArtists = Self.dedupedByID(s.favouriteArtists ?? [])
+            favouriteAlbums = Self.dedupedByID(s.favouriteAlbums ?? [])
             preserveBackupOnce = true
             saveError = "资料文件损坏，已从备份恢复。"
         } else {
@@ -110,33 +256,79 @@ final class Library: ObservableObject {
             saveError = "资料文件读不出来了，已原样保留在应用文件里，没有删除。"
         }
     }
+    private func snapshot() -> Store {
+        Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey, playDays: playDays, playHours: playHours, playHistory: playHistory, favouriteArtists: favouriteArtists, favouriteAlbums: favouriteAlbums)
+    }
+
+    /// Queue a debounced background save and return at once:
+    /// rapid edits (liking down a list, queue reordering,
+    /// a burst of plays) collapse into one encode + write of
+    /// the newest snapshot on the serial save queue. The
+    /// result lands in saveError; true here only means the
+    /// save was queued. Callers that must know the write
+    /// landed before proceeding use flushSave().
     @discardableResult
     func save() -> Bool {
-        let s = Store(liked: liked, playlists: playlists, recent: recent, downloads: downloads, stats: stats, todayPlays: todayPlays, todayKey: todayKey, playDays: playDays, playHours: playHours, playHistory: playHistory, favouriteArtists: favouriteArtists, favouriteAlbums: favouriteAlbums)
-        do {
-            let data = try JSONEncoder().encode(s)
-            let backup = file.appendingPathExtension("bak")
-            if preserveBackupOnce {
-                preserveBackupOnce = false
-            } else if FileManager.default.fileExists(atPath: file.path) {
-                try? FileManager.default.removeItem(at: backup)
-                try? FileManager.default.copyItem(at: file, to: backup)
+        let s = snapshot()
+        let preserve = preserveBackupOnce
+        preserveBackupOnce = false
+        saveDirty = true
+        let generation = saveCoordinator.schedule(
+            file: file, preserveBackup: preserve,
+            encode: { try JSONEncoder().encode(s) }
+        ) { [weak self] generation, ok in
+            Task { @MainActor in
+                guard let self,
+                      generation == self.latestSaveGeneration
+                else { return }
+                self.saveDirty = !ok
+                self.saveError = ok
+                    ? nil
+                    : "资料保存失败，请检查存储空间后重试。"
             }
-            try data.write(to: file, options: .atomic)
-            saveError = nil
-            return true
-        } catch {
-            saveError = "资料保存失败，请检查存储空间后重试。"
-            return false
         }
+        latestSaveGeneration = generation
+        return true
+    }
+
+    /// Synchronous save through the same serial queue, for
+    /// backup import (a failed write rolls the merge back)
+    /// and for leaving the foreground with a save pending.
+    @discardableResult
+    func flushSave() -> Bool {
+        let s = snapshot()
+        let preserve = preserveBackupOnce
+        preserveBackupOnce = false
+        let result = saveCoordinator.flush(
+            file: file, preserveBackup: preserve,
+            encode: { try JSONEncoder().encode(s) })
+        latestSaveGeneration = result.generation
+        saveDirty = !result.ok
+        saveError = result.ok
+            ? nil
+            : "资料保存失败，请检查存储空间后重试。"
+        return result.ok
     }
     private var likedIDs: Set<String> = []
+    /// First occurrence wins; stored duplicates (older builds
+    /// could collect the same playlist / song twice) collapse
+    /// on load instead of showing twice forever.
+    static func dedupedSongs(_ songs: [Song]) -> [Song] {
+        var seen = Set<String>()
+        return songs.filter { seen.insert($0.id).inserted }
+    }
+    static func dedupedByID<T: Identifiable>(_ items: [T]) -> [T]
+        where T.ID == String {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0.id).inserted }
+    }
     func isLiked(_ song: Song) -> Bool { likedIDs.contains(song.id) }
     func toggleLike(_ song: Song) {
         if isLiked(song) {
             liked.removeAll { $0.id == song.id }; likedIDs.remove(song.id)
             SodaEventStore.shared.record(.trackUnliked, song: song, source: "library")
         } else {
+            liked.removeAll { $0.id == song.id }
             liked.insert(song, at: 0); likedIDs.insert(song.id)
             SodaEventStore.shared.record(.trackLiked, song: song, source: "library")
         }
@@ -178,25 +370,118 @@ final class Library: ObservableObject {
         save()
     }
     func addPlaylist(name: String, songs: [Song]) {
-        playlists.insert(Playlist(name: name, songs: songs), at: 0); save()
+        playlists.insert(Playlist(name: name,
+                                  songs: Self.dedupedSongs(songs)), at: 0)
+        save()
         SodaEventStore.shared.record(.playlistCreated, detail: name, source: "library")
     }
     /// Keep creator / description / creation time from an
     /// imported or collected playlist instead of dropping them.
-    func addPlaylist(_ playlist: Playlist) {
+    /// Returns false when an identical playlist (same name,
+    /// creator and song sequence) is already collected, so
+    /// collecting / importing the same list twice never stacks
+    /// duplicates.
+    @discardableResult
+    func addPlaylist(_ playlist: Playlist) -> Bool {
         var stored = playlist
+        stored.songs = Self.dedupedSongs(stored.songs)
+        if playlists.contains(where: { Self.sameCollection($0, stored) }) {
+            return false
+        }
         stored.id = UUID().uuidString
         stored.importDropped = nil
         playlists.insert(stored, at: 0); save()
         SodaEventStore.shared.record(.playlistCreated, detail: stored.name, source: "library")
+        return true
     }
-    func addToPlaylist(_ id: String, song: Song) {
-        guard let i = playlists.firstIndex(where: { $0.id == id }) else { return }
-        if !playlists[i].songs.contains(where: { $0.id == song.id }) {
-            playlists[i].songs.append(song); save()
-            SodaEventStore.shared.record(.playlistUpdated, song: song,
-                                         detail: playlists[i].name, source: "library")
+
+    private static func sameCollection(_ a: Playlist,
+                                       _ b: Playlist) -> Bool {
+        a.name == b.name && (a.creator ?? "") == (b.creator ?? "")
+            && !a.songs.isEmpty
+            && a.songs.map(\.id) == b.songs.map(\.id)
+    }
+
+    // MARK: - Collected remote playlists / albums
+    //
+    // A collected list keeps a deterministic id derived from
+    // its source, so its detail page can tell "already
+    // collected" from the library itself (not a page-local
+    // flag that resets on reopen) and collecting again
+    // cancels instead of duplicating. Lists collected by
+    // older builds carry a random id; those match by name +
+    // creator + song set and cancel the same way.
+    private static func collectedID(sourceID: String) -> String {
+        "soda-collected:" + sourceID
+    }
+    private func collectedMatches(sourceID: String, name: String,
+                                  creator: String?,
+                                  songs: [Song]) -> [Playlist] {
+        let wanted = Set(songs.map(\.id))
+        return playlists.filter { playlist in
+            if playlist.id == Self.collectedID(sourceID: sourceID) {
+                return true
+            }
+            return playlist.name == name
+                && (playlist.creator ?? "") == (creator ?? "")
+                && !wanted.isEmpty
+                && Set(playlist.songs.map(\.id)) == wanted
         }
+    }
+    func isCollected(sourceID: String, name: String,
+                     creator: String?, songs: [Song]) -> Bool {
+        !collectedMatches(sourceID: sourceID, name: name,
+                          creator: creator, songs: songs).isEmpty
+    }
+    /// Collect when absent, remove every matching copy when
+    /// present. Returns the new collected state.
+    @discardableResult
+    func toggleCollected(sourceID: String, name: String,
+                         creator: String?, description: String?,
+                         createdAt: Int?, songs: [Song]) -> Bool {
+        let matches = collectedMatches(sourceID: sourceID, name: name,
+                                       creator: creator, songs: songs)
+        if !matches.isEmpty {
+            let ids = Set(matches.map(\.id))
+            for match in matches {
+                if let cover = match.coverFile {
+                    try? FileManager.default.removeItem(
+                        at: Self.coverURL(cover))
+                }
+            }
+            playlists.removeAll { ids.contains($0.id) }
+            save()
+            SodaHaptics.light()
+            SodaEventStore.shared.record(.playlistUpdated, detail: name,
+                                         source: "library")
+            return false
+        }
+        var stored = Playlist(name: name,
+                              songs: Self.dedupedSongs(songs),
+                              creator: creator,
+                              description: description,
+                              createdAt: createdAt)
+        stored.id = Self.collectedID(sourceID: sourceID)
+        playlists.insert(stored, at: 0)
+        save()
+        SodaHaptics.light()
+        SodaEventStore.shared.record(.playlistCreated, detail: name,
+                                     source: "library")
+        return true
+    }
+    /// False when the song is already in that playlist, so
+    /// callers can say so instead of silently doing nothing.
+    @discardableResult
+    func addToPlaylist(_ id: String, song: Song) -> Bool {
+        guard let i = playlists.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        guard !playlists[i].songs.contains(where: { $0.id == song.id })
+        else { return false }
+        playlists[i].songs.append(song); save()
+        SodaEventStore.shared.record(.playlistUpdated, song: song,
+                                     detail: playlists[i].name, source: "library")
+        return true
     }
     func deletePlaylist(_ id: String) {
         if let cover = playlists.first(where: { $0.id == id })?.coverFile {
@@ -216,10 +501,12 @@ final class Library: ObservableObject {
             SodaEventStore.shared.record(.artistUnfollowed, detail: artist.name,
                                          source: "library")
         } else {
+            favouriteArtists.removeAll { $0.id == artist.id }
             favouriteArtists.insert(artist, at: 0)
             SodaEventStore.shared.record(.artistFollowed, detail: artist.name,
                                          source: "library")
         }
+        SodaHaptics.light()
         save()
     }
     func isFavouriteAlbum(_ id: String) -> Bool {
@@ -229,8 +516,10 @@ final class Library: ObservableObject {
         if isFavouriteAlbum(album.id) {
             favouriteAlbums.removeAll { $0.id == album.id }
         } else {
+            favouriteAlbums.removeAll { $0.id == album.id }
             favouriteAlbums.insert(album, at: 0)
         }
+        SodaHaptics.light()
         save()
     }
     /// Playlist editing from its detail page. Only playlists the
@@ -712,7 +1001,7 @@ extension Library {
         // the file carries them; older files leave them alone.
         if let incoming = backup.favouriteArtists {
             if strategy == .replaceCollections {
-                favouriteArtists = incoming
+                favouriteArtists = Self.dedupedByID(incoming)
             } else {
                 let known = Set(favouriteArtists.map(\.id))
                 favouriteArtists += incoming.filter { !known.contains($0.id) }
@@ -720,7 +1009,7 @@ extension Library {
         }
         if let incoming = backup.favouriteAlbums {
             if strategy == .replaceCollections {
-                favouriteAlbums = incoming
+                favouriteAlbums = Self.dedupedByID(incoming)
             } else {
                 let known = Set(favouriteAlbums.map(\.id))
                 favouriteAlbums += incoming.filter { !known.contains($0.id) }
@@ -764,7 +1053,7 @@ extension Library {
             SodaRadioHistoryStore.shared.mergeRestored(incoming)
         }
 
-        guard save() else {
+        guard flushSave() else {
             liked = snapshot.liked; likedIDs = snapshot.likedIDs
             playlists = snapshot.playlists; recent = snapshot.recent
             stats = snapshot.stats

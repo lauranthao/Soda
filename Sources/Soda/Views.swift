@@ -9,6 +9,66 @@ import CoreImage
 import PhotosUI
 
 
+/// Non-blocking confirmation for actions that already
+/// succeeded ("已设为下一首播放", "已下载"): a brief capsule
+/// instead of a modal alert the listener must dismiss.
+/// One slot app-wide: a new message replaces the old, the
+/// same message repeated only extends its stay, so rapid
+/// taps never stack or flash a queue of prompts.
+@MainActor
+final class SodaToastCenter: ObservableObject {
+    static let shared = SodaToastCenter()
+    @Published private(set) var text: String?
+    private var generation = 0
+    func show(_ message: String) {
+        generation += 1
+        let current = generation
+        if text != message {
+            withAnimation(.easeOut(duration: 0.22)) { text = message }
+            UIAccessibility.post(notification: .announcement,
+                                 argument: message)
+        }
+        SodaHaptics.light()
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard current == generation else { return }
+            withAnimation(.easeIn(duration: 0.2)) { text = nil }
+        }
+    }
+}
+
+struct SodaToastOverlay: View {
+    @ObservedObject private var center = SodaToastCenter.shared
+    @Environment(\.accessibilityReduceTransparency)
+    private var reduceTransparency
+    var body: some View {
+        if let text = center.text {
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(sodaAccentText)
+                Text(text).lineLimit(2)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(reduceTransparency
+                        ? AnyShapeStyle(Color(uiColor: .secondarySystemBackground))
+                        : AnyShapeStyle(.ultraThinMaterial),
+                        in: Capsule())
+            .overlay(Capsule().strokeBorder(
+                Color.primary.opacity(0.10),
+                lineWidth: SodaElevation.hairline))
+            .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+            .padding(.horizontal, 24)
+            .transition(.move(edge: .bottom)
+                .combined(with: .opacity))
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+        }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject var library: Library
     @EnvironmentObject var player: Player
@@ -22,8 +82,24 @@ struct ContentView: View {
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var showOnboarding = false
-    @State private var deepLink: SodaDeepLink?
+    /// One sheet slot for onboarding and shared links, and
+    /// one alert slot below: separate modifiers on the same
+    /// view silently swallow whichever presentation loses.
+    private enum RootSheet: Identifiable {
+        case onboarding
+        case deepLink(SodaDeepLink)
+        var id: String {
+            switch self {
+            case .onboarding: return "onboarding"
+            case .deepLink(let link): return "link-" + link.id
+            }
+        }
+    }
+    @State private var rootSheet: RootSheet?
+    /// A shared link that arrived while the player cover was
+    /// up; presented when the cover closes instead of being
+    /// dropped under it.
+    @State private var pendingLink: SodaDeepLink?
     @State private var scriptMessage: String?
     @Environment(\.scenePhase) private var scenePhase
     var body: some View {
@@ -76,8 +152,14 @@ struct ContentView: View {
         .fullScreenCover(isPresented: $showPlayer) {
             playerCover
         }
-        .sheet(isPresented: $showOnboarding) { OnboardingView().sodaBottomSheet(.large) }
-        .sheet(item: $deepLink) { link in
+        .overlay(alignment: .bottom) {
+            SodaToastOverlay().padding(.bottom, 132)
+        }
+        .sheet(item: $rootSheet) { sheet in
+            switch sheet {
+            case .onboarding:
+                OnboardingView().sodaBottomSheet(.large)
+            case .deepLink(let link):
             switch link {
             case .artist(let hit):
                 NavigationStack { ArtistView(artist: hit) }.sodaBottomSheet(.large)
@@ -90,6 +172,7 @@ struct ContentView: View {
             case .song:
                 EmptyView()
             }
+            }
         }
         .onOpenURL { url in
             if url.isFileURL {
@@ -99,30 +182,32 @@ struct ContentView: View {
             guard let link = SodaDeepLink.parse(url) else { return }
             openShared(link)
         }
-        .alert("解析脚本", isPresented: Binding(
-            get: { scriptMessage != nil },
-            set: { if !$0 { scriptMessage = nil } })) {
-            Button("好") { scriptMessage = nil }
-        } message: { Text(scriptMessage ?? "") }
         .onChange(of: scenePhase) { phase in
             if phase == .active { checkClipboardShare() }
         }
-        .alert("资料保存", isPresented: Binding(
-            get: { library.saveError != nil },
-            set: { if !$0 { library.saveError = nil } })) {
-            Button("好", role: .cancel) { library.saveError = nil }
-        } message: { Text(library.saveError ?? "") }
-        .alert("播放失败", isPresented: Binding(get: { player.error != nil && !showPlayer }, set: { if !$0 { player.error = nil } })) {
-            Button("一键换线") { player.switchSource() }
-            Button("好", role: .cancel) { player.error = nil }
-        } message: { Text(player.error ?? "") }
+        .onChange(of: showPlayer) { showing in
+            if !showing, let pendingLink {
+                self.pendingLink = nil
+                rootSheet = .deepLink(pendingLink)
+            }
+        }
+        // One alert slot, highest priority first; a lower
+        // alert waits behind it instead of competing with it.
+        .alert(rootAlertTitle, isPresented: Binding(
+            get: { rootAlert != nil },
+            set: { if !$0 { dismissRootAlert() } })) {
+            if rootAlert == .playback {
+                Button("一键换线") { player.switchSource() }
+            }
+            Button("好", role: .cancel) { dismissRootAlert() }
+        } message: { Text(rootAlertMessage) }
         .onAppear {
             // First launch only: an existing library means this is
             // not a new user, never interrupt with the guide.
             if !onboardingDone {
                 if library.liked.isEmpty, library.playlists.isEmpty,
                    library.recent.isEmpty, library.downloads.isEmpty {
-                    showOnboarding = true
+                    rootSheet = .onboarding
                 } else {
                     onboardingDone = true
                 }
@@ -131,6 +216,38 @@ struct ContentView: View {
             if UserDefaults.standard.bool(forKey: "soda.weeklyReport") {
                 library.scheduleWeeklyReport()
             }
+        }
+    }
+
+    private enum RootAlert: Equatable {
+        case script, save, playback
+    }
+    private var rootAlert: RootAlert? {
+        if scriptMessage != nil { return .script }
+        if library.saveError != nil { return .save }
+        if player.error != nil && !showPlayer { return .playback }
+        return nil
+    }
+    private var rootAlertTitle: String {
+        switch rootAlert {
+        case .script: return "解析脚本"
+        case .save: return "资料保存"
+        case .playback, nil: return "播放失败"
+        }
+    }
+    private var rootAlertMessage: String {
+        switch rootAlert {
+        case .script: return scriptMessage ?? ""
+        case .save: return library.saveError ?? ""
+        case .playback, nil: return player.error ?? ""
+        }
+    }
+    private func dismissRootAlert() {
+        switch rootAlert {
+        case .script: scriptMessage = nil
+        case .save: library.saveError = nil
+        case .playback: player.error = nil
+        case nil: break
         }
     }
 
@@ -172,8 +289,10 @@ struct ContentView: View {
         if case .song(let song) = link {
             player.play(song, in: [song], source: "share")
             showPlayer = true
+        } else if showPlayer {
+            pendingLink = link
         } else {
-            deepLink = link
+            rootSheet = .deepLink(link)
         }
     }
 
@@ -266,6 +385,26 @@ final class CoverCache {
     /// to fetch, decode and write that cover once per row.
     private var inFlight: [String: (UUID, Task<UIImage?, Never>)] = [:]
     private let inFlightLock = NSLock()
+    /// Negative cache: a cover URL that just failed (404 size
+    /// variant, dead CDN) is not refetched by every row that
+    /// scrolls past for the next few minutes.
+    private var failures: [String: Date] = [:]
+    private static let failureTTL: TimeInterval = 300
+    private func recentlyFailed(_ key: String) -> Bool {
+        inFlightLock.lock(); defer { inFlightLock.unlock() }
+        guard let at = failures[key] else { return false }
+        if Date().timeIntervalSince(at) > Self.failureTTL {
+            failures.removeValue(forKey: key)
+            return false
+        }
+        return true
+    }
+    private func noteFailure(_ key: String) {
+        inFlightLock.lock()
+        if failures.count > 512 { failures.removeAll() }
+        failures[key] = Date()
+        inFlightLock.unlock()
+    }
     init() {
         cache.countLimit = Self.memoryCountLimit
         cache.totalCostLimit = Self.memoryByteLimit
@@ -302,6 +441,7 @@ final class CoverCache {
         // Embedded local covers live as files in the sandbox.
         if let raw, raw.hasPrefix("/") {
             if let hit = cache.object(forKey: raw as NSString) { return hit }
+            if recentlyFailed(raw) { return nil }
             // Stored absolute paths die with the old container;
             // the file itself lives on under Documents/local-covers.
             let docs = FileManager.default.urls(
@@ -313,6 +453,7 @@ final class CoverCache {
                 UIImage(contentsOfFile: path).map(Self.downsampled)
             }.value
             if let loaded { store(loaded, for: raw as NSString) }
+            else { noteFailure(raw) }
             return loaded
         }
         guard let url = Self.normalized(raw, large: large) else { return nil }
@@ -342,6 +483,7 @@ final class CoverCache {
     private func fetch(_ url: URL) async -> UIImage? {
         let key = url.absoluteString as NSString
         if let hit = cache.object(forKey: key) { return hit }
+        if recentlyFailed(key as String) { return nil }
         inFlightLock.lock()
         if let running = inFlight[key as String] {
             inFlightLock.unlock()
@@ -352,6 +494,7 @@ final class CoverCache {
         inFlight[key as String] = (token, task)
         inFlightLock.unlock()
         let image = await task.value
+        if image == nil { noteFailure(key as String) }
         inFlightLock.lock()
         if inFlight[key as String]?.0 == token {
             inFlight.removeValue(forKey: key as String)
@@ -473,6 +616,100 @@ struct CoverImage: View {
     }
 }
 
+/// Cover artwork pre-blurred once per cover and cached as a
+/// small bitmap. A live `.blur(radius: 60...80)` over a
+/// full-screen image re-runs the gaussian on every composite
+/// (scroll, drag, backdrop drift); a 96px pre-blurred bitmap
+/// stretched to fill looks the same and costs one draw.
+final class BlurredCoverCache {
+    static let shared = BlurredCoverCache()
+    private let cache = NSCache<NSString, UIImage>()
+    private let context = CIContext(options: [.useSoftwareRenderer: false])
+    private var failures: [String: Date] = [:]
+    init() { cache.countLimit = 24 }
+    func peek(_ cover: String?) -> UIImage? {
+        guard let cover, !cover.isEmpty else { return nil }
+        return cache.object(forKey: cover as NSString)
+    }
+    func blurred(for cover: String?) async -> UIImage? {
+        guard let cover, !cover.isEmpty else { return nil }
+        if let hit = peek(cover) { return hit }
+        if let at = failures[cover],
+           Date().timeIntervalSince(at) < 300 { return nil }
+        guard let source = await CoverCache.shared.image(for: cover),
+              let cg = source.cgImage else { return nil }
+        let context = self.context
+        let result = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let ci = CIImage(cgImage: cg)
+            let extent = ci.extent
+            guard extent.width > 0, extent.height > 0 else { return nil }
+            // Shrink first: at 96px the blur is nearly free and
+            // the upscale hides any pixelation.
+            let scale = 96 / max(extent.width, extent.height)
+            let small = ci.transformed(by: CGAffineTransform(
+                scaleX: scale, y: scale))
+            // Desaturate and darken while we are here: the
+            // backdrop sits under white controls, and a vivid
+            // cover at full saturation fought them.
+            guard let blur = CIFilter(
+                name: "CIGaussianBlur",
+                parameters: [kCIInputImageKey: small.clampedToExtent(),
+                             kCIInputRadiusKey: 14]),
+                  let blurred = blur.outputImage,
+                  let tone = CIFilter(
+                    name: "CIColorControls",
+                    parameters: [kCIInputImageKey: blurred,
+                                 kCIInputSaturationKey: 0.68,
+                                 kCIInputBrightnessKey: -0.06,
+                                 kCIInputContrastKey: 0.96]),
+                  let output = tone.outputImage?
+                    .cropped(to: small.extent),
+                  let rendered = context.createCGImage(
+                    output, from: small.extent) else { return nil }
+            return UIImage(cgImage: rendered)
+        }.value
+        if let result {
+            cache.setObject(result, forKey: cover as NSString)
+        } else {
+            if failures.count > 256 { failures.removeAll() }
+            failures[cover] = Date()
+        }
+        return result
+    }
+}
+
+struct BlurredCoverImage: View {
+    let cover: String?
+    @State private var image: UIImage?
+    init(cover: String?) {
+        self.cover = cover
+        _image = State(initialValue: BlurredCoverCache.shared.peek(cover))
+    }
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                LinearGradient(
+                    colors: [sodaDeep.opacity(0.55),
+                             Color.black.opacity(0.75)],
+                    startPoint: .top, endPoint: .bottom)
+            }
+        }
+        .task(id: cover ?? "") {
+            if let seeded = BlurredCoverCache.shared.peek(cover) {
+                image = seeded
+            } else if image != nil {
+                image = nil
+            }
+            let loaded = await BlurredCoverCache.shared
+                .blurred(for: cover)
+            if !Task.isCancelled, let loaded { image = loaded }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 private struct PlayerTransitionSource: ViewModifier {
     var transition: Namespace.ID?
     @ViewBuilder
@@ -586,16 +823,22 @@ struct SongRow: View {
     private var rowMenuItems: some View {
         Button {
             if player.current?.id == song.id {
-                message = "正在播放这首"
+                SodaToastCenter.shared.show("正在播放这首")
             } else {
-                player.playNext(song); message = "已设为下一首播放"
+                player.playNext(song)
+                SodaToastCenter.shared.show("已设为下一首播放")
             }
         } label: {
             Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
         }
         Button { library.toggleLike(song) } label: { Label(library.isLiked(song) ? "取消喜欢" : "我喜欢", systemImage: "heart") }
         ForEach(library.playlists) { playlist in
-            Button { library.addToPlaylist(playlist.id, song: song) } label: {
+            Button {
+                let added = library.addToPlaylist(playlist.id, song: song)
+                SodaToastCenter.shared.show(added
+                    ? "已加入「\(playlist.name)」"
+                    : "「\(playlist.name)」里已经有这首了")
+            } label: {
                 Label("加入「\(playlist.name)」", systemImage: "plus")
             }
         }
@@ -631,7 +874,10 @@ struct SongRow: View {
         if song.localFile == nil {
             Button {
                 Task {
-                    do { library.addDownload(try await player.download(song)); message = "已下载" }
+                    do {
+                        library.addDownload(try await player.download(song))
+                        SodaToastCenter.shared.show("已下载")
+                    }
                     catch { message = sodaHumanMessage(error, fallback: "下载失败，检查网络后重试。") }
                 }
             } label: { Label("下载", systemImage: "arrow.down.circle") }
@@ -712,7 +958,9 @@ struct SongRow: View {
         .contextMenu {
             rowMenuItems
         }
-        .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+        .alert("提示", isPresented: Binding(
+            get: { message != nil && rowSheet == nil },
+            set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
         } message: { Text(message ?? "") }
         .sheet(item: $rowSheet) { sheet in

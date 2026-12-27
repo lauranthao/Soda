@@ -125,12 +125,12 @@ private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.tintColor = .white
-        picker.activeTintColor = UIColor(sodaColor)
+        picker.activeTintColor = UIColor(sodaLight)
         return picker
     }
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
         uiView.tintColor = .white
-        uiView.activeTintColor = UIColor(sodaColor)
+        uiView.activeTintColor = UIColor(sodaLight)
     }
 }
 
@@ -152,6 +152,7 @@ private struct AppleSliderRail: View {
     var trackHeight: CGFloat = AppleSliderStyle.trackHeight
     var thumbDiameter: CGFloat = AppleSliderStyle.draggingThumbDiameter
     var showsThumb = false
+    var isDragging = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -160,16 +161,26 @@ private struct AppleSliderRail: View {
             let filledLength = length * value
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(trackColor)
-                    .frame(width: length, height: trackHeight)
+                    .fill(isDragging
+                          ? Color.white.opacity(0.42) : trackColor)
+                    .frame(width: length,
+                           height: isDragging
+                               ? trackHeight + 2 : trackHeight)
                 Capsule()
                     .fill(
                         LinearGradient(
-                            colors: [fillColor, fillColor.opacity(0.82)],
+                            colors: [fillColor,
+                                     fillColor.opacity(
+                                        isDragging ? 1 : 0.82)],
                             startPoint: .leading, endPoint: .trailing)
                     )
-                    .frame(width: filledLength, height: trackHeight)
+                    .frame(width: filledLength,
+                           height: isDragging
+                               ? trackHeight + 2 : trackHeight)
                     .opacity(value > 0 ? 1 : 0)
+                    .shadow(color: .white.opacity(
+                                isDragging ? 0.45 : 0),
+                            radius: isDragging ? 8 : 0)
                 Circle()
                     .fill(.white)
                     .frame(width: thumbDiameter, height: thumbDiameter)
@@ -178,13 +189,21 @@ private struct AppleSliderRail: View {
                                        startPoint: .top, endPoint: .bottom),
                         lineWidth: 0.5))
                     .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: thumbDiameter)
-                    .shadow(color: .black.opacity(AppleSliderStyle.thumbShadowOpacity),
-                            radius: AppleSliderStyle.thumbShadowRadius,
+                    .shadow(color: isDragging
+                                ? .white.opacity(0.55)
+                                : .black.opacity(
+                                    AppleSliderStyle.thumbShadowOpacity),
+                            radius: isDragging
+                                ? 10
+                                : AppleSliderStyle.thumbShadowRadius,
                             y: AppleSliderStyle.thumbShadowOffset)
                     .offset(x: filledLength - thumbDiameter / 2)
                     .opacity(showsThumb ? 1 : 0)
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
+            .animation(SodaMotion.animation(
+                reduceMotion: reduceMotion, kind: .standard),
+                value: isDragging)
         }
         .accessibilityHidden(true)
     }
@@ -213,7 +232,8 @@ private struct AppleSlider: View {
                 trackHeight: trackHeight,
                 thumbDiameter: isDragging ? AppleSliderStyle.draggingThumbDiameter
                     : AppleSliderStyle.hoveringThumbDiameter,
-                showsThumb: alwaysShowThumb || isDragging || isHovering
+                showsThumb: alwaysShowThumb || isDragging || isHovering,
+                isDragging: isDragging
             )
             .contentShape(Rectangle())
             .gesture(
@@ -539,6 +559,7 @@ private struct MarqueeSongTitle: View {
 // the whole player page, which broke the top-bar menu in the
 // vinyl and turntable styles (items would not respond).
 struct DiscSpin<Content: View>: View {
+    @Environment(\.scenePhase) private var scenePhase
     let spinning: Bool
     @ViewBuilder var content: () -> Content
     // Phase is kept across pause/resume: the record stops where
@@ -558,8 +579,13 @@ struct DiscSpin<Content: View>: View {
     var body: some View {
         // 30 fps is plenty for a slow record turn and halves
         // the redraw work of the spinning styles.
+        // Paused, and in the background even while audio
+        // plays on: no 30 fps redraw nobody can see. The
+        // angle is clock-derived, so resuming lands where a
+        // real deck would be.
         TimelineView(.animation(minimumInterval: 1.0 / 30.0,
-                                paused: !spinning)) { timeline in
+                                paused: !spinning
+                                    || scenePhase != .active)) { timeline in
             content()
                 .rotationEffect(.degrees(angle(at: timeline.date)))
         }
@@ -583,6 +609,7 @@ final class CoverColourCache {
     static let shared = CoverColourCache()
     private let cache = NSCache<NSString, UIColor>()
     private let context = CIContext(options: [.useSoftwareRenderer: false])
+    private var failures: [String: Date] = [:]
 
     func cached(_ key: String) -> Color? {
         cache.object(forKey: key as NSString).map { Color($0) }
@@ -596,8 +623,14 @@ final class CoverColourCache {
 
     private func colour(key: String, cover: String?) async -> Color? {
         if let hit = cached(key) { return hit }
+        if let at = failures[key],
+           Date().timeIntervalSince(at) < 300 { return nil }
         guard let image = await CoverCache.shared.image(for: cover),
-              let cg = image.cgImage else { return nil }
+              let cg = image.cgImage else {
+            if failures.count > 256 { failures.removeAll() }
+            failures[key] = Date()
+            return nil
+        }
         let context = self.context
         let colour = await Task.detached(priority: .userInitiated) { () -> UIColor? in
             let ci = CIImage(cgImage: cg)
@@ -614,7 +647,12 @@ final class CoverColourCache {
                            green: CGFloat(pixel[1]) / 255,
                            blue: CGFloat(pixel[2]) / 255, alpha: 1)
         }.value
-        if let colour { cache.setObject(colour, forKey: key as NSString) }
+        if let colour {
+            cache.setObject(colour, forKey: key as NSString)
+        } else {
+            if failures.count > 256 { failures.removeAll() }
+            failures[key] = Date()
+        }
         return colour.map { Color($0) }
     }
 }
@@ -625,6 +663,7 @@ struct PlayerView: View {
     @Environment(\.dismiss) var dismiss
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.accessibilityReduceTransparency) var reduceTransparency
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     // Apple-mode structure: one page, three panels
     // (lyrics / queue / comments) behind the controls. The artwork
@@ -659,16 +698,44 @@ struct PlayerView: View {
     @State private var dismissOffset: CGFloat = 0
     @State private var dismissOffsetX: CGFloat = 0
     @State private var breathScale: CGFloat = 1
-    @State private var artistHit: ArtistHit?
-    @State private var showPoster = false
-    @State private var showSongInfo = false
-    @State private var showRingtone = false
+    /// One sheet slot and one alert slot for the whole
+    /// player: poster / ringtone / artist sheets and the
+    /// error / message / song-info / clear-queue alerts used
+    /// to be separate modifiers competing on one view.
+    private enum PlayerSheet: Identifiable {
+        case poster, ringtone
+        case artist(ArtistHit)
+        var id: String {
+            switch self {
+            case .poster: return "poster"
+            case .ringtone: return "ringtone"
+            case .artist(let hit): return "artist-" + hit.id
+            }
+        }
+    }
+    private enum PlayerAlert: Identifiable {
+        case error
+        case message(String)
+        case songInfo
+        case clearQueue
+        var id: String {
+            switch self {
+            case .error: return "error"
+            case .message(let text): return "message-" + text
+            case .songInfo: return "songInfo"
+            case .clearQueue: return "clearQueue"
+            }
+        }
+    }
+    @State private var playerSheet: PlayerSheet?
+    @State private var playerAlert: PlayerAlert?
+    /// One queued alert behind the visible one, so a failure
+    /// arriving while a message is up is shown next instead
+    /// of being swallowed.
+    @State private var pendingAlert: PlayerAlert?
     @State private var editingQueue = false
-    @State private var showClearQueueConfirm = false
-    @State private var queueMessage: String?
     @State private var resolvingArtist = false
     @State private var artistResolveTask: Task<Void, Never>?
-    @State private var artistMessage: String?
     @State private var comments: [SongComment] = []
     @State private var commentsLoading = false
     @ObservedObject private var themeStore = ThemeStore.shared
@@ -687,6 +754,33 @@ struct PlayerView: View {
     @State private var knobStartLevel: Float?
     @Environment(\.scenePhase) private var scenePhase
     private var playerStyle: PlayerStyle { PlayerStyle(rawValue: playerStyleRaw) ?? .classic }
+
+    /// A local file has no handle the recipient can resolve;
+    /// sharing it produced a code that opened nothing on the
+    /// other phone, so every share entry hides for it (the
+    /// song-row menu already did; the player styles did not).
+    private func canShare(_ song: Song) -> Bool {
+        song.platform != .local && song.localFile == nil
+    }
+    private func presentSheet(_ sheet: PlayerSheet) {
+        guard immersiveCover == nil else { return }
+        playerSheet = sheet
+    }
+    private func presentAlert(_ alert: PlayerAlert) {
+        if playerAlert == nil {
+            playerAlert = alert
+        } else if pendingAlert == nil {
+            pendingAlert = alert
+        }
+    }
+    private func dismissAlert() {
+        if case .error = playerAlert { player.error = nil }
+        playerAlert = pendingAlert
+        pendingAlert = nil
+        if playerAlert == nil, player.error != nil {
+            playerAlert = .error
+        }
+    }
 
     /// Full title / artist / album for the long-press title
     /// sheet; the row itself truncates to one line.
@@ -736,12 +830,12 @@ struct PlayerView: View {
                     styled: playerStyle != .classic)
                 if let song = player.current {
                     page(song, size: geo.size, metrics: metrics)
-                        // Style switches cross-fade the whole
-                        // page instead of snapping between the
-                        // classic and styled trees.
-                        .id(playerStyle)
-                        .transition(.opacity.combined(
-                            with: .scale(scale: 0.985)))
+                        // No .id(playerStyle): rebuilding the
+                        // whole tree on a style switch reset
+                        // the lyrics scroll position (the page
+                        // jumped) and re-ran every backdrop.
+                        // Styled pages share one tree, so the
+                        // panel and its scroll survive.
                         .offset(x: geo.safeAreaInsets.leading,
                                 y: geo.safeAreaInsets.top)
                 } else {
@@ -804,6 +898,9 @@ struct PlayerView: View {
         // whatever the theme's own text colour is.
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
+        .overlay(alignment: .top) {
+            SodaToastOverlay().padding(.top, 54)
+        }
         // A single presentation slot avoids competing full-screen
         // covers on the same player view (Home uses the same pattern).
         .fullScreenCover(item: $immersiveCover) { destination in
@@ -814,63 +911,66 @@ struct PlayerView: View {
                     .environmentObject(library)
             }
         }
-        .sheet(isPresented: $showPoster) {
-            LyricPosterView().environmentObject(player)
-                .sodaBottomSheet(.large)
-        }
-        .sheet(isPresented: $showRingtone) {
-            RingtoneView().environmentObject(player).environmentObject(library)
-                .sodaBottomSheet(.large)
-        }
-        .sheet(item: $artistHit) { artist in
-            // The player forces white text on dark; the artist
-            // page is a themed page, so re-apply the theme or
-            // song titles render white on the light background.
-            ThemedRoot {
-            NavigationStack {
-                ArtistView(artist: artist)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("关闭") { artistHit = nil }
-                        }
+        .sheet(item: $playerSheet) { sheet in
+            switch sheet {
+            case .poster:
+                LyricPosterView().environmentObject(player)
+                    .sodaBottomSheet(.large)
+            case .ringtone:
+                RingtoneView().environmentObject(player)
+                    .environmentObject(library)
+                    .sodaBottomSheet(.large)
+            case .artist(let artist):
+                // The player forces white text on dark; the
+                // artist page is a themed page, so re-apply
+                // the theme or song titles render white on
+                // the light background.
+                ThemedRoot {
+                    NavigationStack {
+                        ArtistView(artist: artist)
+                            .toolbar {
+                                ToolbarItem(
+                                    placement: .cancellationAction) {
+                                    Button("关闭") {
+                                        playerSheet = nil
+                                    }
+                                }
+                            }
                     }
+                }
+                .environmentObject(player)
+                .environmentObject(library)
+                .sodaBottomSheet(.large)
             }
-            }
-            .environmentObject(player)
-            .environmentObject(library)
-            .sodaBottomSheet(.large)
         }
         // Playback failures surface on the player page itself;
         // the root alert sits under this full-screen cover.
-        .alert("播放失败", isPresented: Binding(get: { player.error != nil },
-                                              set: { if !$0 { player.error = nil } })) {
-            Button("一键换线") { player.switchSource() }
-            Button("好", role: .cancel) { player.error = nil }
-        } message: { Text(player.error ?? "") }
-        .alert("提示", isPresented: Binding(get: { artistMessage != nil },
-                                           set: { if !$0 { artistMessage = nil } })) {
-            Button("好") { artistMessage = nil }
-        } message: { Text(artistMessage ?? "") }
-        .alert("提示", isPresented: Binding(get: { queueMessage != nil },
-                                           set: { if !$0 { queueMessage = nil } })) {
-            Button("好") { queueMessage = nil }
-        } message: { Text(queueMessage ?? "") }
-        .alert("歌曲信息", isPresented: $showSongInfo) {
-            Button("复制") {
-                UIPasteboard.general.string = songInfoText
+        .alert(playerAlertTitle, isPresented: Binding(
+            get: { playerAlert != nil },
+            set: { if !$0 { dismissAlert() } })) {
+            switch playerAlert {
+            case .error:
+                Button("一键换线") { player.switchSource() }
+                Button("好", role: .cancel) {}
+            case .clearQueue:
+                Button("清空队列", role: .destructive) {
+                    player.clearQueue()
+                    editingQueue = false
+                }
+                Button("取消", role: .cancel) {}
+            case .songInfo:
+                Button("复制") {
+                    UIPasteboard.general.string = songInfoText
+                }
+                Button("好", role: .cancel) {}
+            default:
+                Button("好") {}
             }
-            Button("好", role: .cancel) {}
-        } message: { Text(songInfoText) }
-        .confirmationDialog("清空播放队列？",
-                            isPresented: $showClearQueueConfirm,
-                            titleVisibility: .visible) {
-            Button("清空队列", role: .destructive) {
-                player.clearQueue()
-                editingQueue = false
-            }
-            Button("取消", role: .cancel) {}
         } message: {
-            Text("正在播放的这首会保留，其他歌曲会从队列移除。")
+            Text(playerAlertMessage)
+        }
+        .onChange(of: player.error) { error in
+            if error != nil { presentAlert(.error) }
         }
         .onDisappear {
             artistResolveTask?.cancel()
@@ -902,6 +1002,25 @@ struct PlayerView: View {
             withAnimation(smoothAnim(0.34)) {
                 controlsCollapsed = true
             }
+        }
+    }
+
+    private var playerAlertTitle: String {
+        switch playerAlert {
+        case .error: return "播放失败"
+        case .songInfo: return "歌曲信息"
+        case .clearQueue: return "清空播放队列？"
+        default: return "提示"
+        }
+    }
+    private var playerAlertMessage: String {
+        switch playerAlert {
+        case .error: return player.error ?? ""
+        case .message(let text): return text
+        case .songInfo: return songInfoText
+        case .clearQueue:
+            return "正在播放的这首会保留，其他歌曲会从队列移除。"
+        case nil: return ""
         }
     }
 
@@ -953,6 +1072,26 @@ struct PlayerView: View {
                 .frame(width: size.width, height: size.height)
             coverBackdrop(size: size)
             backdropFlowLight(size: size)
+            // Cover-colour halo behind the artwork: brighter
+            // while playing, settling when paused. One radial
+            // gradient, animated only on state changes.
+            Ellipse()
+                .fill(RadialGradient(
+                    colors: [(coverBackdropColour
+                              ?? backdropPrimary)
+                                .opacity(player.isPlaying
+                                         ? 0.38 : 0.18),
+                             Color.clear],
+                    center: .center, startRadius: 0,
+                    endRadius: size.width * 0.55))
+                .frame(width: size.width * 1.05,
+                       height: size.height * 0.52)
+                .position(x: size.width / 2,
+                          y: size.height * 0.36)
+                .allowsHitTesting(false)
+                .animation(reduceMotion ? nil
+                           : .easeInOut(duration: 0.6),
+                           value: player.isPlaying)
             LinearGradient(
                 stops: [
                     .init(color: .black.opacity(0.18), location: 0),
@@ -989,10 +1128,12 @@ struct PlayerView: View {
     private func coverBackdrop(size: CGSize) -> some View {
         if let song = player.current {
             ZStack {
-                CoverImage(cover: song.cover, large: true)
+                // Pre-blurred cached bitmap, not a live
+                // full-screen gaussian re-run on every
+                // composite while the backdrop drifts.
+                BlurredCoverImage(cover: song.cover)
                     .frame(width: size.width, height: size.height)
                     .clipped()
-                    .blur(radius: 80)
                     .opacity(0.55)
                     .scaleEffect(1.3)
                 LinearGradient(
@@ -1011,8 +1152,10 @@ struct PlayerView: View {
     }
 
     private var backdropShouldDrift: Bool {
+        // Paused means still: the drift kept compositing the
+        // blurred backdrop forever behind a paused player.
         !reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled
-            && scenePhase == .active
+            && scenePhase == .active && player.isPlaying
     }
 
     private func backdropFlowLight(size: CGSize) -> some View {
@@ -1045,6 +1188,7 @@ struct PlayerView: View {
         .onAppear { backdropDrift = backdropShouldDrift }
         .onChange(of: scenePhase) { _ in backdropDrift = backdropShouldDrift }
         .onChange(of: reduceMotion) { _ in backdropDrift = backdropShouldDrift }
+        .onChange(of: player.isPlaying) { _ in backdropDrift = backdropShouldDrift }
         .animation(backdropDrift && !reduceMotion
                    ? .easeInOut(duration: 14)
                        .repeatForever(autoreverses: true)
@@ -1308,25 +1452,47 @@ struct PlayerView: View {
         }
     }
 
+    /// Semantic-size font in the panel's design (serif for
+    /// the poster / turntable / vinyl sheets), so queue and
+    /// comments read in the chosen style instead of falling
+    /// back to the classic face. Reading dynamicTypeSize in
+    /// the body keeps preferredFont sizes current.
+    private func panelFont(_ style: UIFont.TextStyle,
+                           weight: Font.Weight = .regular,
+                           serif: Bool) -> Font {
+        _ = dynamicTypeSize
+        return .system(
+            size: UIFont.preferredFont(forTextStyle: style).pointSize,
+            weight: weight, design: serif ? .serif : .default)
+    }
+
     @ViewBuilder
     private func panelContent(_ song: Song, metrics: AppleControlMetrics) -> some View {
+        // Classic portrait is unchanged (white ink, theme
+        // accent). In landscape every style shares this
+        // layout, so the panels take the style's ink /
+        // accent / serif / lyric presentation with them
+        // instead of collapsing to classic.
+        let ink = playerStyle == .classic ? Color.white : styledInk
+        let accent = playerStyle == .classic ? sodaLight : styledAccent
         switch panel {
         case .lyrics:
             if player.lyrics.isInstrumental {
                 VStack(spacing: 12) {
                     Image(systemName: "music.quarternote.3")
                         .font(.system(size: 24, weight: .light))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(ink.opacity(0.8))
                         .frame(width: 56, height: 56)
                         .background(onDarkGlassFill, in: Circle())
                         .overlay(Circle().strokeBorder(glassRim, lineWidth: 0.5))
                     Text("纯音乐，请欣赏")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.white.opacity(0.72))
+                        .font(panelFont(.subheadline, serif: styledSerif))
+                        .foregroundStyle(ink.opacity(0.72))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !player.lyrics.isEmpty {
                 LyricsView(presentation: playerStyle.lyricsPresentation, bottomOverlayHeight: controlsCollapsed ? 0 : metrics.controlsHeight,
+                           tint: ink, serif: styledSerif,
                            onTapBlank: { toggleControlsFromLyrics() },
                            onSeek: { registerControlsActivity() },
                            onControlsVisibility: { visible in
@@ -1340,15 +1506,16 @@ struct PlayerView: View {
                            })
                     .id(song.id)
             } else if player.lyricsLoading {
-                ProgressView().controlSize(.small).tint(.white)
+                ProgressView().controlSize(.small).tint(ink)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if player.lyrics.loadFailed {
                 VStack(spacing: 12) {
                     Text("歌词加载失败")
-                        .foregroundStyle(.white.opacity(0.7))
+                        .font(panelFont(.body, serif: styledSerif))
+                        .foregroundStyle(ink.opacity(0.7))
                     Button("重试") { player.retryLyrics() }
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(ink)
                         .padding(.horizontal, 20).padding(.vertical, 9)
                         .background(onDarkGlassFill, in: Capsule())
                         .overlay(Capsule().strokeBorder(glassRim,
@@ -1357,33 +1524,39 @@ struct PlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Text("暂无歌词")
-                    .foregroundStyle(.white.opacity(0.68))
+                    .font(panelFont(.body, serif: styledSerif))
+                    .foregroundStyle(ink.opacity(0.68))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .queue:
-            queuePanel(accent: sodaColor)
+            queuePanel(accent: accent, ink: ink, serif: styledSerif)
         case .comments:
-            commentsPanel(song)
+            commentsPanel(song, ink: ink, accent: accent,
+                          serif: styledSerif)
         }
     }
 
-    private func queuePanel(accent: Color) -> some View {
+    private func queuePanel(accent: Color, ink: Color = .white,
+                            serif: Bool = false) -> some View {
         // Header stays fixed; only the rows scroll. The editing
         // List must not nest inside a ScrollView: nested scrolling
         // broke row dragging and deletion gestures.
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 8) {
                 queueModeButton(icon: "arrow.right", label: "顺序播放",
-                                active: !player.shuffle && !player.repeatOne) {
+                                active: !player.shuffle && !player.repeatOne,
+                                ink: ink, serif: serif) {
                     player.shuffle = false; player.repeatOne = false
                 }
                 queueModeButton(icon: "shuffle", label: "随机播放",
-                                active: player.shuffle) {
+                                active: player.shuffle,
+                                ink: ink, serif: serif) {
                     player.shuffle.toggle()
                     if player.shuffle { player.repeatOne = false }
                 }
                 queueModeButton(icon: "repeat.1", label: "单曲循环",
-                                active: player.repeatOne) {
+                                active: player.repeatOne,
+                                ink: ink, serif: serif) {
                     player.repeatOne.toggle()
                     if player.repeatOne { player.shuffle = false }
                 }
@@ -1393,25 +1566,27 @@ struct PlayerView: View {
                 Toggle("AutoMix", isOn: $player.autoMix)
                     .toggleStyle(.switch)
                     .tint(accent)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.8))
+                    .font(panelFont(.caption, serif: serif))
+                    .foregroundStyle(ink.opacity(0.8))
                 Spacer()
             }
             HStack {
                 Text(player.queue.isEmpty ? "继续播放"
                      : "继续播放 · \(player.queue.count) 首")
-                    .font(.title3.bold()).tracking(-0.4)
-                    .foregroundStyle(.white)
+                    .font(panelFont(.title3, weight: .bold, serif: serif))
+                    .tracking(-0.4)
+                    .foregroundStyle(ink)
                 Spacer()
                 if player.queue.count > 1 {
-                    Button("清空队列") { showClearQueueConfirm = true }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
+                    Button("清空队列") { presentAlert(.clearQueue) }
+                        .font(panelFont(.caption, weight: .semibold, serif: serif))
+                        .foregroundStyle(ink.opacity(0.85))
                         .frame(minHeight: SodaLayout.touchTarget)
                         .contentShape(Rectangle())
                 }
                 Button(editingQueue ? "完成" : "编辑队列") { editingQueue.toggle() }
-                    .font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
+                    .font(panelFont(.caption, weight: .semibold, serif: serif))
+                    .foregroundStyle(ink.opacity(0.85))
                     .frame(minHeight: SodaLayout.touchTarget)
                     .contentShape(Rectangle())
             }
@@ -1422,7 +1597,7 @@ struct PlayerView: View {
                     // those rows collide.
                     ForEach(Array(player.queue.enumerated()),
                             id: \.offset) { _, song in
-                        queueRow(song, accent: accent)
+                        queueRow(song, accent: accent, ink: ink, serif: serif)
                     }
                     .onMove { player.moveQueue(from: $0, to: $1) }
                     .onDelete { offsets in
@@ -1432,7 +1607,7 @@ struct PlayerView: View {
                             player.queue.indices.contains($0)
                                 && player.queue[$0].id == player.current?.id
                         }) {
-                            queueMessage = "正在播放的歌曲不能从队列删除，先切到下一首再删。"
+                            presentAlert(.message("正在播放的歌曲不能从队列删除，先切到下一首再删。"))
                         }
                         player.removeFromQueue(at: offsets)
                     }
@@ -1451,7 +1626,7 @@ struct PlayerView: View {
                 List {
                     ForEach(Array(player.queue.enumerated()),
                             id: \.offset) { index, song in
-                        queueRow(song, accent: accent)
+                        queueRow(song, accent: accent, ink: ink, serif: serif)
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
@@ -1459,7 +1634,7 @@ struct PlayerView: View {
                                           allowsFullSwipe: false) {
                                 Button(role: .destructive) {
                                     if song.id == player.current?.id {
-                                        queueMessage = "正在播放的歌曲不能从队列删除，先切到下一首再删。"
+                                        presentAlert(.message("正在播放的歌曲不能从队列删除，先切到下一首再删。"))
                                     }
                                     player.removeFromQueue(
                                         at: IndexSet([index]))
@@ -1486,14 +1661,15 @@ struct PlayerView: View {
     }
 
     private func queueModeButton(icon: String, label: String, active: Bool,
+                                 ink: Color = .white, serif: Bool = false,
                                  action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(label, systemImage: icon)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(active ? Color.black.opacity(0.85) : .white.opacity(0.8))
+                .font(panelFont(.caption, weight: .semibold, serif: serif))
+                .foregroundStyle(active ? Color.black.opacity(0.85) : ink.opacity(0.8))
                 .padding(.horizontal, 14)
                 .frame(minHeight: SodaLayout.touchTarget)
-                .background(active ? AnyShapeStyle(Color.white.opacity(0.85))
+                .background(active ? AnyShapeStyle(ink.opacity(0.85))
                                    : AnyShapeStyle(onDarkGlassFill),
                             in: Capsule())
                 .overlay(Capsule().strokeBorder(glassRim, lineWidth: 0.5))
@@ -1504,7 +1680,9 @@ struct PlayerView: View {
         .accessibilityValue(active ? "已开启" : "")
     }
 
-    private func queueRow(_ song: Song, accent: Color) -> some View {
+    private func queueRow(_ song: Song, accent: Color,
+                          ink: Color = .white,
+                          serif: Bool = false) -> some View {
         let isCurrent = player.current?.id == song.id
         return Button {
             // While editing, a tap is for dragging/deleting, not
@@ -1519,12 +1697,12 @@ struct PlayerView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(song.name)
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(isCurrent ? accent : .white)
+                        .font(panelFont(.body, weight: .semibold, serif: serif))
+                        .foregroundStyle(isCurrent ? accent : ink)
                         .lineLimit(1)
                     Text(song.artist)
-                        .font(.footnote)
-                        .foregroundStyle(.white.opacity(0.72))
+                        .font(panelFont(.footnote, serif: serif))
+                        .foregroundStyle(ink.opacity(0.72))
                         .lineLimit(1)
                 }
                 Spacer()
@@ -1535,7 +1713,7 @@ struct PlayerView: View {
                 }
                 Text(song.durationText)
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.65))
+                    .foregroundStyle(ink.opacity(0.65))
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
@@ -1552,22 +1730,24 @@ struct PlayerView: View {
         .buttonStyle(PlayerPressButtonStyle())
     }
 
-    private func commentsPanel(_ song: Song) -> some View {
+    private func commentsPanel(_ song: Song, ink: Color = .white,
+                               accent: Color = .white,
+                               serif: Bool = false) -> some View {
         Group {
             if commentsLoading {
-                ProgressView().tint(.white)
+                ProgressView().tint(ink)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if comments.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "text.bubble")
                         .font(.system(size: 24, weight: .light))
-                        .foregroundStyle(.white.opacity(0.8))
+                        .foregroundStyle(ink.opacity(0.8))
                         .frame(width: 56, height: 56)
                         .background(onDarkGlassFill, in: Circle())
                         .overlay(Circle().strokeBorder(glassRim, lineWidth: 0.5))
                     Text("暂无评论")
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.68))
+                        .font(panelFont(.subheadline, serif: serif))
+                        .foregroundStyle(ink.opacity(0.68))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -1581,20 +1761,20 @@ struct PlayerView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack {
                                         Text(comment.nickname)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.white)
+                                            .font(panelFont(.subheadline, weight: .semibold, serif: serif))
+                                            .foregroundStyle(ink)
                                             .lineLimit(1)
                                         Spacer()
                                         Label("\(comment.liked)", systemImage: "hand.thumbsup")
                                             .font(.caption)
-                                            .foregroundStyle(.white.opacity(0.72))
+                                            .foregroundStyle(accent.opacity(0.85))
                                     }
                                     Text(comment.content)
-                                        .font(.body)
-                                        .foregroundStyle(.white.opacity(0.9))
+                                        .font(panelFont(.body, serif: serif))
+                                        .foregroundStyle(ink.opacity(0.9))
                                     Text(comment.timeText)
-                                        .font(.caption)
-                                        .foregroundStyle(.white.opacity(0.65))
+                                        .font(panelFont(.caption, serif: serif))
+                                        .foregroundStyle(ink.opacity(0.65))
                                 }
                             }
                         }
@@ -1718,7 +1898,12 @@ struct PlayerView: View {
     }
 
     private func breathe() async {
-        breathScale = 1
+        // Cancelling the task does not cancel a repeatForever
+        // animation already attached to the state; reset it
+        // without animation so a paused cover truly stops.
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { breathScale = 1 }
         guard player.isPlaying, player.dynamicCover, !reduceMotion else { return }
         await Task.yield()
         guard !Task.isCancelled else { return }
@@ -2039,7 +2224,7 @@ struct PlayerView: View {
                     color: styledInk,
                     minimumScaleFactor: 0.65,
                     active: player.isPlaying)
-                    .songTitleLongPress { showSongInfo = true }
+                    .songTitleLongPress { presentAlert(.songInfo) }
                 artistButton(song,
                              font: styledSerif
                                  ? .system(size: 14 * s, design: .serif).italic()
@@ -2063,7 +2248,7 @@ struct PlayerView: View {
             Spacer(minLength: 8)
             likeButton(song, color: styledInk,
                        filled: playerStyle == .vinyl || playerStyle == .turntable
-                           ? styledAccent : sodaColor,
+                           ? styledAccent : sodaLight,
                        size: 21, glassCircle: playerStyle == .glass)
         }
     }
@@ -2114,10 +2299,12 @@ struct PlayerView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             case .queue:
-                queuePanel(accent: styledAccent)
+                queuePanel(accent: styledAccent, ink: styledInk,
+                           serif: styledSerif)
                     .padding(.horizontal, 8)
             case .comments:
-                commentsPanel(song)
+                commentsPanel(song, ink: styledInk,
+                              accent: styledAccent, serif: styledSerif)
                     .padding(.horizontal, 8)
             }
         }
@@ -2332,7 +2519,7 @@ struct PlayerView: View {
         let playSide = min(68 * s, h - 6)
         return HStack(spacing: 0) {
             Button {
-                registerControlsActivity(); player.shuffle.toggle()
+                registerControlsActivity(); SodaHaptics.light(); player.shuffle.toggle()
             } label: {
                 VStack(spacing: 5) {
                     Image(systemName: "shuffle")
@@ -2347,7 +2534,7 @@ struct PlayerView: View {
             .accessibilityLabel("随机播放")
             .accessibilityValue(player.shuffle ? "已开启" : "")
             Button {
-                registerControlsActivity(); player.previous()
+                registerControlsActivity(); SodaHaptics.light(); player.previous()
             } label: {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 30 * s, weight: .medium))
@@ -2357,7 +2544,7 @@ struct PlayerView: View {
             .buttonStyle(TransportButtonStyle(diameter: 56 * s))
             .accessibilityLabel("上一首")
             Button {
-                registerControlsActivity(); player.toggle()
+                registerControlsActivity(); SodaHaptics.light(); player.toggle()
             } label: {
                 ZStack {
                     Circle().fill(playFill)
@@ -2383,7 +2570,7 @@ struct PlayerView: View {
             .buttonStyle(TransportButtonStyle(diameter: playSide))
             .accessibilityLabel(player.isLoading ? "正在加载" : (player.isPlaying ? "暂停" : "播放"))
             Button {
-                registerControlsActivity(); player.next()
+                registerControlsActivity(); SodaHaptics.light(); player.next()
             } label: {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 30 * s, weight: .medium))
@@ -2393,7 +2580,7 @@ struct PlayerView: View {
             .buttonStyle(TransportButtonStyle(diameter: 56 * s))
             .accessibilityLabel("下一首")
             Button {
-                registerControlsActivity(); player.repeatOne.toggle()
+                registerControlsActivity(); SodaHaptics.light(); player.repeatOne.toggle()
             } label: {
                 VStack(spacing: 5) {
                     Image(systemName: "repeat")
@@ -2444,7 +2631,19 @@ struct PlayerView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PlayerPressButtonStyle())
-        .accessibilityLabel(label.isEmpty ? icon : label)
+        .accessibilityLabel(label.isEmpty
+            ? Self.utilityAccessibilityLabel(icon) : label)
+    }
+
+    private static func utilityAccessibilityLabel(_ icon: String) -> String {
+        switch icon {
+        case "quote.bubble": return "歌词"
+        case "list.bullet": return "播放列表"
+        case "text.bubble": return "评论"
+        case "square.and.arrow.up": return "分享"
+        case "photo": return "封面"
+        default: return icon
+        }
     }
 
     private func airplayUtility(label: String, color: Color, s: CGFloat,
@@ -2747,7 +2946,7 @@ struct PlayerView: View {
                     tracking: -0.6, color: cream,
                     alignment: .center,
                     active: player.isPlaying)
-                    .songTitleLongPress { showSongInfo = true }
+                    .songTitleLongPress { presentAlert(.songInfo) }
                 HStack(spacing: 0) {
                     Spacer()
                     artistButton(song,
@@ -2788,8 +2987,15 @@ struct PlayerView: View {
                         panel = .queue
                     }
                 }
-                styledUtilityButton(icon: "square.and.arrow.up", label: "", color: cream, s: s) {
+                styledUtilityButton(icon: "text.bubble", label: "", color: cream, s: s) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .comments
+                    }
+                }
+                if canShare(song) {
+                    styledUtilityButton(icon: "square.and.arrow.up", label: "", color: cream, s: s) {
                     if let song = player.current { SodaShare.present(.song(song)) }
+                    }
                 }
             }
             .frame(height: 48 * s)
@@ -2827,7 +3033,7 @@ struct PlayerView: View {
                                       design: .serif),
                         tracking: -0.6,
                         active: player.isPlaying)
-                        .songTitleLongPress { showSongInfo = true }
+                        .songTitleLongPress { presentAlert(.songInfo) }
                     artistButton(song,
                                  font: .system(size: 18 * s, design: .serif).italic(),
                                  color: .white.opacity(0.88))
@@ -2835,7 +3041,8 @@ struct PlayerView: View {
                 .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
                 .layoutPriority(1)
                 Spacer(minLength: 8)
-                likeButton(song, color: .white, filled: sodaColor, size: 22)
+                likeButton(song, color: .white, filled: sodaLight, size: 22)
+                if canShare(song) {
                 Button { SodaShare.present(.song(song)) } label: {
                     Image(systemName: "square.and.arrow.up")
                         .font(.system(size: 20, weight: .medium))
@@ -2843,6 +3050,7 @@ struct PlayerView: View {
                 }
                 .buttonStyle(PlayerPressButtonStyle())
                 .accessibilityLabel("分享")
+                }
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 20 * s)
@@ -3044,7 +3252,7 @@ struct PlayerView: View {
                         tracking: -0.4,
                         minimumScaleFactor: 0.65,
                         active: player.isPlaying)
-                        .songTitleLongPress { showSongInfo = true }
+                        .songTitleLongPress { presentAlert(.songInfo) }
                     HStack(spacing: 4) {
                         artistButton(song, font: .system(size: 16 * s),
                                      color: .white.opacity(0.75))
@@ -3064,7 +3272,7 @@ struct PlayerView: View {
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 8)
-                likeButton(song, color: cream, filled: sodaColor, size: 22)
+                likeButton(song, color: cream, filled: sodaLight, size: 22)
             }
             .padding(.horizontal, 24)
             .padding(.bottom, 6 * s)
@@ -3085,9 +3293,17 @@ struct PlayerView: View {
                         panel = .queue
                     }
                 }
-                styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
+                styledUtilityButton(icon: "text.bubble", label: "评论",
+                                    color: cream, s: s) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .comments
+                    }
+                }
+                if canShare(song) {
+                    styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
                                     color: cream, s: s) {
                     if let song = player.current { SodaShare.present(.song(song)) }
+                    }
                 }
             }
             .padding(.horizontal, 26)
@@ -3157,7 +3373,7 @@ struct PlayerView: View {
                         tracking: -0.5, color: cream,
                         alignment: .center,
                         active: player.isPlaying)
-                        .songTitleLongPress { showSongInfo = true }
+                        .songTitleLongPress { presentAlert(.songInfo) }
                     artistButton(song, font: .system(size: 17 * s),
                                  color: cream.opacity(0.85))
                     Text(song.album.isEmpty ? "\(player.actualQualityLabel)"
@@ -3192,9 +3408,17 @@ struct PlayerView: View {
                         panel = .queue
                     }
                 }
-                styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
+                styledUtilityButton(icon: "text.bubble", label: "评论",
+                                    color: cream, s: s) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .comments
+                    }
+                }
+                if canShare(song) {
+                    styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
                                     color: cream, s: s) {
                     if let song = player.current { SodaShare.present(.song(song)) }
+                    }
                 }
             }
             .padding(.horizontal, 28)
@@ -3337,7 +3561,7 @@ struct PlayerView: View {
                         tracking: -0.6,
                         alignment: .center,
                         active: player.isPlaying)
-                        .songTitleLongPress { showSongInfo = true }
+                        .songTitleLongPress { presentAlert(.songInfo) }
                     artistButton(song, font: .system(size: 18 * s),
                                  color: .white.opacity(0.88))
                     qualityPill(border: .white.opacity(0.45), text: .white, icon: "sparkles")
@@ -3346,7 +3570,7 @@ struct PlayerView: View {
                 .padding(.horizontal, 76)
                 HStack(spacing: 0) {
                     Spacer()
-                    likeButton(song, color: .white, filled: sodaColor,
+                    likeButton(song, color: .white, filled: sodaLight,
                                size: 22, glassCircle: true)
                 }
                 .padding(.trailing, 24)
@@ -3382,9 +3606,17 @@ struct PlayerView: View {
                         panel = .queue
                     }
                 }
-                styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
+                styledUtilityButton(icon: "text.bubble", label: "评论",
+                                    color: .white, s: s, glassCircle: true) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+                        panel = .comments
+                    }
+                }
+                if canShare(song) {
+                    styledUtilityButton(icon: "square.and.arrow.up", label: "分享",
                                     color: .white, s: s, glassCircle: true) {
                     if let song = player.current { SodaShare.present(.song(song)) }
+                    }
                 }
                 airplayUtility(label: "AirPlay", color: .white, s: s,
                                glassCircle: true)
@@ -3478,8 +3710,8 @@ struct PlayerView: View {
             resolvingArtist = false
             artistResolveTask = nil
             guard player.current?.artist == song.artist else { return }
-            if let hit { artistHit = hit }
-            else { artistMessage = "没找到歌手「\(name)」" }
+            if let hit { presentSheet(.artist(hit)) }
+            else { presentAlert(.message("没找到歌手「\(name)」")) }
         }
     }
 
@@ -3496,7 +3728,13 @@ struct PlayerView: View {
         if includeAddPlaylist {
             Menu {
                 ForEach(library.playlists) { playlist in
-                    Button { library.addToPlaylist(playlist.id, song: song) } label: {
+                    Button {
+                        let added = library.addToPlaylist(
+                            playlist.id, song: song)
+                        SodaToastCenter.shared.show(added
+                            ? "已加入「\(playlist.name)」"
+                            : "「\(playlist.name)」里已经有这首了")
+                    } label: {
                         Label("加入「\(playlist.name)」", systemImage: "plus")
                     }
                 }
@@ -3508,8 +3746,10 @@ struct PlayerView: View {
             Button { library.toggleLike(song) } label: {
                 Label(library.isLiked(song) ? "取消喜欢" : "我喜欢", systemImage: "heart")
             }
-            Button { SodaShare.present(.song(song)) } label: {
-                Label("分享歌曲", systemImage: "square.and.arrow.up")
+            if canShare(song) {
+                Button { SodaShare.present(.song(song)) } label: {
+                    Label("分享歌曲", systemImage: "square.and.arrow.up")
+                }
             }
             Menu {
                 ForEach(Quality.allCases) { q in
@@ -3523,11 +3763,13 @@ struct PlayerView: View {
             Menu {
                 ForEach(PlayerStyle.allCases) { style in
                     Button {
+                        // Style only: forcing lyrics here
+                        // yanked cover/queue/comments users
+                        // into the lyrics panel on every
+                        // switch.
                         withAnimation(reduceMotion ? nil
                                       : .easeInOut(duration: 0.38)) {
                             playerStyleRaw = style.rawValue
-                            panel = .lyrics
-                            showLyrics = true
                         }
                     } label: {
                         if playerStyle == style {
@@ -3603,13 +3845,13 @@ struct PlayerView: View {
             Button { player.switchSource() } label: {
                 Label("一键换线", systemImage: "arrow.triangle.2.circlepath")
             }
-            Button { showPoster = true } label: {
+            Button { presentSheet(.poster) } label: {
                 Label("歌词海报", systemImage: "photo.on.rectangle")
             }
             Button { immersiveCover = .carMode } label: {
                 Label("车载模式", systemImage: "car.fill")
             }
-            Button { showRingtone = true } label: {
+            Button { presentSheet(.ringtone) } label: {
                 Label("截取铃声…", systemImage: "bell.fill")
             }
             if song.localFile == nil {
@@ -3617,9 +3859,9 @@ struct PlayerView: View {
                     Task {
                         do {
                             library.addDownload(try await player.download(song))
-                            artistMessage = "已下载"
+                            SodaToastCenter.shared.show("已下载")
                         } catch {
-                            artistMessage = sodaHumanMessage(error, fallback: "下载失败，检查网络后重试。")
+                            presentAlert(.message(sodaHumanMessage(error, fallback: "下载失败，检查网络后重试。")))
                         }
                     }
                 } label: { Label("下载", systemImage: "arrow.down.circle") }
@@ -3638,7 +3880,7 @@ struct PlayerView: View {
                     tracking: -0.3, color: .white,
                     minimumScaleFactor: 1,
                     active: titleActive && player.isPlaying)
-                    .songTitleLongPress { showSongInfo = true }
+                    .songTitleLongPress { presentAlert(.songInfo) }
                 artistButton(song)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -3647,7 +3889,13 @@ struct PlayerView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: song.id)
             Menu {
                 ForEach(library.playlists) { playlist in
-                    Button { library.addToPlaylist(playlist.id, song: song) } label: {
+                    Button {
+                        let added = library.addToPlaylist(
+                            playlist.id, song: song)
+                        SodaToastCenter.shared.show(added
+                            ? "已加入「\(playlist.name)」"
+                            : "「\(playlist.name)」里已经有这首了")
+                    } label: {
                         Label("加入「\(playlist.name)」", systemImage: "plus")
                     }
                 }
@@ -3727,6 +3975,7 @@ struct PlayerView: View {
 }
 
 private struct PlayerScrubber: View {
+    @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject var player: Player
     @ObservedObject var clock: PlaybackClock
     let metrics: AppleControlMetrics
@@ -3745,7 +3994,9 @@ private struct PlayerScrubber: View {
     }
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0,
-                                paused: !player.isPlaying || scrubbing != nil)) { _ in
+                                paused: !player.isPlaying
+                                    || scrubbing != nil
+                                    || scenePhase != .active)) { _ in
             let total = max(player.duration, 1)
             let interpolated = player.isPlaying
                 ? min(player.position + min(Date().timeIntervalSince(player.clock.stamp), 0.5),
@@ -3781,8 +4032,14 @@ private struct PlayerScrubber: View {
                     Text(rightTotal ? Self.timeText(player.duration)
                          : "−" + Self.timeText(max(player.duration - value, 0)))
                 }
-                .font(.system(size: timeSize).monospacedDigit())
-                .foregroundStyle(.white.opacity(0.72))
+                .font(.system(size: timeSize,
+                              weight: scrubbing != nil
+                                  ? .semibold : .regular)
+                    .monospacedDigit())
+                .foregroundStyle(.white.opacity(
+                    scrubbing != nil ? 1 : 0.72))
+                .animation(.easeOut(duration: 0.15),
+                           value: scrubbing != nil)
             }
             .frame(height: metrics.progressHeight)
         }
@@ -3836,14 +4093,14 @@ extension PlayerView {
             transportButton(icon: "shuffle", label: "随机播放",
                             size: 17 * glyphScale, width: slot, height: height,
                             active: player.shuffle) {
-                registerControlsActivity(); player.shuffle.toggle()
+                registerControlsActivity(); SodaHaptics.light(); player.shuffle.toggle()
             }
             transportButton(icon: "backward.fill", label: "上一首",
                             size: 28 * glyphScale, width: slot, height: height) {
-                registerControlsActivity(); player.previous()
+                registerControlsActivity(); SodaHaptics.light(); player.previous()
             }
             Button {
-                registerControlsActivity(); player.toggle()
+                registerControlsActivity(); SodaHaptics.light(); player.toggle()
             } label: {
                 Group {
                     if player.isLoading {
@@ -3864,13 +4121,13 @@ extension PlayerView {
             .accessibilityLabel(player.isLoading ? "正在加载" : (player.isPlaying ? "暂停" : "播放"))
             transportButton(icon: "forward.fill", label: "下一首",
                             size: 28 * glyphScale, width: slot, height: height) {
-                registerControlsActivity(); player.next()
+                registerControlsActivity(); SodaHaptics.light(); player.next()
             }
             transportButton(icon: player.repeatOne ? "repeat.1" : "repeat",
                             label: "循环模式", size: 17 * glyphScale,
                             width: slot, height: height,
                             active: player.repeatOne) {
-                registerControlsActivity(); player.repeatOne.toggle()
+                registerControlsActivity(); SodaHaptics.light(); player.repeatOne.toggle()
             }
         }
     }

@@ -944,11 +944,20 @@ struct SodaScriptPage: View {
     @State private var scriptPaste = ""
     @State private var importingScript = false
     @StateObject private var scriptPicker = SodaScriptPicker()
-    @State private var pendingScript: (text: String, name: String)?
+    @State private var pendingScript:
+        (text: String, name: String, clearPaste: Bool)?
     @State private var duplicateScriptName: String?
+    /// Duplicates found during a serial batch import,
+    /// decided one at a time after the batch finishes.
+    @State private var pendingDuplicates:
+        [(text: String, name: String, dupName: String,
+          clearPaste: Bool)] = []
+    @State private var pendingSummary: String?
     @State private var message: String?
     @State private var speedResults: [String: String] = [:]
     @State private var speedMS: [String: Int] = [:]
+    @State private var speedDigests: [String: String] = [:]
+    @State private var speedGenerations: [String: Int] = [:]
     @State private var testingIDs: Set<String> = []
     @State private var showsLinkPrompt = false
     @State private var showsPaste = false
@@ -969,8 +978,16 @@ struct SodaScriptPage: View {
             Section {
                 ForEach(shownEntries) { entry in row(entry) }
                 .onDelete { offsets in
-                    offsets.map { shownEntries[$0] }
-                        .forEach { scriptStore.delete($0) }
+                    // Swipe delete asks first, same as the
+                    // long-press menu; it must not delete
+                    // on the swipe alone.
+                    if let first = offsets.first {
+                        let entry = shownEntries[first]
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.35) {
+                            pendingDeletion = entry
+                        }
+                    }
                 }
                 if scriptStore.entries.isEmpty {
                     Text("还没有导入脚本。")
@@ -978,9 +995,7 @@ struct SodaScriptPage: View {
                 }
                 if scriptStore.entries.contains(where: \.enabled) {
                     Button {
-                        for entry in scriptStore.entries where entry.enabled {
-                            testSpeed(entry)
-                        }
+                        Task { await testAllSpeed() }
                     } label: {
                         actionLabel(testingIDs.isEmpty ? "检测延迟" : "正在检测延迟…",
                                     systemImage: "speedometer")
@@ -994,7 +1009,6 @@ struct SodaScriptPage: View {
                 }
                 .disabled(importingScript)
                 Button {
-                    scriptLink = ""
                     showsLinkPrompt = true
                 } label: {
                     actionLabel("在线导入", systemImage: "link.badge.plus")
@@ -1018,8 +1032,14 @@ struct SodaScriptPage: View {
                             }
                         }
                     Button(importingScript ? "导入中…" : "导入粘贴内容") {
-                        importScriptText(scriptPaste, name: "粘贴导入")
-                        scriptPaste = ""
+                        // Cleared only on success: a failed
+                        // or duplicate paste stays put so it
+                        // can be fixed or decided on.
+                        runImport(text: scriptPaste, name: "粘贴导入",
+                                  clearPaste: true) {
+                            scriptPaste = ""
+                            showsPaste = false
+                        }
                     }
                     .disabled(importingScript || scriptPaste
                         .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1041,6 +1061,9 @@ struct SodaScriptPage: View {
         }
         .themeBackground()
         .navigationTitle("解析脚本")
+        .onChange(of: scriptStore.entries) { _ in
+            pruneSpeedState()
+        }
         .alert("在线导入", isPresented: $showsLinkPrompt) {
             TextField("https://", text: $scriptLink)
                 .keyboardType(.URL)
@@ -1053,7 +1076,10 @@ struct SodaScriptPage: View {
             get: { pendingDeletion != nil },
             set: { if !$0 { pendingDeletion = nil } }),
                presenting: pendingDeletion) { entry in
-            Button("删除", role: .destructive) { scriptStore.delete(entry) }
+            Button("删除", role: .destructive) {
+                clearSpeed(entry.id)
+                scriptStore.delete(entry)
+            }
             Button("取消", role: .cancel) {}
         } message: { entry in
             Text("将删除「\(entry.name)」，之后需要重新导入才能使用。")
@@ -1064,27 +1090,10 @@ struct SodaScriptPage: View {
                 get: { duplicateScriptName != nil },
                 set: { if !$0 { duplicateScriptName = nil } }),
             titleVisibility: .visible) {
-            Button("覆盖当前") {
-                if let pendingScript,
-                   let existing = scriptStore.entries.first(
-                    where: { $0.name == duplicateScriptName }) {
-                    importScriptText(pendingScript.text,
-                                     name: pendingScript.name,
-                                     replaceID: existing.id)
-                }
-                duplicateScriptName = nil
-            }
-            Button("保留为副本") {
-                if let pendingScript {
-                    importScriptText(pendingScript.text + "\n",
-                                     name: pendingScript.name + " 副本",
-                                     forceName: true)
-                }
-                duplicateScriptName = nil
-            }
+            Button("覆盖当前") { resolveDuplicate(.replace) }
+            Button("保留为副本") { resolveDuplicate(.copy) }
             Button("取消", role: .cancel) {
-                pendingScript = nil
-                duplicateScriptName = nil
+                resolveDuplicate(.cancel)
             }
         }
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -1102,6 +1111,7 @@ struct SodaScriptPage: View {
         Toggle(isOn: Binding(
             get: { entry.enabled },
             set: { enabled in
+                if !enabled { clearSpeed(entry.id) }
                 withAnimation { scriptStore.setEnabled(entry, enabled) }
             })) {
             VStack(alignment: .leading, spacing: 2) {
@@ -1116,17 +1126,19 @@ struct SodaScriptPage: View {
                     Text(detail).font(.caption)
                         .foregroundStyle(sodaPalette.secondary).lineLimit(1)
                 }
-                Text([entry.enabled ? "已启用" : "已停用",
-                      entry.qualitySummary].joined(separator: " · "))
+                Text(statusText(entry))
                     .font(.caption)
                     .foregroundStyle(sodaPalette.secondary).lineLimit(1)
             }
         }
         .contextMenu {
             if entry.enabled {
-                Button { testSpeed(entry) } label: {
+                Button {
+                    Task { await testSpeed(entry) }
+                } label: {
                     Label("检测延迟", systemImage: "speedometer")
                 }
+                .disabled(testingIDs.contains(entry.id))
             }
             Divider()
             Button(role: .destructive) { pendingDeletion = entry } label: {
@@ -1134,9 +1146,27 @@ struct SodaScriptPage: View {
             }
         }
     }
+    /// Undeclared and not-ready scripts say so plainly
+    /// instead of hiding behind a plain enabled label.
+    private func statusText(_ entry: LXScriptEntry) -> String {
+        if entry.sources.isEmpty {
+            return entry.enabled
+                ? "未声明线路 · 已手动启用，播放时会再试"
+                : "未声明线路 · 未启用"
+        }
+        if entry.handlerReady == false {
+            return entry.enabled
+                ? "已声明但未就绪 · 已手动启用，播放时会再试"
+                : "已声明但未就绪 · 未启用"
+        }
+        return [entry.enabled ? "已启用" : "已停用",
+                entry.qualitySummary].joined(separator: " · ")
+    }
     private func dotColor(_ entry: LXScriptEntry) -> Color {
-        guard entry.enabled else { return .gray }
-        return entry.sources.isEmpty ? .orange : .green
+        if entry.sources.isEmpty || entry.handlerReady == false {
+            return .orange
+        }
+        return entry.enabled ? .green : .gray
     }
     @ViewBuilder
     private func latency(_ entry: LXScriptEntry) -> some View {
@@ -1147,6 +1177,8 @@ struct SodaScriptPage: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(ms < 1000 ? .green : (ms < 3000 ? .orange : .red))
                 .fixedSize()
+        } else if speedResults[entry.id]?.hasPrefix("正忙") == true {
+            Text("正忙").font(.caption).foregroundStyle(.orange).fixedSize()
         } else if speedResults[entry.id]?.hasPrefix("失败") == true {
             Text("检测失败").font(.caption).foregroundStyle(.red).fixedSize()
         }
@@ -1160,77 +1192,299 @@ struct SodaScriptPage: View {
             .compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
-    private func testSpeed(_ entry: LXScriptEntry) {
-        guard !testingIDs.contains(entry.id) else { return }
+    private func clearSpeed(_ id: String) {
+        speedGenerations[id] = (speedGenerations[id] ?? 0) + 1
+        speedMS[id] = nil
+        speedResults[id] = nil
+        speedDigests[id] = nil
+    }
+    /// Drop speed results whose script was deleted or
+    /// replaced, and invalidate any test still running
+    /// for them so its result cannot land on the new
+    /// script.
+    private func pruneSpeedState() {
+        for (id, digest) in speedDigests {
+            let current = scriptStore.entries.first {
+                $0.id == id && $0.digest == digest
+            }
+            if current == nil { clearSpeed(id) }
+        }
+    }
+    /// Serial across scripts: parallel tests contend for
+    /// the network and skew each other's latency, and a
+    /// test must never interleave with playback on the
+    /// same script (tryOnly reports busy instead).
+    private func testAllSpeed() async {
+        guard testingIDs.isEmpty else { return }
+        for entry in scriptStore.entries where entry.enabled {
+            await testSpeed(entry)
+        }
+    }
+    private func testSpeed(_ entry: LXScriptEntry) async {
+        guard !testingIDs.contains(entry.id),
+              let current = scriptStore.entries.first(where: {
+                  $0.id == entry.id && $0.digest == entry.digest
+                      && $0.enabled
+              }) else { return }
+        let generation = (speedGenerations[entry.id] ?? 0) + 1
+        speedGenerations[entry.id] = generation
+        speedDigests[entry.id] = current.digest
         testingIDs.insert(entry.id)
         speedResults[entry.id] = "测速中…"
-        Task {
-            let target = LXScriptRuntime.speedTest(entry: entry)
-            let started = Date()
-            do {
-                _ = try await LXScriptResolver.runtime(for: entry)
-                    .musicURL(song: target.song, token: target.token)
+        speedMS[entry.id] = nil
+        func stillCurrent() -> Bool {
+            speedGenerations[entry.id] == generation
+                && scriptStore.entries.contains {
+                    $0.id == entry.id
+                        && $0.digest == current.digest
+                        && $0.enabled
+                }
+        }
+        let target = LXScriptRuntime.speedTest(entry: current)
+        let started = Date()
+        do {
+            let answer = try await LXScriptResolver
+                .runtime(for: current)
+                .musicURL(song: target.song, token: target.token,
+                          tryOnly: true)
+            // Validate the result itself, not just that
+            // the call returned: the address must be a
+            // public https URL at or below the tier asked.
+            let order = LXScriptRuntime.qualityOrder
+            guard let answerRank = order.firstIndex(
+                    of: answer.quality),
+                  let targetRank = order.firstIndex(
+                    of: target.token),
+                  answerRank <= targetRank,
+                  LXScriptFiles.publicHTTPS(
+                    answer.url.absoluteString) != nil else {
+                throw LXScriptError.badAddress
+            }
+            if stillCurrent() {
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
                 speedMS[entry.id] = ms
                 speedResults[entry.id] = "可用 · \(ms) 毫秒"
-            } catch {
+            }
+        } catch LXScriptError.busy {
+            if stillCurrent() {
+                speedMS[entry.id] = nil
+                speedResults[entry.id] = "正忙 · 稍后再测"
+            }
+        } catch {
+            if stillCurrent() {
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
                 speedMS[entry.id] = nil
                 speedResults[entry.id] = "失败 · \(ms) 毫秒"
             }
-            testingIDs.remove(entry.id)
+        }
+        testingIDs.remove(entry.id)
+    }
+    private enum ImportOutcome {
+        case imported(LXScriptEntry)
+        case duplicate
+        case failed
+    }
+    private func importMessage(_ entry: LXScriptEntry) -> String {
+        if entry.sources.isEmpty {
+            return "已导入「\(entry.name)」，但它未声明线路，未启用。可在列表里手动启用再试。"
+        }
+        if entry.handlerReady == false {
+            return "已导入「\(entry.name)」，但它已声明却未就绪，未启用。可在列表里手动启用再试。"
+        }
+        if !entry.enabled {
+            return "已导入「\(entry.name)」，保持停用。"
+        }
+        return "已导入「\(entry.name)」，播放时按顺序试。"
+    }
+    /// One import at a time. Callers serialise batches
+    /// by awaiting each file; duplicates queue up for a
+    /// decision instead of racing dialogs.
+    private func importOne(text: String, name: String,
+                           replaceID: String? = nil,
+                           forceName: Bool = false,
+                           clearPaste: Bool = false,
+                           quiet: Bool = false) async
+        -> ImportOutcome {
+        do {
+            let entry = try await scriptStore.importScript(
+                text: text, fallbackName: name,
+                replaceID: replaceID, forceName: forceName)
+            if !quiet { message = importMessage(entry) }
+            return .imported(entry)
+        } catch LXScriptError.duplicate(let dupName) {
+            pendingDuplicates.append(
+                (text: text, name: name, dupName: dupName,
+                 clearPaste: clearPaste))
+            return .duplicate
+        } catch {
+            if !quiet {
+                message = sodaHumanMessage(
+                    error, fallback: "导入失败，换一份脚本再试。")
+            }
+            return .failed
         }
     }
+    private func runImport(text: String, name: String,
+                           replaceID: String? = nil,
+                           forceName: Bool = false,
+                           clearPaste: Bool = false,
+                           onSuccess: (() -> Void)? = nil) {
+        guard !importingScript else {
+            message = "正在导入，稍等一下。"
+            return
+        }
+        importingScript = true
+        Task {
+            let outcome = await importOne(
+                text: text, name: name, replaceID: replaceID,
+                forceName: forceName, clearPaste: clearPaste)
+            if case .imported = outcome { onSuccess?() }
+            importingScript = false
+            presentNextDuplicate()
+        }
+    }
+    private func presentNextDuplicate() {
+        guard duplicateScriptName == nil else { return }
+        if pendingDuplicates.isEmpty {
+            if let pendingSummary {
+                message = pendingSummary
+                self.pendingSummary = nil
+            }
+            return
+        }
+        let next = pendingDuplicates.removeFirst()
+        pendingScript = (text: next.text, name: next.name,
+                         clearPaste: next.clearPaste)
+        duplicateScriptName = next.dupName
+    }
+    private enum DuplicateAction { case replace, copy, cancel }
+    private func resolveDuplicate(_ action: DuplicateAction) {
+        guard let pending = pendingScript,
+              let dupName = duplicateScriptName else {
+            pendingScript = nil
+            duplicateScriptName = nil
+            presentNextDuplicate()
+            return
+        }
+        pendingScript = nil
+        duplicateScriptName = nil
+        let clearPaste: (() -> Void)? = pending.clearPaste
+            ? { scriptPaste = ""; showsPaste = false } : nil
+        switch action {
+        case .cancel:
+            // Paste text stays: cancelling the decision
+            // must not lose what was pasted. Delayed so
+            // the next dialog or summary is not swallowed
+            // by this dialog's dismissal.
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + 0.35) {
+                presentNextDuplicate()
+            }
+        case .replace:
+            let existingID = scriptStore.entries.first(
+                where: { $0.name == dupName })?.id
+            runImport(text: pending.text, name: pending.name,
+                      replaceID: existingID,
+                      clearPaste: pending.clearPaste,
+                      onSuccess: clearPaste)
+        case .copy:
+            runImport(text: pending.text + "\n",
+                      name: pending.name + " 副本",
+                      forceName: true,
+                      clearPaste: pending.clearPaste,
+                      onSuccess: clearPaste)
+        }
+    }
+    /// Multi-select imports run strictly one file at a
+    /// time: each script is probed and written before
+    /// the next starts, so duplicate checks, dialogs and
+    /// the importing flag cannot race each other.
     private func importScriptFiles(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let data = try LXScriptFiles.readCoordinatedData(url)
-                guard let text = LXScriptFiles.decodeText(data) else {
-                    message = "「\(url.lastPathComponent)」不是可读文本（\(data.count) 字节）。"
+        guard !urls.isEmpty, !importingScript else { return }
+        importingScript = true
+        Task {
+            var imported: [LXScriptEntry] = []
+            var failed: [String] = []
+            var duplicated = 0
+            for url in urls {
+                let name = url.deletingPathExtension()
+                    .lastPathComponent
+                let scoped = url
+                    .startAccessingSecurityScopedResource()
+                let size = (try? FileManager.default
+                    .attributesOfItem(atPath: url.path))?[.size]
+                    as? Int
+                let data = size.map { $0 <= 4_000_000 } == false
+                    ? nil
+                    : try? LXScriptFiles.readCoordinatedData(url)
+                if scoped {
+                    url.stopAccessingSecurityScopedResource()
+                }
+                guard let data,
+                      let text = LXScriptFiles.decodeText(data)
+                else {
+                    failed.append(name)
                     continue
                 }
-                importScriptText(text, name: url.deletingPathExtension().lastPathComponent)
-            } catch {
-                message = "「\(url.lastPathComponent)」读不了：\(error.localizedDescription)"
+                let outcome = await importOne(
+                    text: text, name: name, quiet: true)
+                switch outcome {
+                case .imported(let entry): imported.append(entry)
+                case .duplicate: duplicated += 1
+                case .failed: failed.append(name)
+                }
             }
+            importingScript = false
+            var parts: [String] = []
+            if imported.count == 1, failed.isEmpty,
+               duplicated == 0, let only = imported.first {
+                parts.append(importMessage(only))
+            } else {
+                if !imported.isEmpty {
+                    parts.append("已导入 \(imported.count) 份脚本。")
+                    let unready = imported.filter {
+                        $0.sources.isEmpty
+                            || $0.handlerReady == false
+                    }.count
+                    if unready > 0 {
+                        parts.append(
+                            "其中 \(unready) 份未声明或未就绪，未启用。")
+                    }
+                }
+                if duplicated > 0 {
+                    parts.append(
+                        "\(duplicated) 份与已有脚本重名，逐个确认。")
+                }
+                if !failed.isEmpty {
+                    parts.append(
+                        "没导入成功：\(failed.joined(separator: "、"))。")
+                }
+            }
+            if pendingDuplicates.isEmpty {
+                if !parts.isEmpty {
+                    message = parts.joined()
+                }
+            } else {
+                pendingSummary = parts.isEmpty
+                    ? nil : parts.joined()
+            }
+            presentNextDuplicate()
         }
     }
     private func importScriptLink() {
+        guard !importingScript else { return }
         importingScript = true
         Task {
             do {
                 let entry = try await scriptStore.importLink(scriptLink)
                 scriptLink = ""
-                message = "已导入「\(entry.name)」，播放时按顺序试。"
+                message = importMessage(entry)
             } catch LXScriptError.duplicate(let name) {
                 message = "已经有一份叫「\(name)」的脚本了，先删掉旧的再导入。"
             } catch {
+                // Link stays in the field for a retry.
                 message = sodaHumanMessage(
                     error, fallback: "导入失败，检查链接后重试。")
-            }
-            importingScript = false
-        }
-    }
-    private func importScriptText(_ text: String, name: String,
-                                  replaceID: String? = nil,
-                                  forceName: Bool = false) {
-        importingScript = true
-        Task {
-            do {
-                let entry = try await scriptStore.importScript(
-                    text: text, fallbackName: name,
-                    replaceID: replaceID, forceName: forceName)
-                pendingScript = nil
-                message = "已导入「\(entry.name)」，播放时按顺序试。"
-            } catch LXScriptError.duplicate(let dupName) {
-                pendingScript = (text, name)
-                duplicateScriptName = dupName
-            } catch {
-                message = sodaHumanMessage(
-                    error, fallback: "导入失败，换一份脚本再试。")
             }
             importingScript = false
         }

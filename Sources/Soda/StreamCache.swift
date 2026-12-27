@@ -58,21 +58,28 @@ enum StreamCache {
     }
 
     /// Stable fingerprint of one catalog entry: platform,
-    /// handles, title, artist and catalog length. Two entries
-    /// that share an id shape but differ in artist or length
-    /// (a corrected import, a different version under one
-    /// handle) fingerprint differently and never share bytes.
+    /// handles, title, artist, album and catalog length.
+    /// Two entries that share an id shape but differ in
+    /// artist, album or length (a corrected import, the
+    /// studio take and the live-album take filed under one
+    /// handle) fingerprint differently and never share
+    /// bytes. Callers that know the album must pass it;
+    /// the default only keeps older call sites compiling,
+    /// and an entry fingerprinted without its album does
+    /// not match the same entry fingerprinted with it.
     static func fingerprint(platform: String, handle: String,
                             mediaMid: String?, numericID: String?,
                             contentID: String?, name: String,
-                            artist: String, durationMS: Int) -> String {
+                            artist: String, album: String = "",
+                            durationMS: Int) -> String {
         func norm(_ value: String?) -> String {
             (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased()
         }
         let parts = [norm(platform), norm(handle), norm(mediaMid),
                      norm(numericID), norm(contentID), norm(name),
-                     norm(artist), String(max(durationMS, 0))]
+                     norm(artist), norm(album),
+                     String(max(durationMS, 0))]
         // Length-prefixed fields: a title or artist containing
         // the separator can never shift a field boundary and
         // collide with a different entry.

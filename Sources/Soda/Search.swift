@@ -344,34 +344,73 @@ enum SearchService {
     }
 
     /// Identity key for folding the same recording from
-    /// several lines under one card. Version words stay in
-    /// the key, so a live take never folds into the studio
-    /// recording, and an unknown length never folds.
+    /// several lines under one card. The full credited
+    /// artist set stays in the key (a duet never folds into
+    /// the solo take that shares its lead singer), version
+    /// words come from title and album together (a live
+    /// album files its tracks without a live tag on each
+    /// title), and an unknown length, artist or title never
+    /// folds at all: each such song keys to itself instead
+    /// of sharing one "unknown" bucket with every other
+    /// unverifiable entry of the same name.
     static func foldKey(_ song: Song) -> String {
-        let lead = NativeSourceProvider.splitArtists(song.artist).first ?? ""
-        let markers = NativeSourceProvider.versionMarkerSet(song.name)
+        let title = NativeSourceProvider
+            .normalizedIdentityTitle(song.name)
+        let artists = NativeSourceProvider.canonicalArtistSet(
+            NativeSourceProvider.splitArtists(song.artist))
             .sorted().joined(separator: ",")
-        let bucket = song.durationMS > 0
-            ? String((song.durationMS + 1500) / 3000) : "?"
-        return [NativeSourceProvider.normalizedIdentityTitle(song.name),
-                NativeSourceProvider.normalizedIdentityTitle(lead),
-                markers, bucket].joined(separator: "|")
+        guard song.durationMS > 0, !title.isEmpty,
+              !artists.isEmpty else {
+            return "single|" + song.id
+        }
+        let markers = NativeSourceProvider.candidateMarkerSet(
+            title: song.name, album: song.album)
+            .sorted().joined(separator: ",")
+        let bucket = String((song.durationMS + 1500) / 3000)
+        // Length-prefixed fields: a title or artist carrying
+        // the separator can never shift a field boundary and
+        // fold into a different recording.
+        return [title, artists, markers, bucket]
+            .map { "\($0.utf8.count):\($0)" }
+            .joined(separator: "|")
     }
 
     private static func merge(_ groups: [[Song]],
                               keyword: String) -> [Song] {
+        // Groups arrive in task-completion order, which
+        // changes run to run and as partials stream in.
+        // Ties therefore break on line rank (the configured
+        // search order) and the song's position in its own
+        // line's page, never on arrival order, so the
+        // folded main card and the card order stay put
+        // instead of flipping between lines.
+        let order = NativeSourceConfig.current
+            .list("searchOrder", ["tx", "wy", "kg"])
+        let codes: [Platform: String] = [
+            .netease: "wy", .qq: "tx", .kugou: "kg",
+        ]
+        func rank(_ platform: Platform) -> Int {
+            guard let code = codes[platform] else { return Int.max }
+            return order.firstIndex(of: code) ?? Int.max
+        }
         var seen = Set<String>()
-        var scored: [(index: Int, score: Int, song: Song)] = []
-        var index = 0
+        var scored: [(rank: Int, position: Int,
+                      score: Int, song: Song)] = []
         for group in groups {
-            for song in group where seen.insert(song.id).inserted {
-                scored.append((index, aggregateScore(song, keyword: keyword), song))
-                index += 1
+            for (position, song) in group.enumerated()
+            where seen.insert(song.id).inserted {
+                scored.append((rank(song.platform), position,
+                               aggregateScore(song, keyword: keyword),
+                               song))
             }
         }
-        return scored.sorted {
-            $0.score != $1.score ? $0.score > $1.score
-                : $0.index < $1.index
+        return scored.sorted { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            if lhs.position != rhs.position {
+                return lhs.position < rhs.position
+            }
+            return lhs.song.id < rhs.song.id
         }.map { $0.song }
     }
 
@@ -695,8 +734,13 @@ enum SearchService {
     /// agreeing, and a known length within the playback tier.
     /// Returns the length difference, or nil for a different
     /// recording. A nil wantDurationMS only occurs for text
-    /// lines that state no length; every caller that knows a
-    /// length passes it and an unknown candidate length fails.
+    /// lines that state no length: title, version words and
+    /// lead artist still have to verify, and the length
+    /// verdict is left to the caller's median ranking
+    /// instead of failing every candidate outright (which
+    /// made every length-less text line unmatchable). Every
+    /// caller that knows a length passes it, and then an
+    /// unknown candidate length fails.
     private static func strictSameSongDiff(
         candidate: Song, title: String, artist: String?,
         wantDurationMS: Int?, toleranceMS: Int
@@ -711,7 +755,7 @@ enum SearchService {
               primaryArtistAgrees(
                 wantArtist: artist,
                 candidateArtist: candidate.artist) else { return nil }
-        guard let wantDurationMS else { return nil }
+        guard let wantDurationMS else { return 0 }
         guard wantDurationMS > 0, candidate.durationMS > 0 else {
             return nil
         }
@@ -1092,7 +1136,8 @@ enum SearchService {
             platform: song.platform.rawValue, handle: song.handle,
             mediaMid: song.mediaMid, numericID: song.numericID,
             contentID: song.contentID, name: song.name,
-            artist: song.artist, durationMS: song.durationMS)
+            artist: song.artist, album: song.album,
+            durationMS: song.durationMS)
     }
 
     /// Lyrics with word timing and translation when the service
@@ -1491,17 +1536,20 @@ extension SearchService {
     }
 
     /// Resolve a displayed artist name (any platform) to an artist page.
-    /// Exact normalized name wins; otherwise search relevance decides.
+    /// Exact normalized name wins, then a containing name;
+    /// anything else is no match and returns nil instead of
+    /// opening whichever unrelated artist search ranked
+    /// first.
     static func resolveArtist(_ name: String) async -> ArtistHit? {
-        let hits = await searchArtists(name)
-        guard !hits.isEmpty else { return nil }
         let want = normalize(name)
+        guard !want.isEmpty else { return nil }
+        let hits = await searchArtists(name)
         if let exact = hits.first(where: { normalize($0.name) == want }) { return exact }
         if let partial = hits.first(where: {
             let n = normalize($0.name)
-            return !n.isEmpty && !want.isEmpty && (n.contains(want) || want.contains(n))
+            return !n.isEmpty && (n.contains(want) || want.contains(n))
         }) { return partial }
-        return hits.first
+        return nil
     }
 
     static func searchAlbums(_ keyword: String) async -> [AlbumHit] {
@@ -1688,6 +1736,22 @@ extension SearchService {
         return await neteaseComments(for: song)
     }
 
+    /// Identity for de-duplication: the service's own id
+    /// when it sent one, otherwise a composite of who said
+    /// what when. Keying the seen-set on a bare empty id
+    /// collapsed every id-less comment into the first one
+    /// and dropped the rest as duplicates; the composite
+    /// still folds a true duplicate (the same comment in
+    /// both the hot and the full list) into one row.
+    private static func commentID(_ raw: String, nickname: String,
+                                  content: String,
+                                  timeMS: Int) -> String {
+        let cid = raw.trimmingCharacters(in: .whitespaces)
+        guard cid.isEmpty else { return cid }
+        return "noid|\(nickname.utf8.count):\(nickname)"
+            + "|\(timeMS)|\(content.utf8.count):\(content)"
+    }
+
     private static func qqComments(_ song: Song) async -> [SongComment] {
         let topid = (song.numericID ?? "").trimmingCharacters(in: .whitespaces)
         guard !topid.isEmpty, topid.allSatisfy(\.isNumber) else { return [] }
@@ -1706,15 +1770,21 @@ extension SearchService {
         let all = hot + Net.list(Net.dict(json["comment"])["commentlist"])
         var seen = Set<String>()
         return all.compactMap { item in
-            let cid = Net.str(item["commentid"])
+            let nickname = Net.str(item["nick"])
+            let content = Net.str(item["rootcommentcontent"])
+            let timeMS = Net.int(item["time"]) * 1000
+            guard !content.isEmpty else { return nil }
+            let cid = commentID(Net.str(item["commentid"]),
+                                nickname: nickname,
+                                content: content, timeMS: timeMS)
             guard seen.insert(cid).inserted else { return nil }
             let avatar = Net.str(item["avatarurl"])
-            return SongComment(id: cid, nickname: Net.str(item["nick"]),
+            return SongComment(id: cid, nickname: nickname,
                                avatar: avatar.isEmpty ? nil : avatar,
-                               content: Net.str(item["rootcommentcontent"]),
+                               content: content,
                                liked: Net.int(item["praisenum"]),
-                               timeMS: Net.int(item["time"]) * 1000)
-        }.filter { !$0.content.isEmpty }
+                               timeMS: timeMS)
+        }
     }
 
     private static func kuwoComments(_ song: Song) async -> [SongComment] {
@@ -1730,16 +1800,24 @@ extension SearchService {
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         var seen = Set<String>()
         return Net.list(json["rows"]).compactMap { item in
-            let cid = Net.str(item["id"])
+            let nickname = Net.str(item["u_name"])
+            let content = Net.str(item["msg"])
+            let stamp = formatter.date(from: Net.str(item["time"]))
+            let timeMS = stamp.map {
+                Int($0.timeIntervalSince1970 * 1000)
+            } ?? 0
+            guard !content.isEmpty else { return nil }
+            let cid = commentID(Net.str(item["id"]),
+                                nickname: nickname,
+                                content: content, timeMS: timeMS)
             guard seen.insert(cid).inserted else { return nil }
             let avatar = Net.str(item["u_pic"])
-            let stamp = formatter.date(from: Net.str(item["time"]))
-            return SongComment(id: cid, nickname: Net.str(item["u_name"]),
+            return SongComment(id: cid, nickname: nickname,
                                avatar: avatar.isEmpty ? nil : avatar,
-                               content: Net.str(item["msg"]),
+                               content: content,
                                liked: Net.int(item["like_num"]),
-                               timeMS: stamp.map { Int($0.timeIntervalSince1970 * 1000) } ?? 0)
-        }.filter { !$0.content.isEmpty }
+                               timeMS: timeMS)
+        }
     }
 
     private static func neteaseComments(for song: Song) async -> [SongComment] {
@@ -1780,14 +1858,20 @@ extension SearchService {
         let all = hot.isEmpty ? Net.list(json["comments"]) : hot + Net.list(json["comments"])
         var seen = Set<String>()
         return all.compactMap { item in
-            let cid = Net.str(item["commentId"])
-            guard seen.insert(cid).inserted else { return nil }
             let user = Net.dict(item["user"])
-            return SongComment(id: cid, nickname: Net.str(user["nickname"]),
+            let nickname = Net.str(user["nickname"])
+            let content = Net.str(item["content"])
+            let timeMS = Net.int(item["time"])
+            guard !content.isEmpty else { return nil }
+            let cid = commentID(Net.str(item["commentId"]),
+                                nickname: nickname,
+                                content: content, timeMS: timeMS)
+            guard seen.insert(cid).inserted else { return nil }
+            return SongComment(id: cid, nickname: nickname,
                                avatar: Net.str(user["avatarUrl"]).isEmpty ? nil : Net.str(user["avatarUrl"]),
-                               content: Net.str(item["content"]),
-                               liked: Net.int(item["likedCount"]), timeMS: Net.int(item["time"]))
-        }.filter { !$0.content.isEmpty }
+                               content: content,
+                               liked: Net.int(item["likedCount"]), timeMS: timeMS)
+        }
     }
 
     private static func normalize(_ text: String) -> String {
