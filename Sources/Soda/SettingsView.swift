@@ -183,6 +183,7 @@ struct SettingsView: View {
     @ObservedObject private var themeStore = ThemeStore.shared
     @ObservedObject private var scriptStore = LXScriptStore.shared
     @State private var scriptLink = ""
+    @State private var scriptPaste = ""
     @State private var importingScript = false
     @State private var showScriptImporter = false
     @State private var pendingScript: (text: String, name: String)?
@@ -322,6 +323,21 @@ struct SettingsView: View {
                         .disabled(importingScript || scriptLink.isEmpty)
                         .frame(minHeight: 44)
                     }
+                    TextEditor(text: $scriptPaste)
+                        .frame(minHeight: 88)
+                        .overlay(alignment: .topLeading) {
+                            if scriptPaste.isEmpty {
+                                Text("粘贴脚本内容").foregroundStyle(sodaPalette.secondary)
+                                    .padding(.top, 8).padding(.leading, 5)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    Button(importingScript ? "导入中…" : "粘贴内容导入") {
+                        importScriptText(scriptPaste, name: "粘贴导入")
+                        scriptPaste = ""
+                    }
+                    .disabled(importingScript || scriptPaste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .frame(minHeight: 44)
                     if scriptStore.entries.isEmpty {
                         Text("还没有导入脚本。")
                             .font(.caption).foregroundStyle(sodaPalette.secondary)
@@ -716,17 +732,29 @@ struct SettingsView: View {
             .fileImporter(isPresented: $showScriptImporter,
                           allowedContentTypes: [.item],
                           allowsMultipleSelection: false) { result in
-                guard case .success(let urls) = result,
-                      let url = urls.first else { return }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                guard let data = try? LXScriptFiles.readCoordinatedData(url),
-                      let text = LXScriptFiles.decodeText(data)
-                else {
-                    message = "这个文件读不了，换一份脚本文件再试。"
+                switch result {
+                case .failure(let error):
+                    message = "导入失败：\(error.localizedDescription)"
                     return
+                case .success(let urls):
+                    guard let url = urls.first else {
+                        message = "没有选中文件。"
+                        return
+                    }
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let data: Data
+                    do { data = try LXScriptFiles.readCoordinatedData(url) }
+                    catch {
+                        message = "文件读不了：\(error.localizedDescription)"
+                        return
+                    }
+                    guard let text = LXScriptFiles.decodeText(data) else {
+                        message = "文件内容不是可读文本（\(data.count) 字节），换一份脚本再试。"
+                        return
+                    }
+                    importScriptText(text, name: url.deletingPathExtension().lastPathComponent)
                 }
-                importScriptText(text, name: url.deletingPathExtension().lastPathComponent)
             }
             .confirmationDialog(
                 duplicateScriptName.map { "已经有一份叫「\($0)」的脚本" } ?? "",
@@ -761,12 +789,9 @@ struct SettingsView: View {
                 CarModeView().environmentObject(player).environmentObject(Library.shared)
             }
             .floatingDetailBar(isDark: sodaPalette.isDark)
-            .background {
-                Color.clear
-                    .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-                        Button("好") { message = nil }
-                    } message: { Text(message ?? "") }
-            }
+            .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("好") { message = nil }
+            } message: { Text(message ?? "") }
         }
     }
     private func importScriptLink() {

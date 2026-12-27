@@ -25,6 +25,7 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var showOnboarding = false
     @State private var deepLink: SodaDeepLink?
+    @State private var scriptMessage: String?
     @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         tabInterface
@@ -92,9 +93,18 @@ struct ContentView: View {
             }
         }
         .onOpenURL { url in
+            if url.isFileURL {
+                importScriptFile(url)
+                return
+            }
             guard let link = SodaDeepLink.parse(url) else { return }
             openShared(link)
         }
+        .alert("解析脚本", isPresented: Binding(
+            get: { scriptMessage != nil },
+            set: { if !$0 { scriptMessage = nil } })) {
+            Button("好") { scriptMessage = nil }
+        } message: { Text(scriptMessage ?? "") }
         .onChange(of: scenePhase) { phase in
             if phase == .active { checkClipboardShare() }
         }
@@ -127,6 +137,30 @@ struct ContentView: View {
             if UserDefaults.standard.bool(forKey: "soda.weeklyReport") {
                 library.scheduleWeeklyReport()
             }
+        }
+    }
+
+    private func importScriptFile(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try LXScriptFiles.readCoordinatedData(url)
+            guard let text = LXScriptFiles.decodeText(data) else {
+                scriptMessage = "文件内容不是可读文本，导入失败。"
+                return
+            }
+            Task {
+                do {
+                    let entry = try await LXScriptStore.shared.importScript(
+                        text: text,
+                        fallbackName: url.deletingPathExtension().lastPathComponent)
+                    scriptMessage = "已导入「\(entry.name)」，播放时先用它。"
+                } catch {
+                    scriptMessage = "导入失败：\(error.localizedDescription)"
+                }
+            }
+        } catch {
+            scriptMessage = "文件读不了：\(error.localizedDescription)"
         }
     }
 
