@@ -324,6 +324,14 @@ final class LXScriptRuntime: @unchecked Sendable {
             if (d >= 0 && str[i-1] !== '=') out += String.fromCharCode(((c & 3) << 6) | d);
           } return out;
         };
+        globalThis.__lxAwait = function(value, onOK, onFail) {
+          try {
+            if (value && typeof value.then === 'function') {
+              value.then(onOK, onFail); return true;
+            }
+          } catch (e) { onFail(e); return true; }
+          return false;
+        };
         globalThis.TextEncoder = function() {};
         TextEncoder.prototype.encode = function(str) {
           var utf8 = unescape(encodeURIComponent(String(str)));
@@ -603,12 +611,39 @@ final class LXScriptRuntime: @unchecked Sendable {
     /// LX quality ladder, low to high.
     static let qualityOrder = ["128k", "320k", "flac", "flac24bit"]
     static func lxQuality(token: String) -> String {
-        switch token {
-        case "master", "hires", "flac24bit": return "flac24bit"
-        case "lossless", "flac": return "flac"
-        case "high", "320k": return "320k"
+        switch token.lowercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: " ", with: "") {
+        case "master", "jymaster", "hires", "flac24bit",
+             "24bit", "hi24": return "flac24bit"
+        case "lossless", "flac", "sq": return "flac"
+        case "high", "hq", "320k", "320": return "320k"
+        case "standard", "pq", "128k", "128": return "128k"
         default: return "128k"
         }
+    }
+    /// Declared tiers normalised to the LX ladder, so a
+    /// script declaring "FLAC" or "320" still clamps right.
+    static func normalizedDeclared(_ declared: [String]) -> [String] {
+        var out: [String] = []
+        for tier in declared {
+            let canonical = lxQuality(token: tier)
+            // Unknown spellings fall back to 128k in
+            // lxQuality; only keep them when they really
+            // name the standard tier.
+            let key = tier.lowercased()
+                .replacingOccurrences(of: "-", with: "")
+                .replacingOccurrences(of: "_", with: "")
+                .replacingOccurrences(of: " ", with: "")
+            guard qualityOrder.contains(key)
+                    || ["master", "jymaster", "hires", "lossless",
+                        "high", "standard", "sq", "hq", "pq",
+                        "320", "128", "24bit"].contains(key)
+            else { continue }
+            if !out.contains(canonical) { out.append(canonical) }
+        }
+        return out
     }
     /// Never ask a script for a tier it did not declare:
     /// scripts reject (or silently hang on) unknown tiers.
@@ -617,7 +652,7 @@ final class LXScriptRuntime: @unchecked Sendable {
     static func clampedQuality(token: String,
                                declared: [String]) -> String {
         let wanted = lxQuality(token: token)
-        let known = declared.filter { qualityOrder.contains($0) }
+        let known = normalizedDeclared(declared)
         guard !known.isEmpty else { return wanted }
         let wantRank = qualityOrder.firstIndex(of: wanted) ?? 1
         let atOrBelow = known.filter {
@@ -659,7 +694,6 @@ final class LXScriptRuntime: @unchecked Sendable {
         guard let sourceKey = Self.sourceKey(for: song.platform) else {
             throw LXScriptError.notCompatible
         }
-        let deadline = Date().addingTimeInterval(timeout)
         return try await withCheckedThrowingContinuation { cont in
             var resumed = false
             let finishLock = NSLock()
@@ -689,7 +723,10 @@ final class LXScriptRuntime: @unchecked Sendable {
                 // Scripts may register the handler or declare
                 // sources after an async init request; give
                 // that a short slice of the same deadline.
-                self.waitForHandler(deadline: deadline) { handler in
+                let initSlice = min(2, max(0.2, timeout - 1))
+                self.waitForHandler(
+                    initDeadline: Date().addingTimeInterval(initSlice)
+                ) { handler in
                     guard let handler, !handler.isUndefined else {
                         finish(.failure(LXScriptError.notCompatible))
                         return
@@ -747,10 +784,13 @@ final class LXScriptRuntime: @unchecked Sendable {
                         accept(result)
                         return
                     }
-                    // Promise path. invokeMethod binds `this`
-                    // to the promise; extracting `then` and
-                    // calling it bare throws inside the engine
-                    // and the promise never settles.
+                    // Thenable path, taken over on the JS
+                    // side: __lxAwait calls value.then(...)
+                    // as a method, so `this` stays bound for
+                    // native promises and hand-rolled
+                    // thenables alike. Extracting `then` and
+                    // calling it bare throws inside the
+                    // engine and the promise never settles.
                     let onOK: @convention(block) (JSValue?) -> Void = {
                         accept($0)
                     }
@@ -763,15 +803,11 @@ final class LXScriptRuntime: @unchecked Sendable {
                                 .map { LXScriptError.scriptError($0) }
                                 ?? LXScriptError.noAddress))
                     }
-                    guard result.hasProperty("then") else {
+                    let awaited = ctx.objectForKeyedSubscript(
+                        "__lxAwait")?.call(withArguments: [
+                            result, onOK, onFail] as [Any])
+                    if awaited?.toBool() != true {
                         finish(.failure(LXScriptError.noAddress))
-                        return
-                    }
-                    result.invokeMethod(
-                        "then", withArguments: [onOK, onFail] as [Any])
-                    if let exception = ctx.exception {
-                        finish(.failure(LXScriptError.scriptError(
-                            exception.toString() ?? "")))
                     }
                 }
             }
@@ -781,21 +817,55 @@ final class LXScriptRuntime: @unchecked Sendable {
     /// Poll on the script queue until the request handler
     /// registers or the init slice of the deadline passes.
     private func waitForHandler(
-        deadline: Date, then: @escaping (JSValue?) -> Void
+        initDeadline: Date, then: @escaping (JSValue?) -> Void
     ) {
         lock.lock()
         let handler = requestHandler
         let done = initDone
+        let declaredAny = !declaredSources.isEmpty
         lock.unlock()
-        if handler != nil || done
-            || Date() > deadline.addingTimeInterval(-3) {
+        // Ready once the handler exists and the script has
+        // said what it serves (now or at import time). A
+        // handler alone may still be mid-init, with its
+        // declared lines on the way; asking early would
+        // skip the line check and clamp against nothing.
+        let ready = handler != nil
+            && (done || declaredAny || !entry.sources.isEmpty)
+        if ready || done || Date() >= initDeadline {
             then(handler)
             return
         }
-        queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+        queue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self else { then(nil); return }
-            self.waitForHandler(deadline: deadline, then: then)
+            self.waitForHandler(initDeadline: initDeadline, then: then)
         }
+    }
+
+    /// Speed-test target picked from the lines this
+    /// script declared, so a script serving only one line
+    /// is measured on that line instead of failing a
+    /// fixed first-line song it never claimed to serve.
+    /// Undeclared scripts fall back to the first line.
+    static func speedTest(entry: LXScriptEntry)
+        -> (song: Song, token: String, sourceKey: String) {
+        let platforms: [String: Platform] = [
+            "wy": .netease, "tx": .qq, "kg": .kugou,
+            "kw": .kuwo, "mg": .migu,
+        ]
+        let order = ["wy", "tx", "kg", "kw", "mg"]
+        let key = order.first { entry.sources[$0] != nil } ?? "wy"
+        let probe = NativeSourceConfig.current.probe[key] ?? [:]
+        var song = Song(
+            name: probe["name"] ?? "城市傍晚",
+            artist: probe["artist"] ?? "毛不易",
+            durationMS: Int(probe["durationMS"] ?? "") ?? 251456,
+            platform: platforms[key] ?? .netease,
+            handle: probe["id"] ?? "5257138")
+        song.numericID = probe["numericID"]
+        song.contentID = probe["contentID"]
+        let token = clampedQuality(
+            token: "320k", declared: entry.sources[key] ?? [])
+        return (song, token, key)
     }
 
     /// LX musicInfo shape: interval is mm:ss text, types and
@@ -805,7 +875,8 @@ final class LXScriptRuntime: @unchecked Sendable {
                         quality: String,
                         declared: [String]) -> [String: Any] {
         var types: [String: Any] = [:]
-        for tier in declared.isEmpty ? qualityOrder : declared {
+        let tiers = normalizedDeclared(declared)
+        for tier in tiers.isEmpty ? qualityOrder : tiers {
             var entry: [String: Any] = ["size": ""]
             if sourceKey == "kg" { entry["hash"] = song.handle }
             types[tier] = entry
@@ -815,9 +886,14 @@ final class LXScriptRuntime: @unchecked Sendable {
             "albumName": song.album,
             "albumId": "", "albumMid": "",
             "interval": intervalText(durationMS: song.durationMS),
-            "songmid": song.handle, "id": song.handle,
+            "songmid": song.handle, "mid": song.handle,
+            "id": song.numericID ?? song.handle,
+            "songId": song.numericID ?? song.handle,
+            "numericId": song.numericID ?? "",
+            "numericID": song.numericID ?? "",
             "hash": song.handle, "copyrightId": song.contentID ?? song.handle,
             "contentId": song.contentID ?? song.handle,
+            "contentID": song.contentID ?? song.handle,
             "strMediaMid": song.mediaMid ?? song.handle,
             "mediaMid": song.mediaMid ?? song.handle,
             "pic": song.cover ?? "", "img": song.cover ?? "",

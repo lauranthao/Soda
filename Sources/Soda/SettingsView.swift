@@ -1097,13 +1097,11 @@ struct SodaScriptPage: View {
         testingIDs.insert(entry.id)
         speedResults[entry.id] = "测速中…"
         Task {
-            let song = Song(name: "城市傍晚", artist: "毛不易",
-                            durationMS: 251456, platform: .netease,
-                            handle: "5257138")
+            let target = LXScriptRuntime.speedTest(entry: entry)
             let started = Date()
             do {
                 _ = try await LXScriptRuntime(entry: entry)
-                    .musicURL(song: song, token: "320k")
+                    .musicURL(song: target.song, token: target.token)
                 let ms = Int(Date().timeIntervalSince(started) * 1000)
                 speedMS[entry.id] = ms
                 speedResults[entry.id] = "可用 · \(ms) 毫秒"

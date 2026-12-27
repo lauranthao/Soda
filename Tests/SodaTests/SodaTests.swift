@@ -2503,6 +2503,67 @@ final class Build194Tests: XCTestCase {
             token: "standard", declared: ["320k", "flac"]), "320k")
     }
 
+    func testScriptQualityAliasesAndPayloadIDs() {
+        XCTAssertEqual(LXScriptRuntime.lxQuality(token: "Hi-Res"), "flac24bit")
+        XCTAssertEqual(LXScriptRuntime.lxQuality(token: "SQ"), "flac")
+        XCTAssertEqual(LXScriptRuntime.lxQuality(token: "320"), "320k")
+        XCTAssertEqual(LXScriptRuntime.clampedQuality(
+            token: "master", declared: ["FLAC", "128"]), "flac")
+        var song = Song(name: "a", artist: "b", durationMS: 1000,
+                        platform: .qq, handle: "mid1")
+        song.numericID = "97773"
+        song.mediaMid = "media1"
+        song.contentID = "content1"
+        let payload = LXScriptRuntime.payload(
+            song: song, sourceKey: "tx", quality: "320k",
+            declared: ["320k"])
+        let info = (payload["info"] as? [String: Any])?["musicInfo"]
+            as? [String: Any]
+        XCTAssertEqual(info?["songmid"] as? String, "mid1")
+        XCTAssertEqual(info?["id"] as? String, "97773")
+        XCTAssertEqual(info?["numericID"] as? String, "97773")
+        XCTAssertEqual(info?["mediaMid"] as? String, "media1")
+        XCTAssertEqual(info?["contentID"] as? String, "content1")
+        // Speed test follows the declared line, not a fixed one.
+        let entry = LXScriptEntry(
+            id: "txonly", name: "TxOnly", version: "1", author: "",
+            digest: "", enabled: true,
+            sources: ["tx": ["128k"]], addedAt: 0)
+        let target = LXScriptRuntime.speedTest(entry: entry)
+        XCTAssertEqual(target.sourceKey, "tx")
+        XCTAssertEqual(target.song.platform, .qq)
+        XCTAssertEqual(target.token, "128k")
+        XCTAssertNotNil(target.song.numericID)
+    }
+
+    func testScriptThenableAndSlowInit() async throws {
+        // Hand-rolled thenable plus init finishing after the
+        // old one-second window: both must still resolve.
+        let script = """
+        const { EVENT_NAMES, on, send } = globalThis.lx
+        setTimeout(() => {
+          on(EVENT_NAMES.request, () => ({
+            then: function(ok) { ok('https://example.com/t.mp3') },
+          }))
+          send(EVENT_NAMES.inited, {
+            sources: { wy: { qualitys: ['320k'] } } })
+        }, 1200)
+        """
+        let entry = LXScriptEntry(
+            id: "slowinit", name: "SlowInit", version: "1", author: "",
+            digest: "", enabled: true, sources: [:], addedAt: 0)
+        try script.write(to: LXScriptFiles.fileURL(entry.id),
+                         atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(
+            at: LXScriptFiles.fileURL(entry.id)) }
+        let song = Song(name: "a", artist: "b", durationMS: 1000,
+                        platform: .netease, handle: "1")
+        let answer = try await LXScriptRuntime(entry: entry)
+            .musicURL(song: song, token: "320k")
+        XCTAssertEqual(answer.url.absoluteString,
+                       "https://example.com/t.mp3")
+    }
+
     func testImportedScriptHangTimesOut() async throws {
         let script = """
         const { EVENT_NAMES, on, send } = globalThis.lx
