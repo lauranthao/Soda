@@ -1665,8 +1665,18 @@ final class Player: ObservableObject {
                 currentLoader.invalidate()
                 self.currentLoader = nil
             }
-            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: arrivedTier, identity: identity)
+            let itemBuildStarted = Date()
+            var made = makeItem(url: playURL, song: song,
+                                bypassCache: fresh || crossOnly,
+                                tier: arrivedTier, identity: identity)
             var item = made.item
+            let itemBuildMilliseconds = Int(
+                Date().timeIntervalSince(itemBuildStarted) * 1000)
+            if itemBuildMilliseconds >= 80 {
+                SodaDiagnostics.shared.record(
+                    category: "播放耗时",
+                    message: "缓存与播放器项目准备耗时 \(itemBuildMilliseconds)ms")
+            }
             await applyEQBeforeInstall(to: item)
             guard isCurrentStart(), !Task.isCancelled else { made.loader?.invalidate(); return }
             if playURL.isFileURL {
