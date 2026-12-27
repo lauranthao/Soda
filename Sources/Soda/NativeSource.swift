@@ -118,7 +118,7 @@ struct NativeSourceConfig: Codable, Sendable {
     var wyLosslessHedgeMS: Int = 600
     var wyMirrorHedgeMS: Int = 450
     var crossHedgeMS: Int = 400
-    var tierHoldMS: Int = 1500
+    var tierHoldMS: Int = 800
     var preresolveLeadSeconds: Int = 90
     /// Signed stream addresses die young; eight minutes
     /// keeps a repeat play instant without handing back a
@@ -395,7 +395,7 @@ struct NativeSourceConfig: Codable, Sendable {
         copy.wyLosslessHedgeMS = min(8000, max(0, wyLosslessHedgeMS))
         copy.wyMirrorHedgeMS = min(5000, max(0, wyMirrorHedgeMS))
         copy.crossHedgeMS = min(5000, max(0, crossHedgeMS))
-        copy.tierHoldMS = min(5000, max(1500, tierHoldMS))
+        copy.tierHoldMS = min(5000, max(0, tierHoldMS))
         copy.preresolveLeadSeconds = min(120, max(5, preresolveLeadSeconds))
         copy.cacheMinutes = min(60, max(1, cacheMinutes))
         // Only allowlisted https endpoints are ever followed;
@@ -654,25 +654,67 @@ struct NativeSourceProvider {
     private static func withBudget(
         _ attempt: @escaping Attempt
     ) async throws -> ResolvedStream {
-        // With imported scripts leading, the whole resolve
-        // (scripts, own line, fallback) stays inside ten
-        // seconds: the spinner always ends in sound or an
-        // error, never in an open-ended wait.
+        // With imported scripts as fallback, the whole
+        // resolve stays inside ten seconds: the spinner
+        // always ends in sound or an error.
         let budgetMS = LXScriptResolver.hasEnabled
             ? min(NativeSourceConfig.current.resolveBudgetMS, 10_000)
             : NativeSourceConfig.current.resolveBudgetMS
-        return try await withThrowingTaskGroup(of: ResolvedStream.self) { group in
-            group.addTask { try await attempt() }
-            group.addTask {
-                try await Task.sleep(
-                    nanoseconds: UInt64(max(budgetMS, 1)) * 1_000_000)
-                throw miss("等太久了，换个网络或稍后再试", kind: .timeout)
+        // Unstructured race, not a task group: a group
+        // waits for every child on exit, so a loser that
+        // ignores cancellation (a script continuation)
+        // held the winner hostage until its own timeout.
+        // Here the first answer resumes at once and the
+        // losers are cancelled without being awaited.
+        let box = RaceBox()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                box.begin(cont)
+                box.add(Task {
+                    do { box.finish(.success(try await attempt())) }
+                    catch { box.finish(.failure(error)) }
+                })
+                box.add(Task {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(max(budgetMS, 1)) * 1_000_000)
+                    if !Task.isCancelled {
+                        box.finish(.failure(miss(
+                            "等太久了，换个网络或稍后再试",
+                            kind: .timeout)))
+                    }
+                })
             }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else {
-                throw miss("这首歌暂时放不了，稍后再试")
-            }
-            return first
+        } onCancel: {
+            box.finish(.failure(CancellationError()))
+        }
+    }
+
+    /// First-answer race state: resumes exactly once,
+    /// cancels the losers, never waits for them.
+    private final class RaceBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cont: CheckedContinuation<ResolvedStream, Error>?
+        private var tasks: [Task<Void, Never>] = []
+        private var done = false
+        func begin(_ cont: CheckedContinuation<ResolvedStream, Error>) {
+            lock.lock(); self.cont = cont; lock.unlock()
+        }
+        func add(_ task: Task<Void, Never>) {
+            lock.lock()
+            if done { lock.unlock(); task.cancel(); return }
+            tasks.append(task); lock.unlock()
+        }
+        func finish(_ result: Result<ResolvedStream, Error>) {
+            lock.lock()
+            guard !done, let cont else { lock.unlock(); return }
+            done = true
+            let losers = tasks; tasks = []
+            lock.unlock()
+            losers.forEach { $0.cancel() }
+            cont.resume(with: result)
+        }
+        var isDone: Bool {
+            lock.lock(); defer { lock.unlock() }; return done
         }
     }
 
@@ -755,7 +797,7 @@ struct NativeSourceProvider {
             let configVersion = NativeSourceConfig.current.version
             do {
                 var stream = try await Self.withBudget {
-                    try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: target.contentID, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube, album: song.album, cover: song.cover)
+                    try await Self.resolveURL(line: target.line, id: target.id, token: token, mediaMid: target.mediaMid, numericID: target.numericID, contentID: target.contentID, name: song.name, artist: song.artist, durationMS: song.durationMS, imported: song.platform == .spotify || song.platform == .youtube, album: song.album, cover: song.cover, fresh: fresh)
                 }
                 // Final honesty cap: no route reports above
                 // the picked tier or above its measured rate.
@@ -896,7 +938,7 @@ struct NativeSourceProvider {
         mediaMid: String?, numericID: String?, contentID: String?,
         name: String, artist: String, durationMS: Int, imported: Bool = false,
         album: String = "", nativeOnly: Bool = false,
-        cover: String? = nil
+        cover: String? = nil, fresh: Bool = false
     ) async throws -> ResolvedStream {
         let config = NativeSourceConfig.current
         guard let line, let id, !id.isEmpty, config.isEnabled(line.rawValue) else {
@@ -907,7 +949,7 @@ struct NativeSourceProvider {
                 song.cover = cover; song.mediaMid = mediaMid
                 song.contentID = contentID
                 if let stream = try? await LXScriptResolver.resolve(
-                    song: song, token: token) {
+                    song: song, token: token, fresh: fresh) {
                     return stream
                 }
             }
@@ -931,8 +973,12 @@ struct NativeSourceProvider {
         // The track's own handle is excluded from the search
         // so the race never duplicates the native request.
         if !nativeOnly, LXScriptResolver.hasEnabled {
-            // Imported scripts first, then the track's own
-            // line, then the same-song fallback.
+            // The track's own line leads at 0 ms; imported
+            // scripts join 250 ms later as the fallback, or
+            // at once when the line fails. The same-song
+            // search stays last. Scripts in front were the
+            // slowdown: a hanging script delayed the line
+            // that used to answer in under a second.
             let platform: Platform = switch line {
             case .wy: .netease
             case .tx: .qq
@@ -947,33 +993,26 @@ struct NativeSourceProvider {
                             platform: platform, handle: id)
             song.cover = cover; song.mediaMid = mediaMid
             song.contentID = contentID
-            // Imported scripts lead, but the native line no
-            // longer waits for them to finish or time out:
-            // it joins after a short head start and the
-            // first address that lands plays. A slow or
-            // hanging script used to add its whole timeout
-            // (up to six seconds) before the line was even
-            // asked; now it can only delay sound by the
-            // head start when the line is faster.
+            song.numericID = numericID
             let scriptAttempt: Attempt = {
                 try await LXScriptResolver.resolve(
-                    song: song, token: token)
+                    song: song, token: token, fresh: fresh)
             }
-            let lineAttempt: Attempt = {
-                do { return try await native() } catch {
-                    guard !name.isEmpty,
-                          config.isEnabled("cross") else {
-                        throw error
-                    }
-                    return try await crossResolve(
-                        name: name, artist: artist,
-                        durationMS: durationMS, token: token,
-                        album: album, imported: imported,
-                        excludeLine: line, excludeHandle: id)
+            do {
+                return try await preferred(
+                    native, backup: scriptAttempt, delayMS: 250)
+            } catch {
+                if error is CancellationError { throw error }
+                guard !name.isEmpty,
+                      config.isEnabled("cross") else {
+                    throw error
                 }
+                return try await crossResolve(
+                    name: name, artist: artist,
+                    durationMS: durationMS, token: token,
+                    album: album, imported: imported,
+                    excludeLine: line, excludeHandle: id)
             }
-            return try await preferred(
-                scriptAttempt, backup: lineAttempt, delayMS: 700)
         }
         if !nativeOnly, !name.isEmpty, config.isEnabled("cross") {
             if token == "master" {
@@ -1248,7 +1287,7 @@ struct NativeSourceProvider {
             var pending = attempts.count
             var holdGeneration = 0
             var lastError: Error = miss("这首歌暂时放不了，稍后再试")
-            let baseHoldMS = max(NativeSourceConfig.current.tierHoldMS, 1500)
+            let baseHoldMS = max(NativeSourceConfig.current.tierHoldMS, 0)
             while pending > 0 {
                 guard let (index, result) = try await group.next()
                 else { break }
@@ -1275,13 +1314,12 @@ struct NativeSourceProvider {
                             && tokenRank(stream.actualToken)
                                 > tokenRank(held?.actualToken ?? "128k")) {
                         held = stream
-                        // Weak matches wait longer for an
-                        // exact recording: tier 2 holds
-                        // 1.5 s, tier 3 holds 2.5 s.
+                        // Weak matches wait a little longer
+                        // for an exact recording.
                         holdGeneration += 1
                         let generation = holdGeneration
                         let holdMS = tier >= 3
-                            ? max(baseHoldMS + 1000, 2500)
+                            ? baseHoldMS + 400
                             : baseHoldMS
                         group.addTask {
                             try? await Task.sleep(
@@ -1310,45 +1348,59 @@ struct NativeSourceProvider {
     private static func preferred(
         _ native: @escaping Attempt, backup: @escaping Attempt, delayMS: Int
     ) async throws -> ResolvedStream {
-        try await withThrowingTaskGroup(
-            of: (Int, Result<ResolvedStream, Error>?).self
-        ) { group in
-            func run(_ index: Int, _ attempt: @escaping Attempt) {
-                group.addTask {
-                    do { return (index, .success(try await attempt())) }
-                    catch { return (index, .failure(error)) }
-                }
+        // Unstructured race for the same reason as
+        // withBudget: the winner must reach the player
+        // the moment it lands, not after a cancelled
+        // loser (script continuation, slow request)
+        // finally gives up.
+        let box = RaceBox()
+        let stateLock = NSLock()
+        var backupStarted = false
+        var nativeError: Error?
+        var backupError: Error?
+        func startBackup() {
+            stateLock.lock()
+            guard !backupStarted, !box.isDone else {
+                stateLock.unlock(); return
             }
-            run(0, native)
-            group.addTask {
-                try? await Task.sleep(
-                    nanoseconds: UInt64(max(delayMS, 0)) * 1_000_000)
-                return (-1, nil)
+            backupStarted = true
+            stateLock.unlock()
+            box.add(Task {
+                do { box.finish(.success(try await backup())) }
+                catch {
+                    stateLock.lock()
+                    backupError = error
+                    let lead = nativeError
+                    stateLock.unlock()
+                    if let lead { box.finish(.failure(lead)) }
+                }
+            })
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                box.begin(cont)
+                box.add(Task {
+                    do { box.finish(.success(try await native())) }
+                    catch {
+                        stateLock.lock()
+                        nativeError = error
+                        let other = backupError
+                        stateLock.unlock()
+                        if other != nil {
+                            box.finish(.failure(error))
+                        } else {
+                            startBackup()
+                        }
+                    }
+                })
+                box.add(Task {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(max(delayMS, 0)) * 1_000_000)
+                    if !Task.isCancelled { startBackup() }
+                })
             }
-            var backupStarted = false
-            var nativeError: Error?
-            var backupError: Error?
-            while let (index, result) = try await group.next() {
-                try Task.checkCancellation()
-                switch result {
-                case .success(let stream)?:
-                    group.cancelAll()
-                    return stream
-                case .failure(let error)?:
-                    if index == 0 { nativeError = error } else { backupError = error }
-                case nil:
-                    break
-                }
-                if !backupStarted, index != 1 {
-                    backupStarted = true
-                    run(1, backup)
-                }
-                if let nativeError, backupError != nil {
-                    group.cancelAll()
-                    throw nativeError
-                }
-            }
-            throw nativeError ?? backupError ?? miss("这首歌暂时放不了，稍后再试")
+        } onCancel: {
+            box.finish(.failure(CancellationError()))
         }
     }
 
@@ -1389,7 +1441,7 @@ struct NativeSourceProvider {
                 return index < other.0
             }
             var lastError: Error = miss("这首歌暂时放不了，稍后再试")
-            let holdMS = max(NativeSourceConfig.current.tierHoldMS, 2000)
+            let holdMS = max(NativeSourceConfig.current.tierHoldMS, 0)
             var holdStarted = false
             while !pending.isEmpty {
                 if let held, pending.allSatisfy({ $0 > held.0 }),
@@ -1420,14 +1472,12 @@ struct NativeSourceProvider {
                             return (-1, .failure(CancellationError()))
                         }
                     }
-                    // The lead attempt wins at once only when
-                    // it really carries the wanted tier; a
-                    // downgrade from the lead is held for a
-                    // backup that might carry it.
-                    if index == 0,
-                       wantedToken.map({
-                           tokenRank(url.actualToken) >= tokenRank($0)
-                       }) ?? true {
+                    // The lead attempt wins at once, even
+                    // on a downgrade: holding a playable
+                    // address for a maybe-better tier was
+                    // the wait the listener felt. The
+                    // actual tier is reported honestly.
+                    if index == 0 {
                         group.cancelAll()
                         return url
                     }

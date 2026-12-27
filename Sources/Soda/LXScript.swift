@@ -694,7 +694,11 @@ final class LXScriptRuntime: @unchecked Sendable {
         guard let sourceKey = Self.sourceKey(for: song.platform) else {
             throw LXScriptError.notCompatible
         }
-        return try await withCheckedThrowingContinuation { cont in
+        // Cancellation resumes at once: a race loser must
+        // not sit in this continuation until its timeout.
+        let cancelBox = LXCancelBox()
+        return try await withTaskCancellationHandler {
+          try await withCheckedThrowingContinuation { cont in
             var resumed = false
             let finishLock = NSLock()
             let finish: (Result<Answer, Error>) -> Void = { result in
@@ -704,6 +708,7 @@ final class LXScriptRuntime: @unchecked Sendable {
                 finishLock.unlock()
                 if first { cont.resume(with: result) }
             }
+            cancelBox.set { finish(.failure(CancellationError())) }
             DispatchQueue.global().asyncAfter(
                 deadline: .now() + timeout) {
                 finish(.failure(LXScriptError.timedOut))
@@ -819,6 +824,9 @@ final class LXScriptRuntime: @unchecked Sendable {
                     }
                 }
             }
+          }
+        } onCancel: {
+            cancelBox.fire()
         }
     }
 
@@ -915,6 +923,28 @@ final class LXScriptRuntime: @unchecked Sendable {
     }
 }
 
+/// Holds the finish closure so task cancellation can
+/// resume a script continuation immediately.
+final class LXCancelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (() -> Void)?
+    private var fired = false
+    func set(_ action: @escaping () -> Void) {
+        lock.lock()
+        self.action = action
+        let fireNow = fired
+        lock.unlock()
+        if fireNow { action() }
+    }
+    func fire() {
+        lock.lock()
+        fired = true
+        let action = self.action
+        lock.unlock()
+        action?()
+    }
+}
+
 enum LXScriptResolver {
     // One live runtime per script, kept across songs so
     // initialisation (script evaluation plus its async
@@ -930,13 +960,23 @@ enum LXScriptResolver {
         return made
     }
 
+    /// A runtime that timed out may have a wedged JS
+    /// queue; drop it so the next song rebuilds fresh
+    /// instead of queueing behind the hang.
+    static func evict(_ entry: LXScriptEntry) {
+        poolLock.lock()
+        pool[entry.id + "|" + entry.digest] = nil
+        poolLock.unlock()
+    }
+
     static var hasEnabled: Bool {
         LXScriptFiles.loadIndex().contains { $0.enabled }
     }
 
     // Answers already known are reused instead of asking the
-    // script again: a found address for ten minutes, a failure
-    // for half a minute, keyed by script, song and tier.
+    // script again: a found address for three minutes
+    // (signed addresses die young), a failure for half a
+    // minute, keyed by script, song and tier.
     private static let cacheLock = NSLock()
     private static var cache: [String: (stream: ResolvedStream?,
                                         until: Date)] = [:]
@@ -960,7 +1000,7 @@ enum LXScriptResolver {
                                  _ stream: ResolvedStream?) {
         cacheLock.lock()
         cache[key] = (stream, Date().addingTimeInterval(
-            stream == nil ? 30 : 600))
+            stream == nil ? 30 : 180))
         if cache.count > 300 {
             cache = cache.filter { $0.value.until > Date() }
         }
@@ -972,66 +1012,104 @@ enum LXScriptResolver {
     /// One hanging script no longer blocks the ones behind
     /// it, and the whole race is capped so the native line
     /// still gets its turn quickly.
-    static func resolve(song: Song, token: String) async throws
+    static func resolve(song: Song, token: String,
+                        fresh: Bool = false) async throws
         -> ResolvedStream {
         let entries = LXScriptFiles.loadIndex()
             .filter { $0.enabled }
         guard !entries.isEmpty else {
             throw LXScriptError.noAddress
         }
-        for entry in entries {
-            if let hit = cached(cacheKey(entry, song, token)),
-               let stream = hit {
-                return stream
+        // Fresh (recovery after a drop) never reuses the
+        // address that just died.
+        if !fresh {
+            for entry in entries {
+                if let hit = cached(cacheKey(entry, song, token)),
+                   let stream = hit {
+                    return stream
+                }
             }
         }
-        let pending = entries.filter {
+        let pending = fresh ? entries : entries.filter {
             cached(cacheKey($0, song, token)) == nil
         }
         guard !pending.isEmpty else {
             throw LXScriptError.noAddress
         }
-        return try await withThrowingTaskGroup(
-            of: ResolvedStream.self
-        ) { group in
-            for entry in pending {
-                group.addTask {
-                    do {
-                        let answer = try await runtime(for: entry)
-                            .musicURL(song: song, token: token,
-                                      timeout: 4)
-                        let stream = ResolvedStream(
-                            url: answer.url, source: "script",
-                            actualToken: answer.quality)
-                        remember(cacheKey(entry, song, token),
-                                 stream)
-                        return stream
-                    } catch {
-                        remember(cacheKey(entry, song, token),
-                                 nil)
-                        let reason = (error as? LocalizedError)?
-                            .errorDescription
-                            ?? error.localizedDescription
-                        Task { @MainActor in
-                            SodaDiagnostics.shared.record(
-                                category: "解析脚本",
-                                message: "「\(entry.name)」\(reason)")
+        // Unstructured race: first address wins and is
+        // handed over at once. A task group would wait
+        // for every cancelled script to reach its own
+        // timeout before returning the winner.
+        let lock = NSLock()
+        var cont: CheckedContinuation<ResolvedStream, Error>?
+        var tasks: [Task<Void, Never>] = []
+        var done = false
+        var failures = 0
+        var lastError: Error = LXScriptError.noAddress
+        func finish(_ result: Result<ResolvedStream, Error>) {
+            lock.lock()
+            guard !done, let cont else { lock.unlock(); return }
+            done = true
+            let losers = tasks; tasks = []
+            lock.unlock()
+            losers.forEach { $0.cancel() }
+            cont.resume(with: result)
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { c in
+                lock.lock(); cont = c; lock.unlock()
+                for entry in pending {
+                    let task = Task {
+                        do {
+                            let answer = try await runtime(for: entry)
+                                .musicURL(song: song, token: token,
+                                          timeout: 4)
+                            let stream = ResolvedStream(
+                                url: answer.url, source: "script",
+                                actualToken: answer.quality)
+                            remember(cacheKey(entry, song, token),
+                                     stream)
+                            finish(.success(stream))
+                        } catch {
+                            // A cancelled loser says nothing
+                            // about the script: no negative
+                            // cache, no diagnostic, and a
+                            // timed-out runtime is evicted
+                            // only on a real timeout.
+                            if error is CancellationError {
+                                return
+                            }
+                            if case LXScriptError.timedOut = error {
+                                evict(entry)
+                            }
+                            remember(cacheKey(entry, song, token),
+                                     nil)
+                            let reason = (error as? LocalizedError)?
+                                .errorDescription
+                                ?? error.localizedDescription
+                            Task { @MainActor in
+                                SodaDiagnostics.shared.record(
+                                    category: "解析脚本",
+                                    message: "「\(entry.name)」\(reason)")
+                            }
+                            lock.lock()
+                            failures += 1
+                            lastError = error
+                            let allFailed = failures >= pending.count
+                            let report = lastError
+                            lock.unlock()
+                            if allFailed {
+                                finish(.failure(report))
+                            }
                         }
-                        throw error
                     }
+                    lock.lock()
+                    if done { lock.unlock(); task.cancel() }
+                    else { tasks.append(task); lock.unlock() }
                 }
             }
-            var lastError: Error = LXScriptError.noAddress
-            while let result = await group.nextResult() {
-                switch result {
-                case .success(let stream):
-                    group.cancelAll()
-                    return stream
-                case .failure(let error):
-                    lastError = error
-                }
-            }
-            throw lastError
+        } onCancel: {
+            finish(.failure(CancellationError()))
         }
     }
 }
