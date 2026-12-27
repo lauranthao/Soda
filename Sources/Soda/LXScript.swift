@@ -78,6 +78,22 @@ enum LXScriptFiles {
     static func scriptText(_ entry: LXScriptEntry) -> String? {
         try? String(contentsOf: fileURL(entry.id), encoding: .utf8)
     }
+    /// Coordinated read so an iCloud placeholder is
+    /// materialised by its file provider before reading.
+    static func readCoordinatedData(_ url: URL) throws -> Data {
+        var readError: Error?
+        var coordinatorError: NSError?
+        var data: Data?
+        NSFileCoordinator().coordinate(
+            readingItemAt: url, options: [],
+            error: &coordinatorError) { coordinatedURL in
+            do { data = try Data(contentsOf: coordinatedURL) }
+            catch { readError = error }
+        }
+        if let coordinatorError { throw coordinatorError }
+        if let readError { throw readError }
+        return data ?? Data()
+    }
     static func decodeText(_ data: Data) -> String? {
         for encoding in [String.Encoding.utf8, .utf16, .isoLatin1] {
             if let text = String(data: data, encoding: encoding),
@@ -221,9 +237,19 @@ final class LXScriptRuntime: @unchecked Sendable {
             self.lock.lock(); self.timers[id]?.cancel()
             self.timers[id] = nil; self.lock.unlock()
         }
-        let aes: @convention(block) (String, String, String) -> String = {
-            data, key, iv in
-            LXScriptRuntime.aesEncrypt(data: data, key: key, iv: iv)
+        let aesEncrypt: @convention(block)
+            (String, String, String, String, String) -> String = {
+            data, key, iv, mode, padding in
+            LXScriptRuntime.aes(data: data, key: key, iv: iv,
+                                mode: mode, padding: padding,
+                                encrypt: true)
+        }
+        let aesDecrypt: @convention(block)
+            (String, String, String, String, String) -> String = {
+            data, key, iv, mode, padding in
+            LXScriptRuntime.aes(data: data, key: key, iv: iv,
+                                mode: mode, padding: padding,
+                                encrypt: false)
         }
         let randomBytes: @convention(block) (Int) -> String = { count in
             var bytes = [UInt8](repeating: 0, count: max(0, min(count, 4096)))
@@ -241,7 +267,8 @@ final class LXScriptRuntime: @unchecked Sendable {
             "on": on, "send": send, "request": request,
             "utils": [
                 "crypto": ["md5": md5, "sha1": sha1, "sha256": sha256,
-                           "aesEncrypt": aes,
+                           "__aesEncrypt": aesEncrypt,
+                           "__aesDecrypt": aesDecrypt,
                            "randomBytes": randomBytes],
                 "buffer": [:], "zlib": [:],
             ],
@@ -354,6 +381,36 @@ final class LXScriptRuntime: @unchecked Sendable {
           inflate: function(data, cb) { cb && cb(new Error('unsupported')); },
           deflate: function(data, cb) { cb && cb(new Error('unsupported')); },
         };
+        function __isAESMode(value) {
+          return typeof value === 'string' &&
+            /(^|[-_/])(cbc|ecb)($|[-_/])/i.test(value);
+        }
+        function __aesArgs(args) {
+          var data = args[0], key = '', iv = '', mode = '', padding = '';
+          if (__isAESMode(args[1])) {
+            // data, mode, key, iv[, padding]
+            mode = args[1]; key = args[2]; iv = args[3];
+            padding = args[4];
+          } else {
+            // data, key, iv[, mode[, padding]]
+            key = args[1]; iv = args[2];
+            mode = args[3]; padding = args[4];
+          }
+          if (!__isAESMode(mode)) mode = iv ? 'cbc' : 'ecb';
+          if (!padding) padding = 'Pkcs7';
+          return [__toBinary(data), __toBinary(key),
+                  __toBinary(iv), String(mode), String(padding)];
+        }
+        globalThis.lx.utils.crypto.aesEncrypt = function() {
+          var a = __aesArgs(arguments);
+          return globalThis.lx.utils.crypto.__aesEncrypt(
+            a[0], a[1], a[2], a[3], a[4]);
+        };
+        globalThis.lx.utils.crypto.aesDecrypt = function() {
+          var a = __aesArgs(arguments);
+          return globalThis.lx.utils.crypto.__aesDecrypt(
+            a[0], a[1], a[2], a[3], a[4]);
+        };
         """)
         ctx.exception = nil
         ctx.evaluateScript(script)
@@ -427,34 +484,74 @@ final class LXScriptRuntime: @unchecked Sendable {
         }.resume()
     }
 
-    static func aesEncrypt(data: String, key: String,
-                           iv: String) -> String {
+    static func aes(data: String, key: String, iv: String,
+                    mode: String, padding: String,
+                    encrypt: Bool) -> String {
         func bytes(_ text: String) -> [UInt8] {
             text.unicodeScalars.map { UInt8($0.value & 0xff) }
         }
-        let input = bytes(data)
+        var input = bytes(data)
         var keyBytes = bytes(key)
-        if ![16, 24, 32].contains(keyBytes.count) {
+        if keyBytes.count > 32 {
             keyBytes = Array(keyBytes.prefix(32))
-            while keyBytes.count < 16 { keyBytes.append(0) }
-            if ![16, 24, 32].contains(keyBytes.count) {
-                keyBytes = Array(keyBytes.prefix(16))
+        } else if ![16, 24, 32].contains(keyBytes.count) {
+            let target = keyBytes.count <= 16 ? 16
+                : (keyBytes.count <= 24 ? 24 : 32)
+            while keyBytes.count < target { keyBytes.append(0) }
+        }
+        let modeText = mode.lowercased()
+        let useECB = modeText.contains("ecb")
+            || (!modeText.contains("cbc") && iv.isEmpty)
+        var ivBytes = bytes(iv)
+        if ivBytes.count > 16 {
+            ivBytes = Array(ivBytes.prefix(16))
+        }
+        while ivBytes.count < 16 { ivBytes.append(0) }
+
+        let paddingText = padding.lowercased()
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "_", with: "")
+        let zeroPadding = paddingText.contains("zero")
+        let noPadding = paddingText == "no"
+            || paddingText == "none"
+            || paddingText == "nopadding"
+        if encrypt && zeroPadding {
+            let remainder = input.count % kCCBlockSizeAES128
+            if remainder != 0 {
+                input.append(contentsOf: [UInt8](
+                    repeating: 0,
+                    count: kCCBlockSizeAES128 - remainder))
             }
         }
-        let ivBytes = bytes(iv)
+        var options = CCOptions(0)
+        if useECB { options |= CCOptions(kCCOptionECBMode) }
+        if !zeroPadding && !noPadding {
+            options |= CCOptions(kCCOptionPKCS7Padding)
+        }
         var out = [UInt8](repeating: 0,
                           count: input.count + kCCBlockSizeAES128)
         var moved = 0
-        let status = CCCrypt(
-            CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES),
-            CCOptions(kCCOptionPKCS7Padding
-                      | (ivBytes.isEmpty ? kCCOptionECBMode : 0)),
-            keyBytes, keyBytes.count,
-            ivBytes.isEmpty ? nil : UnsafeRawPointer(ivBytes),
-            input, input.count, &out, out.count, &moved)
+        let status = keyBytes.withUnsafeBufferPointer { keyBuffer in
+            ivBytes.withUnsafeBufferPointer { ivBuffer in
+                input.withUnsafeBufferPointer { inputBuffer in
+                    out.withUnsafeMutableBufferPointer { outBuffer in
+                        CCCrypt(
+                            CCOperation(encrypt ? kCCEncrypt : kCCDecrypt),
+                            CCAlgorithm(kCCAlgorithmAES), options,
+                            keyBuffer.baseAddress, keyBytes.count,
+                            useECB ? nil : ivBuffer.baseAddress,
+                            inputBuffer.baseAddress, input.count,
+                            outBuffer.baseAddress, out.count, &moved)
+                    }
+                }
+            }
+        }
         guard status == kCCSuccess else { return "" }
-        return String(out.prefix(moved).map {
-            Character(UnicodeScalar($0)) })
+        var result = Array(out.prefix(moved))
+        if !encrypt && zeroPadding {
+            while result.last == 0 { result.removeLast() }
+        }
+        return String(result.map { Character(UnicodeScalar($0)) })
     }
 
     /// Run the script once and collect what it declares.

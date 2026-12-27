@@ -2425,6 +2425,18 @@ final class Build194Tests: XCTestCase {
             "https")
     }
 
+    func testCoordinatedScriptFileRead() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".js")
+        try "globalThis.lx".write(
+            to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(
+            String(data: try LXScriptFiles.readCoordinatedData(url),
+                   encoding: .utf8),
+            "globalThis.lx")
+    }
+
     func testImportedScriptProbeAndMusicURL() async throws {
         let script = """
         // @name TestScript
@@ -2436,6 +2448,20 @@ final class Build194Tests: XCTestCase {
           utils.buffer.from('0123456789abcdef', 'utf8'),
           utils.buffer.from('abcdef0123456789', 'utf8'))
         if (!enc || enc.length < 16) throw new Error('aes')
+        const key = utils.buffer.from('0123456789abcdef', 'utf8')
+        const iv = utils.buffer.from('abcdef0123456789', 'utf8')
+        const plain = utils.buffer.from('hello', 'utf8')
+        const five = utils.crypto.aesEncrypt(
+          plain, key, iv, 'cbc', 'Pkcs7')
+        if (five !== enc) throw new Error('aes five')
+        if (utils.crypto.aesDecrypt(
+              five, key, iv, 'aes-128-cbc', 'Pkcs7') !== plain)
+          throw new Error('aes decrypt cbc')
+        const ecb = utils.crypto.aesEncrypt(
+          plain, 'aes-128-ecb', key, '')
+        if (utils.crypto.aesDecrypt(
+              ecb, key, '', 'ecb', 'Pkcs7') !== plain)
+          throw new Error('aes decrypt ecb')
         if (utils.crypto.randomBytes(8).length !== 8) throw new Error('rand')
         if (new TextDecoder().decode(new TextEncoder().encode('歌')) !== '歌')
           throw new Error('text')

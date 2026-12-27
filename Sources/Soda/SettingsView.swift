@@ -720,7 +720,7 @@ struct SettingsView: View {
                       let url = urls.first else { return }
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                guard let data = try? Data(contentsOf: url),
+                guard let data = try? LXScriptFiles.readCoordinatedData(url),
                       let text = LXScriptFiles.decodeText(data)
                 else {
                     message = "这个文件读不了，换一份脚本文件再试。"
