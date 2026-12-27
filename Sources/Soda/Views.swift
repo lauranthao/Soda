@@ -874,11 +874,15 @@ struct SongRow: View {
                         SodaArtwork(cover: song.cover, size: SodaLayout.trackArtwork,
                                     isPlaying: player.current?.id == song.id && player.isPlaying)
                     }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(song.name).font(.body.weight(.medium)).tracking(-0.2).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(song.name)
+                            .font(.body.weight(
+                                player.current?.id == song.id
+                                    ? .semibold : .regular))
+                            .tracking(-0.3).lineLimit(1)
                             .truncationMode(.tail)
                             .foregroundStyle(player.current?.id == song.id ? sodaAccentText : sodaPalette.text)
-                        Text(subtitleOverride ?? song.artist).font(.footnote).foregroundStyle(sodaPalette.secondary).lineLimit(1)
+                        Text(subtitleOverride ?? song.artist).font(.subheadline).foregroundStyle(sodaPalette.secondary).lineLimit(1)
                         if let fraction = player.downloadProgress[song.id] {
                             HStack(spacing: 6) {
                                 if fraction >= 0 {

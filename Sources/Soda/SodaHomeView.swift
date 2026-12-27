@@ -49,7 +49,7 @@ struct SodaHomeView: View {
             GeometryReader { geo in
                 let width = geo.size.width
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: SodaSpacing.xl) {
+                    LazyVStack(alignment: .leading, spacing: SodaSpacing.xxxl) {
                         SodaPageHeader(title: "主页",
                                        subtitle: "从最近播放开始，也可以探索新的声音与灵感。")
                             .padding(.horizontal, inset(width))
@@ -125,7 +125,7 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle("专属精选推荐", width: width)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: SodaSpacing.md) {
+                    LazyHStack(spacing: SodaSpacing.lg) {
                         ForEach(featured) { item in
                             if let album = item.album {
                                 NavigationLink {
@@ -176,7 +176,7 @@ struct SodaHomeView: View {
                 .init(color: .black.opacity(0.78), location: 1),
             ], startPoint: .top, endPoint: .bottom)
             VStack(alignment: .leading, spacing: 3) {
-                Text(item.eyebrow).font(.subheadline)
+                Text(item.eyebrow).font(.footnote.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(1).minimumScaleFactor(0.8)
                     .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
@@ -191,11 +191,15 @@ struct SodaHomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
             }
-            .padding(18)
+            .padding(20)
             .frame(width: cardWidth, alignment: .leading)
         }
         .frame(width: cardWidth, height: cardHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+            .strokeBorder(.white.opacity(0.14),
+                          lineWidth: SodaElevation.hairline))
+        .shadow(color: .black.opacity(0.18), radius: 20, y: 10)
         .contentShape(Rectangle())
     }
 
@@ -214,7 +218,7 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle(title, width: width)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: SodaSpacing.md) {
+                    LazyHStack(alignment: .top, spacing: SodaSpacing.lg) {
                         ForEach(Array(songs.prefix(20))) { song in
                             Button { player.play(song, in: songs) } label: {
                                 coverCard(cover: song.cover,
@@ -237,7 +241,7 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle("我的歌单", width: width)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: SodaSpacing.md) {
+                    LazyHStack(alignment: .top, spacing: SodaSpacing.lg) {
                         ForEach(lists) { playlist in
                             NavigationLink {
                                 SongListView(title: playlist.name,
@@ -263,7 +267,7 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle("收藏专辑", width: width)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: SodaSpacing.md) {
+                    LazyHStack(alignment: .top, spacing: SodaSpacing.lg) {
                         ForEach(library.favouriteAlbums) { album in
                             NavigationLink { AlbumView(album: album) } label: {
                                 coverCard(cover: album.cover,
@@ -285,10 +289,10 @@ struct SodaHomeView: View {
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 sectionTitle("收藏歌手", width: width)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: SodaSpacing.md) {
+                    LazyHStack(alignment: .top, spacing: SodaSpacing.lg) {
                         ForEach(library.favouriteArtists) { artist in
                             NavigationLink { ArtistView(artist: artist) } label: {
-                                VStack(alignment: .leading, spacing: 8) {
+                                VStack(alignment: .center, spacing: 8) {
                                     CoverImage(cover: artist.cover, large: false)
                                         .frame(width: artistDiameter(width),
                                                height: artistDiameter(width))
@@ -298,9 +302,10 @@ struct SodaHomeView: View {
                                         .lineLimit(2)
                                         .minimumScaleFactor(0.85)
                                         .fixedSize(horizontal: false, vertical: true)
+                                        .multilineTextAlignment(.center)
                                         .frame(width: artistDiameter(width),
                                                height: shelfTitleLineHeight * 2,
-                                               alignment: .topLeading)
+                                               alignment: .top)
                                 }
                                 .contentShape(Rectangle())
                             }
@@ -320,7 +325,7 @@ struct SodaHomeView: View {
         return VStack(alignment: .leading, spacing: 8) {
             CoverImage(cover: cover, large: false)
                 .frame(width: cardWidth, height: cardWidth)
-                .clipShape(RoundedRectangle(cornerRadius: 12,
+                .clipShape(RoundedRectangle(cornerRadius: 10,
                                             style: .continuous))
             // Two lines each, height reserved from the
             // scaled line heights: long names wrap instead
@@ -333,7 +338,7 @@ struct SodaHomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(height: shelfTitleLineHeight * 2,
                            alignment: .topLeading)
-                Text(subtitle).font(.caption)
+                Text(subtitle).font(.footnote)
                     .foregroundStyle(sodaPalette.secondary).lineLimit(2)
                     .minimumScaleFactor(0.85)
                     .fixedSize(horizontal: false, vertical: true)

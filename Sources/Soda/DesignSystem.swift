@@ -60,8 +60,8 @@ enum SodaLayout {
     // Shared shape and touch tokens: cards, covers and rows
     // round the same way on every page, and tappable rows
     // never shrink below the system touch target.
-    static let cardRadius: CGFloat = 18
-    static let coverRadius: CGFloat = 12
+    static let cardRadius: CGFloat = 16
+    static let coverRadius: CGFloat = 10
     static let touchTarget: CGFloat = 44
     static let sectionSpacing: CGFloat = 24
     /// Scroll-end clearance so the last row can always be
@@ -132,7 +132,7 @@ struct SodaSectionHeader: View {
     var actionIcon = "chevron.right"
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 8) {
                 Text(title).font(.title2.bold()).tracking(-0.35).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer(minLength: 0)
@@ -572,7 +572,7 @@ enum SodaThemeTokens {
     static var accentSoft: Color { ThemeStore.shared.palette.accentSoft }
 }
 enum SodaSpacing { static let xs: CGFloat = 4, sm: CGFloat = 8, md: CGFloat = 12, lg: CGFloat = 16, xl: CGFloat = 20, xxl: CGFloat = 24, xxxl: CGFloat = 32 }
-enum SodaRadius { static let control: CGFloat = 10, card: CGFloat = 18, cover: CGFloat = 24, sheet: CGFloat = 22 }
+enum SodaRadius { static let control: CGFloat = 10, card: CGFloat = 16, cover: CGFloat = 20, sheet: CGFloat = 22 }
 enum SodaTypography {
     // Semantic text styles only: hierarchy by size and
     // weight, Dynamic Type follows automatically.
@@ -852,7 +852,7 @@ struct SodaChip: View {
             if let icon { Image(systemName: icon).font(.caption.weight(.semibold)) }
             Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
         }
-        .foregroundStyle(selected ? sodaOnAccent : sodaPalette.text)
+        .foregroundStyle(selected ? sodaPalette.text : sodaPalette.secondary)
         .padding(.horizontal, 14).frame(minHeight: SodaLayout.touchTarget)
         .background(selected ? AnyShapeStyle(sodaGradient) : AnyShapeStyle(SodaThemeTokens.card(scheme).opacity(0.9)), in: Capsule())
         .overlay(Capsule().strokeBorder(selected ? Color.clear : SodaThemeTokens.separator(scheme), lineWidth: 0.5))
@@ -883,7 +883,7 @@ struct SodaResultCard: View {
         .padding(14)
         .background(SodaThemeTokens.card(scheme).opacity(0.88),
                     in: RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: SodaRadius.card, style: .continuous)
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
             .strokeBorder(SodaThemeTokens.separator(scheme),
                           lineWidth: SodaElevation.hairline))
         .contentShape(Rectangle())
@@ -980,17 +980,20 @@ extension SodaLayout {
         return min(6, max(2, fitted))
     }
     static func artworkRadius(forSize size: CGFloat) -> CGFloat {
+        // Apple Music proportions: roughly a tenth of the
+        // artwork size, never the pillowy quarter that made
+        // small covers read as app icons.
         if size > 160 { return SodaRadius.cover }
-        if size > 60 { return 18 }
-        return 10
+        if size > 60 { return 14 }
+        return 8
     }
     static let sheetDetentHeights: [CGFloat] = [320, 520]
 }
 
 enum SodaElevation {
-    static let cardShadowOpacity: Double = 0.03
-    static let cardShadowRadius: CGFloat = 12
-    static let cardShadowY: CGFloat = 4
+    static let cardShadowOpacity: Double = 0.045
+    static let cardShadowRadius: CGFloat = 18
+    static let cardShadowY: CGFloat = 6
     static let floatingShadowOpacity: Double = 0.10
     static let floatingShadowRadius: CGFloat = 20
     static let floatingShadowY: CGFloat = 8
@@ -1321,11 +1324,11 @@ struct SodaSearchField: View {
                 }
             }
             .padding(.leading, SodaSpacing.lg)
-            .frame(minHeight: 48)
+            .frame(minHeight: 46)
             .background(SodaThemeTokens.card(scheme).opacity(0.92),
-                        in: RoundedRectangle(cornerRadius: SodaRadius.card,
+                        in: RoundedRectangle(cornerRadius: 14,
                                              style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: SodaRadius.card,
+            .overlay(RoundedRectangle(cornerRadius: 14,
                                       style: .continuous)
                 .strokeBorder(focused ? sodaColor.opacity(0.45)
                               : SodaThemeTokens.separator(scheme),
@@ -1383,15 +1386,17 @@ struct SodaSegmentedControl: View {
                     Text(title)
                         .font(.subheadline.weight(selected ? .bold : .medium))
                         .lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(selected ? sodaOnAccent : sodaPalette.text)
+                        .foregroundStyle(selected ? sodaPalette.text : sodaPalette.secondary)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: SodaLayout.touchTarget)
                         .background {
                             if selected {
-                                Capsule().fill(sodaGradient)
+                                Capsule()
+                                    .fill(SodaThemeTokens.card(scheme))
                                     .matchedGeometryEffect(id: "segment",
                                                            in: indicator)
-                                    .shadow(color: sodaColor.opacity(0.14),
+                                    .shadow(color: .black.opacity(
+                                                scheme == .dark ? 0.35 : 0.12),
                                             radius: 6, y: 2)
                             }
                         }
@@ -1403,7 +1408,7 @@ struct SodaSegmentedControl: View {
             }
         }
         .padding(SodaSpacing.xs)
-        .background(SodaThemeTokens.card(scheme).opacity(0.85), in: Capsule())
+        .background(sodaPalette.text.opacity(scheme == .dark ? 0.12 : 0.06), in: Capsule())
         .overlay(Capsule().strokeBorder(SodaThemeTokens.separator(scheme),
                                         lineWidth: SodaElevation.hairline))
     }
