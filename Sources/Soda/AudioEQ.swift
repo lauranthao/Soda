@@ -460,7 +460,8 @@ enum AudioEQ {
     }
 
     static func attach(to item: AVPlayerItem, state: EQState) async {
-        guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first else { return }
+        guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
+              !Task.isCancelled else { return }
         let context = EQTapContext(state: state)
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
@@ -539,6 +540,7 @@ enum AudioEQ {
         params.audioTapProcessor = tap
         let mix = AVMutableAudioMix()
         mix.inputParameters = [params]
-        await MainActor.run { item.audioMix = mix }
+        guard !Task.isCancelled else { return }
+        await MainActor.run { if !Task.isCancelled { item.audioMix = mix } }
     }
 }

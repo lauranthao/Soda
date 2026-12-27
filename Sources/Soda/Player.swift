@@ -1582,14 +1582,24 @@ final class Player: ObservableObject {
                 currentLoader.invalidate()
                 self.currentLoader = nil
             }
-            let made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: arrivedTier, identity: identity)
-            let item = made.item
-            // Install and sound first. EQ attach waits on
-            // asset track loading, which on a remote stream
-            // is a network round trip; awaiting it here put
-            // that wait between the resolved address and
-            // the first sound on every tap. It attaches
-            // after playback starts (see below).
+            var made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: arrivedTier, identity: identity)
+            var item = made.item
+            await applyEQBeforeInstall(to: item)
+            guard isCurrentStart(), !Task.isCancelled else { made.loader?.invalidate(); return }
+            if playURL.isFileURL {
+                for _ in 0..<20 {
+                    if item.status != .unknown { break }
+                    if !isCurrentStart() { break }
+                    try? await Task.sleep(nanoseconds: 20_000_000)
+                }
+                guard isCurrentStart(), !Task.isCancelled else { made.loader?.invalidate(); return }
+                if item.status == .failed {
+                    made.loader?.invalidate()
+                    made = makeItem(url: playURL, song: song, bypassCache: fresh || crossOnly, tier: arrivedTier, identity: identity)
+                    item = made.item
+                    item.audioMix = nil
+                }
+            }
             currentLoader?.invalidate()
             currentLoader = made.loader
             var pruneKeep = Set([made.loader?.cacheFileName,
@@ -1660,13 +1670,6 @@ final class Player: ObservableObject {
             let shouldPlay = wantsPlay && interruptionBeganAt == nil
             if shouldPlay { playAtRate(); holdStallAssertion() }
             else { av?.pause() }
-            // EQ attaches behind the first sound, only to
-            // the item still installed for this start.
-            Task { @MainActor [weak self] in
-                guard let self, self.av?.currentItem === item,
-                      generation == self.startGeneration else { return }
-                await self.applyEQ(to: item)
-            }
             consecutiveStartFailures = 0
             isPlaying = shouldPlay; isLoading = false; starting = false
             lastAdvancePosition = position; lastAdvanceAt = Date(); lastStallTickAt = Date()
@@ -1902,6 +1905,25 @@ final class Player: ObservableObject {
         // detaching an audioMix mid-playback rebuilds the
         // audio chain and gaps the sound.
         await AudioEQ.attach(to: item, state: eqState)
+    }
+    /// EQ before install, capped: attaching an audioMix
+    /// mid-playback rebuilds the audio chain and can leave
+    /// the item waiting forever (build 206 spun silent).
+    /// If track loading is slow, install plain and never
+    /// attach late; sound first, EQ only when it is ready
+    /// before the first sound.
+    private func applyEQBeforeInstall(to item: AVPlayerItem) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return }
+                await self.applyEQ(to: item)
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+            await group.next()
+            group.cancelAll()
+        }
     }
     /// Bind observers to one item of one start generation.
     /// Callbacks re-check both identities, so an observer
