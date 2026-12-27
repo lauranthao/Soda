@@ -19,7 +19,6 @@ struct ContentView: View {
     @State private var showPlayer = false
     @Namespace private var playerTransition
     @State private var selectedTab = 2
-    @State private var showBackupReminder = false
     @AppStorage("soda.onboardingDone") private var onboardingDone = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -117,10 +116,6 @@ struct ContentView: View {
             Button("一键换线") { player.switchSource() }
             Button("好", role: .cancel) { player.error = nil }
         } message: { Text(player.error ?? "") }
-        .alert("该备份歌单了", isPresented: $showBackupReminder) {
-            Button("去设置导出") { selectedTab = 4 }
-            Button("稍后", role: .cancel) {}
-        } message: { Text("已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在设置里导出。") }
         .onAppear {
             // First launch only: an existing library means this is
             // not a new user, never interrupt with the guide.
@@ -133,7 +128,6 @@ struct ContentView: View {
                 }
             }
             checkClipboardShare()
-            if library.backupDue { showBackupReminder = true }
             if UserDefaults.standard.bool(forKey: "soda.weeklyReport") {
                 library.scheduleWeeklyReport()
             }

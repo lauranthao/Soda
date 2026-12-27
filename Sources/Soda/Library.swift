@@ -789,11 +789,6 @@ extension Library {
             return sum + (playDays[f.string(from: day)] ?? 0)
         }
     }
-    var backupDue: Bool {
-        guard !liked.isEmpty || !playlists.isEmpty else { return false }
-        let last = UserDefaults.standard.double(forKey: "soda.lastBackupExport")
-        return last == 0 || Date().timeIntervalSince1970 - last > 30 * 24 * 3600
-    }
     /// Weekly report push every Monday 9:00, real numbers.
     func scheduleWeeklyReport() {
         let center = UNUserNotificationCenter.current()

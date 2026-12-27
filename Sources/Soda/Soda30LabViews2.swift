@@ -861,10 +861,6 @@ struct SodaBackupView: View {
                     SodaSectionHeader(title: "导出", subtitle: "我喜欢、歌单、最近播放和听歌记录")
                     SodaButton(title: "导出备份文件", icon: "square.and.arrow.up",
                                kind: .primary) { exportBackup() }
-                    if library.backupDue {
-                        Text("距离上次导出已经有一阵子了，建议导出一份。")
-                            .font(.caption).foregroundStyle(sodaPalette.secondary)
-                    }
                 }
                 VStack(alignment: .leading, spacing: SodaSpacing.md) {
                     SodaSectionHeader(title: "恢复", subtitle: "先预览内容，再决定合并还是以备份为准")

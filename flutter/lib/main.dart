@@ -3243,16 +3243,6 @@ class Store extends ChangeNotifier {
     diagnostics = _strings(j['diagnostics']);
   }
 
-  /// A month without an exported backup while there is
-  /// something to lose: remind once at launch (Soda 5.0).
-  bool backupDue({DateTime? now}) {
-    if (liked.isEmpty && playlists.isEmpty) return false;
-    if (lastBackupExportMs <= 0) return true;
-    final at = now ?? DateTime.now();
-    return at.millisecondsSinceEpoch - lastBackupExportMs >
-        30 * 24 * 3600 * 1000;
-  }
-
   void markBackupExported({DateTime? now}) {
     lastBackupExportMs = (now ?? DateTime.now()).millisecondsSinceEpoch;
     save();
@@ -6204,7 +6194,6 @@ class _ShellState extends State<Shell> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _remindLineUpdate();
-      await _remindBackup();
     });
   }
 
@@ -6252,36 +6241,6 @@ class _ShellState extends State<Shell> {
       store.lineConfigDismissedVersion = latest;
       store.save();
     }
-  }
-
-  bool _backupCheckDone = false;
-
-  /// Monthly backup reminder: the export entry lives on the
-  /// 设置 tab (index 3 in the build 189 order), so that is
-  /// where the reminder sends the user.
-  Future<void> _remindBackup() async {
-    if (_backupCheckDone || !mounted) return;
-    _backupCheckDone = true;
-    if (!widget.store.onboarded || !widget.store.backupDue()) return;
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('该备份歌单了'),
-        content: const Text(
-            '已经一个月没导出歌单数据了，导出一份存好，换手机也不丢。在设置 → 通用里导出。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('稍后'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('去设置导出'),
-          ),
-        ],
-      ),
-    );
-    if (mounted && go == true) _select(3);
   }
 
   void _select(int i) {

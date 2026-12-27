@@ -43,20 +43,7 @@ void main() {
     disposed = true;
   }
 
-  group('backup reminder (5.0)', () {
-    test('due only with something to lose and a month gone', () {
-      final now = DateTime(2026, 12, 21);
-      expect(store.backupDue(now: now), isFalse);
-      store.liked.add(song('1'));
-      expect(store.backupDue(now: now), isTrue);
-      store.lastBackupExportMs =
-          now.subtract(const Duration(days: 29)).millisecondsSinceEpoch;
-      expect(store.backupDue(now: now), isFalse);
-      store.lastBackupExportMs =
-          now.subtract(const Duration(days: 31)).millisecondsSinceEpoch;
-      expect(store.backupDue(now: now), isTrue);
-    });
-
+  group('backup export stamp', () {
     test('export stamp persists through save and load', () async {
       store.markBackupExported(now: DateTime(2026, 12, 21));
       await store.save();
@@ -66,20 +53,6 @@ void main() {
           DateTime(2026, 12, 21).millisecondsSinceEpoch);
     });
 
-    testWidgets('reminder sends the user to the 设置 tab (index 3)',
-        (tester) async {
-      store.liked.add(song('1'));
-      await tester
-          .pumpWidget(MaterialApp(home: Shell(store: store, player: player)));
-      await tester.pumpAndSettle();
-      expect(find.text('该备份歌单了'), findsOneWidget);
-      await tester.tap(find.text('去设置导出'));
-      await tester.pumpAndSettle();
-      // 我的 page header subtitle is on screen, dialog gone.
-      expect(find.text('该备份歌单了'), findsNothing);
-      expect(find.text('音质、播放、外观和数据都在这里。'), findsOneWidget);
-      await finish(tester);
-    });
   });
 
   group('queue events (4.0)', () {
