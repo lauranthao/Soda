@@ -1622,10 +1622,16 @@ final class Player: ObservableObject {
             activeQuality = arrivedTier
             resolvedQuality = song.hasLocalFile ? nil : arrivedTier
             actualKbps = (arrivedKbps ?? 0) > 0 ? arrivedKbps : nil
+            let resolveMilliseconds = Int(Date().timeIntervalSince(resolveStarted) * 1000)
+            if resolveMilliseconds >= 800 {
+                SodaDiagnostics.shared.record(
+                    category: "播放耗时",
+                    message: "线路与音源解析耗时 \(resolveMilliseconds)ms")
+            }
             if smartAudio, song.localFile == nil {
                 LineHealthStore.shared.record(
                     line: song.platform.rawValue, success: true,
-                    latencyMS: Date().timeIntervalSince(resolveStarted) * 1000)
+                    latencyMS: Double(resolveMilliseconds))
             }
             guard isCurrentStart() else { return }
             // Sound immediately through the stream cache; the
