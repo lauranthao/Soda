@@ -950,115 +950,114 @@ struct SodaScriptPage: View {
     @State private var speedResults: [String: String] = [:]
     @State private var speedMS: [String: Int] = [:]
     @State private var testingIDs: Set<String> = []
+    @State private var showsLinkPrompt = false
+    @State private var showsPaste = false
+    @State private var pendingDeletion: LXScriptEntry?
     @AppStorage("soda.scriptSortBySpeed") private var sortBySpeed = false
     private var shownEntries: [LXScriptEntry] {
-        guard sortBySpeed else { return scriptStore.entries }
-        return scriptStore.entries.sorted {
-            (speedMS[$0.id] ?? Int.max) < (speedMS[$1.id] ?? Int.max)
+        if sortBySpeed {
+            return scriptStore.entries.sorted {
+                (speedMS[$0.id] ?? Int.max) < (speedMS[$1.id] ?? Int.max)
+            }
         }
+        // Enabled first, disabled after, order kept automatically.
+        return scriptStore.entries.filter(\.enabled)
+            + scriptStore.entries.filter { !$0.enabled }
     }
     var body: some View {
         Form {
             Section {
-                Text("导入你自己的解析脚本后，播放顺序是已启用脚本、原线路、备用线路，第一个能播的直接放。应用不内置脚本，也不会自动下载更新。")
-                    .font(.caption).foregroundStyle(sodaPalette.secondary)
-                Button {
-                    scriptPicker.present { urls in importScriptFiles(urls) }
-                } label: {
-                    Label("导入文件", systemImage: "doc.badge.plus")
-                        .frame(maxWidth: .infinity).frame(minHeight: 44)
-                }
-                .buttonStyle(SodaPressButtonStyle())
-                .disabled(importingScript)
-                HStack(spacing: 8) {
-                    TextField("粘贴脚本链接", text: $scriptLink)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .frame(minHeight: 44)
-                    Button(importingScript ? "导入中…" : "导入") {
-                        importScriptLink()
-                    }
-                    .disabled(importingScript || scriptLink.isEmpty)
-                    .frame(minHeight: 44)
-                }
-                TextEditor(text: $scriptPaste)
-                    .frame(minHeight: 88)
-                    .overlay(alignment: .topLeading) {
-                        if scriptPaste.isEmpty {
-                            Text("粘贴脚本内容").foregroundStyle(sodaPalette.secondary)
-                                .padding(.top, 8).padding(.leading, 5)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                Button(importingScript ? "导入中…" : "粘贴内容导入") {
-                    importScriptText(scriptPaste, name: "粘贴导入")
-                    scriptPaste = ""
-                }
-                .disabled(importingScript || scriptPaste.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .frame(minHeight: 44)
-            } header: { Text("导入") }
-            .themeCardRow()
-            Section {
-                if !scriptStore.entries.isEmpty {
-                    HStack(spacing: 10) {
-                        Button(testingIDs.isEmpty ? "全部测速" : "测速中…") {
-                            for entry in scriptStore.entries { testSpeed(entry) }
-                        }
-                        .disabled(!testingIDs.isEmpty)
-                        .frame(minHeight: 44)
-                        Toggle("按速度排序", isOn: $sortBySpeed)
-                    }
+                ForEach(shownEntries) { entry in row(entry) }
+                .onDelete { offsets in
+                    offsets.map { shownEntries[$0] }
+                        .forEach { scriptStore.delete($0) }
                 }
                 if scriptStore.entries.isEmpty {
                     Text("还没有导入脚本。")
                         .font(.caption).foregroundStyle(sodaPalette.secondary)
                 }
-                ForEach(shownEntries) { entry in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle(isOn: Binding(
-                            get: { entry.enabled },
-                            set: { scriptStore.setEnabled(entry, $0) })) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(entry.name).lineLimit(1)
-                                Text([entry.enabled ? "已启用" : "已停用",
-                                      entry.version, entry.qualitySummary]
-                                    .filter { !$0.isEmpty }
-                                    .joined(separator: " · "))
-                                    .font(.caption)
-                                    .foregroundStyle(sodaPalette.secondary)
-                                    .lineLimit(1)
-                            }
+                if scriptStore.entries.contains(where: \.enabled) {
+                    Button {
+                        for entry in scriptStore.entries where entry.enabled {
+                            testSpeed(entry)
                         }
-                        HStack(spacing: 10) {
-                            Button(testingIDs.contains(entry.id) ? "测速中…" : "测速") {
-                                testSpeed(entry)
-                            }
-                            .disabled(testingIDs.contains(entry.id))
-                            .font(.caption)
-                            .frame(minHeight: 44)
-                            if let result = speedResults[entry.id] {
-                                Text(result)
-                                    .font(.caption)
-                                    .foregroundStyle(sodaPalette.secondary)
-                            }
-                            Spacer()
-                            Button("删除", role: .destructive) {
-                                scriptStore.delete(entry)
-                            }
-                            .font(.caption)
-                            .frame(minHeight: 44)
-                        }
+                    } label: {
+                        actionLabel(testingIDs.isEmpty ? "检测延迟" : "正在检测延迟…",
+                                    systemImage: "speedometer")
                     }
+                    .disabled(!testingIDs.isEmpty)
                 }
+                Button {
+                    scriptPicker.present { urls in importScriptFiles(urls) }
+                } label: {
+                    actionLabel("本地导入", systemImage: "doc.badge.plus")
+                }
+                .disabled(importingScript)
+                Button {
+                    scriptLink = ""
+                    showsLinkPrompt = true
+                } label: {
+                    actionLabel("在线导入", systemImage: "link.badge.plus")
+                }
+                .disabled(importingScript)
+                Button {
+                    withAnimation { showsPaste.toggle() }
+                } label: {
+                    actionLabel("粘贴导入", systemImage: "doc.on.clipboard")
+                }
+                .disabled(importingScript)
+                if showsPaste {
+                    TextEditor(text: $scriptPaste)
+                        .frame(minHeight: 88)
+                        .overlay(alignment: .topLeading) {
+                            if scriptPaste.isEmpty {
+                                Text("粘贴脚本内容")
+                                    .foregroundStyle(sodaPalette.secondary)
+                                    .padding(.top, 8).padding(.leading, 5)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                    Button(importingScript ? "导入中…" : "导入粘贴内容") {
+                        importScriptText(scriptPaste, name: "粘贴导入")
+                        scriptPaste = ""
+                    }
+                    .disabled(importingScript || scriptPaste
+                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .frame(minHeight: 44)
+                }
+                if scriptStore.entries.count > 1 {
+                    Toggle("按速度排序", isOn: $sortBySpeed)
+                        .frame(minHeight: 44)
+                }
+                if importingScript { ProgressView("正在导入脚本…") }
             } header: {
                 Text(scriptStore.entries.isEmpty
-                     ? "已导入"
-                     : "已导入（\(scriptStore.entries.count) 份）")
+                     ? "解析脚本"
+                     : "解析脚本（\(scriptStore.entries.count) 份）")
+            } footer: {
+                Text("导入你自己的解析脚本后，播放顺序是已启用脚本、原线路、备用线路，第一个能播的直接放。应用不内置脚本，也不会自动下载更新。长按一份脚本可以测速或删除。")
             }
             .themeCardRow()
         }
         .themeBackground()
         .navigationTitle("解析脚本")
+        .alert("在线导入", isPresented: $showsLinkPrompt) {
+            TextField("https://", text: $scriptLink)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("导入") { importScriptLink() }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("删除脚本？", isPresented: Binding(
+            get: { pendingDeletion != nil },
+            set: { if !$0 { pendingDeletion = nil } }),
+               presenting: pendingDeletion) { entry in
+            Button("删除", role: .destructive) { scriptStore.delete(entry) }
+            Button("取消", role: .cancel) {}
+        } message: { entry in
+            Text("将删除「\(entry.name)」，之后需要重新导入才能使用。")
+        }
         .confirmationDialog(
             duplicateScriptName.map { "已经有一份叫「\($0)」的脚本" } ?? "",
             isPresented: Binding(
@@ -1091,6 +1090,75 @@ struct SodaScriptPage: View {
         .alert("提示", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("好") { message = nil }
         } message: { Text(message ?? "") }
+    }
+    private func actionLabel(_ title: String, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+    }
+    @ViewBuilder
+    private func row(_ entry: LXScriptEntry) -> some View {
+        Toggle(isOn: Binding(
+            get: { entry.enabled },
+            set: { enabled in
+                withAnimation { scriptStore.setEnabled(entry, enabled) }
+            })) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(dotColor(entry))
+                        .frame(width: 8, height: 8)
+                    Text(entry.name).lineLimit(1)
+                    latency(entry)
+                }
+                if let detail = detail(entry) {
+                    Text(detail).font(.caption)
+                        .foregroundStyle(sodaPalette.secondary).lineLimit(1)
+                }
+                Text([entry.enabled ? "已启用" : "已停用",
+                      entry.qualitySummary].joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(sodaPalette.secondary).lineLimit(1)
+            }
+        }
+        .contextMenu {
+            if entry.enabled {
+                Button { testSpeed(entry) } label: {
+                    Label("检测延迟", systemImage: "speedometer")
+                }
+            }
+            Divider()
+            Button(role: .destructive) { pendingDeletion = entry } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+    }
+    private func dotColor(_ entry: LXScriptEntry) -> Color {
+        guard entry.enabled else { return .gray }
+        return entry.sources.isEmpty ? .orange : .green
+    }
+    @ViewBuilder
+    private func latency(_ entry: LXScriptEntry) -> some View {
+        if testingIDs.contains(entry.id) {
+            ProgressView().controlSize(.mini)
+        } else if let ms = speedMS[entry.id] {
+            Text(verbatim: "\(ms) ms")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(ms < 1000 ? .green : (ms < 3000 ? .orange : .red))
+                .fixedSize()
+        } else if speedResults[entry.id]?.hasPrefix("失败") == true {
+            Text("检测失败").font(.caption).foregroundStyle(.red).fixedSize()
+        }
+    }
+    private func detail(_ entry: LXScriptEntry) -> String? {
+        let version = entry.version.trimmingCharacters(in: .whitespaces)
+        let versionText = version.isEmpty ? nil
+            : (version.first.map { $0 == "v" || $0 == "V" } == true
+               ? version : "v\(version)")
+        let parts = [versionText, entry.author.isEmpty ? nil : entry.author]
+            .compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
     private func testSpeed(_ entry: LXScriptEntry) {
         guard !testingIDs.contains(entry.id) else { return }
