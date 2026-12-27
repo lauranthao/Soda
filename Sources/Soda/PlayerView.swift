@@ -1566,7 +1566,7 @@ struct PlayerView: View {
                 Toggle("AutoMix", isOn: $player.autoMix)
                     .toggleStyle(.switch)
                     .tint(accent)
-                    .font(panelFont(.caption, serif: serif))
+                    .font(panelFont(.caption1, serif: serif))
                     .foregroundStyle(ink.opacity(0.8))
                 Spacer()
             }
@@ -1579,13 +1579,13 @@ struct PlayerView: View {
                 Spacer()
                 if player.queue.count > 1 {
                     Button("清空队列") { presentAlert(.clearQueue) }
-                        .font(panelFont(.caption, weight: .semibold, serif: serif))
+                        .font(panelFont(.caption1, weight: .semibold, serif: serif))
                         .foregroundStyle(ink.opacity(0.85))
                         .frame(minHeight: SodaLayout.touchTarget)
                         .contentShape(Rectangle())
                 }
                 Button(editingQueue ? "完成" : "编辑队列") { editingQueue.toggle() }
-                    .font(panelFont(.caption, weight: .semibold, serif: serif))
+                    .font(panelFont(.caption1, weight: .semibold, serif: serif))
                     .foregroundStyle(ink.opacity(0.85))
                     .frame(minHeight: SodaLayout.touchTarget)
                     .contentShape(Rectangle())
@@ -1665,7 +1665,7 @@ struct PlayerView: View {
                                  action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(label, systemImage: icon)
-                .font(panelFont(.caption, weight: .semibold, serif: serif))
+                .font(panelFont(.caption1, weight: .semibold, serif: serif))
                 .foregroundStyle(active ? Color.black.opacity(0.85) : ink.opacity(0.8))
                 .padding(.horizontal, 14)
                 .frame(minHeight: SodaLayout.touchTarget)
@@ -1753,9 +1753,9 @@ struct PlayerView: View {
             } else {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        ForEach(comments) { comment in
+                        ForEach(Array(comments.enumerated()), id: \.element.id) { _, comment in
                             HStack(alignment: .top, spacing: 10) {
-                                CoverImage(cover: comment.avatar)
+                                CoverImage(cover: comment.avatar ?? "")
                                     .frame(width: 36, height: 36).clipped()
                                     .clipShape(Circle())
                                 VStack(alignment: .leading, spacing: 4) {
@@ -1773,7 +1773,7 @@ struct PlayerView: View {
                                         .font(panelFont(.body, serif: serif))
                                         .foregroundStyle(ink.opacity(0.9))
                                     Text(comment.timeText)
-                                        .font(panelFont(.caption, serif: serif))
+                                        .font(panelFont(.caption1, serif: serif))
                                         .foregroundStyle(ink.opacity(0.65))
                                 }
                             }
