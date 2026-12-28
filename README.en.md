@@ -68,7 +68,7 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 - **Trending searches**: live trending terms on the search page, one tap to search; search history is kept and can be cleared anytime.
 - **Artists and albums**: tap an artist name for the artist page; top songs appear first and the rest load in parallel. Save or download whole albums.
 - **Roam**: recommendations based on your listening habits, so there is always something to play.
-- **Apple Music (iOS)**: authorize under Settings → Apple Music and search gains subscription-catalog results, while the library page opens your library songs and playlists — same queue, player, mini player, and lyrics as everything else. The limits, plainly: Apple Music songs play through the system player, not the lines, quality tiers, or equalizer, and cannot be downloaded; without a subscription only songs already in your library play; playback goes through the system media player and does not depend on the MusicKit entitlement; search and library still use MusicKit and may fail if a self-signed install strips it. Android and Windows do not have this.
+- **Apple Music (iOS)**: authorize under Settings → Apple Music and search gains subscription-catalog results, while the library page opens your library songs and playlists — same queue, player, mini player, and lyrics as everything else. The limits, plainly: Apple Music songs play through the system player, not the lines, quality tiers, or equalizer, and cannot be downloaded; without a subscription only songs already in your library play; Android and Windows do not have this.
 
 ### Playing songs
 
