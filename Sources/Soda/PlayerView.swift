@@ -725,6 +725,7 @@ struct PlayerView: View {
             }
         }
     }
+    @StateObject private var stageSession = SodaStageSession()
     @State private var panel: Panel = .lyrics
     @State private var immersiveCover: ImmersiveCover?
     @State private var showLyrics = false
@@ -881,7 +882,7 @@ struct PlayerView: View {
                 if panel == .lyrics, showLyrics,
                    !player.lyrics.isEmpty,
                    !player.lyrics.isInstrumental {
-                    SodaFlowingBackdropView()
+                    SodaFullStageView(session: stageSession)
                         .frame(width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
                                height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
                         .transition(.opacity)
@@ -1053,6 +1054,12 @@ struct PlayerView: View {
         }
         .onChange(of: player.isPlaying) { _ in registerControlsActivity() }
         .onChange(of: panel) { _ in registerControlsActivity() }
+        .onChange(of: dismissOffset) { _ in
+            stageSession.freezeFrame = dismissOffset != 0 || dismissOffsetX != 0
+        }
+        .onChange(of: dismissOffsetX) { _ in
+            stageSession.freezeFrame = dismissOffset != 0 || dismissOffsetX != 0
+        }
         .task(id: controlsGeneration) {
             guard showLyrics, panel == .lyrics, player.isPlaying, !controlsCollapsed else { return }
             do { try await Task.sleep(for: .seconds(3)) } catch { return }
@@ -1549,7 +1556,7 @@ struct PlayerView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !player.lyrics.isEmpty {
-                LyricsView(presentation: playerStyle.lyricsPresentation, bottomOverlayHeight: controlsCollapsed ? 0 : metrics.controlsHeight,
+                LyricsView(session: stageSession, presentation: playerStyle.lyricsPresentation, bottomOverlayHeight: controlsCollapsed ? 0 : metrics.controlsHeight,
                            tint: ink, serif: styledSerif,
                            onTapBlank: { toggleControlsFromLyrics() },
                            onSeek: { registerControlsActivity() },
@@ -2330,7 +2337,7 @@ struct PlayerView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if !player.lyrics.isEmpty {
-                    LyricsView(presentation: playerStyle.lyricsPresentation, tint: styledInk, serif: styledSerif)
+                    LyricsView(session: stageSession, presentation: playerStyle.lyricsPresentation, tint: styledInk, serif: styledSerif)
                         .id(song.id)
                         .padding(.horizontal, 14)
                 } else if player.lyricsLoading {

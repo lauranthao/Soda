@@ -67,15 +67,18 @@ enum ScreenshotRealData {
 /// Release builds never include this entry point.
 struct ScreenshotModeView: View {
     @EnvironmentObject var player: Player
+    @StateObject private var stageSession = SodaStageSession()
     @State private var cover: String?
     let style: LyricsPresentationStyle
 
     var body: some View {
         ZStack {
             background
+            SodaFullStageView(session: stageSession)
+                .ignoresSafeArea()
             VStack(alignment: .leading, spacing: SodaSpacing.md) {
                 header
-                LyricsView(presentation: style, tint: tint)
+                LyricsView(session: stageSession, presentation: style, tint: tint)
                     .padding(.horizontal, SodaLayout.inset)
             }
             .padding(.top, SodaSpacing.xl)

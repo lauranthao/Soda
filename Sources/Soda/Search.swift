@@ -1524,9 +1524,9 @@ enum SearchService {
 
     private static func neteaseLyrics(id: String) async -> SodaLyrics {
         let v1 = Net.url(NativeSourceConfig.current.endpoint("wyLyricV1", "https://music.163.com/api/song/lyric/v1"),
-                         [("id", id), ("cp", "false"), ("lv", "0"), ("kv", "0"),
-                          ("tv", "0"), ("rv", "0"), ("yv", "0"), ("ytv", "0"),
-                          ("yrv", "0")])
+                         [("id", id), ("cp", "false"), ("lv", "-1"), ("kv", "-1"),
+                          ("tv", "-1"), ("rv", "-1"), ("yv", "-1"), ("ytv", "-1"),
+                          ("yrv", "-1")])
         if let json = try? await Net.json(v1, headers: NativeSourceConfig.current.mergedHeaders("wy")) {
             let loaded = SodaLyricsParser.parse(
                 lrc: Net.str(Net.dict(json["lrc"])["lyric"]),

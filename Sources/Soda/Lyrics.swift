@@ -253,15 +253,14 @@ enum SodaLyricsParser {
                 lrc: lrc, yrc: yrc, translation: translation,
                 romaji: romaji)
         }
-        if out.document == nil {
-            out.document = SodaLyricDocumentBuilder.document(from: out.lines)
-        } else if lines.contains(where: \.hasWordTiming),
-                  !(out.document?.groups.contains {
-                      $0.main.isWordTimed
-                  } ?? false) {
-            // The pipeline document came back line-timed while
-            // the sheet holds service word timing: rebuild from
-            // the sheet so the sweep is never lost in parsing.
+        if out.document == nil || lines.contains(where: \.hasWordTiming) {
+            // The sheet's own word timing wins over the
+            // pipeline document: rebuild from the sheet so
+            // every authored word time reaches the stage
+            // exactly as parsed, with translation, romaji and
+            // background marking already paired. The pipeline
+            // document only stands for bodies the sheet parser
+            // does not read itself.
             out.document = SodaLyricDocumentBuilder.document(from: out.lines)
         }
         return out
@@ -556,6 +555,7 @@ extension PlayerStyle {
     }
 }
 struct LyricsView: View {
+    var session: SodaStageSession
     var presentation: LyricsPresentationStyle = .classic
     var bottomOverlayHeight: CGFloat = 0
     var tint: Color = .white
@@ -575,6 +575,7 @@ struct LyricsView: View {
 
     var body: some View {
         SodaStageLyricsView(
+            session: session,
             presentation: presentation,
             bottomOverlayHeight: bottomOverlayHeight,
             tint: tint, serif: serif,
