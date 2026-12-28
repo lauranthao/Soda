@@ -1454,7 +1454,20 @@ final class Player: ObservableObject {
                                  generation: Int) async {
         appleMusicPollTask?.cancel(); appleMusicPollTask = nil
         cancelMix(advanceIfEnded: false)
-        av?.pause()
+        // Hand audio fully to the system player, the way
+        // EchoNest stops its own engine first: a paused
+        // deck item left loaded plus Soda's long-form
+        // session policy kept ApplicationMusicPlayer
+        // paused on device. Clear the deck and put the
+        // session back in the plain playback shape;
+        // the system player activates it itself.
+        av?.pause(); av?.replaceCurrentItem(with: nil)
+        preparedNextPlayer?.pause()
+        preparedNextPlayer?.replaceCurrentItem(with: nil)
+        preparedNextPlayer = nil; preparedNextItem = nil
+        fadePlayer?.pause(); fadePlayer?.replaceCurrentItem(with: nil)
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .default, options: [])
         resolvedQuality = nil
         actualKbps = nil
         let shouldPlay = wantsPlay && interruptionBeganAt == nil
