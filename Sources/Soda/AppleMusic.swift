@@ -1,5 +1,8 @@
 import Foundation
 import SwiftUI
+#if os(iOS)
+import MediaPlayer
+#endif
 #if canImport(MusicKit) && os(iOS)
 import MusicKit
 private typealias MKSong = MusicKit.Song
@@ -277,7 +280,17 @@ enum SodaAppleMusic {
     static func playbackSnapshot() -> (time: Double, isPlaying: Bool) {
         #if canImport(MusicKit) && os(iOS)
         let player = ApplicationMusicPlayer.shared
-        return (player.playbackTime,
+        let musicKitTime = player.playbackTime
+        // On device the MusicKit readback can sit at 0 while
+        // the song audibly plays; the MediaPlayer queue
+        // player underneath reports the real playhead.
+        let mediaTime = MPMusicPlayerController
+            .applicationQueuePlayer.currentPlaybackTime
+        let time = (mediaTime.isFinite && mediaTime > 0.25
+                    && (musicKitTime <= 0.05
+                        || abs(mediaTime - musicKitTime) > 1.0))
+            ? mediaTime : musicKitTime
+        return (time,
                 player.state.playbackStatus == .playing)
         #else
         return (0, false)

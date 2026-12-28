@@ -406,8 +406,7 @@ final class Player: ObservableObject {
             return pendingSeek.seconds
         }
         if current?.isAppleMusic == true, !starting {
-            let live = SodaAppleMusic.playbackSnapshot().time
-            if live.isFinite, live >= 0 { return live }
+            return appleMusicComputedPosition()
         }
         if !starting, let live = av?.currentTime().seconds,
            live.isFinite, live >= 0 {
@@ -685,6 +684,45 @@ final class Player: ObservableObject {
     /// A paused start cues nothing, so resume must start
     /// the entry instead of resuming an empty queue.
     private var appleMusicCuedID: String?
+    /// Local monotonic clock for Apple Music: on device the
+    /// system player's readback time can freeze at 0 while
+    /// the song plays, leaving scrubber/lyrics at 0:00.
+    /// Anchor = known position at a wall-clock instant;
+    /// poll advances from it and re-anchors whenever the
+    /// readback proves trustworthy again.
+    private var appleMusicAnchorPosition: Double?
+    private var appleMusicAnchorAt = Date()
+    private var appleMusicAnchorPlaying = false
+    private var appleMusicSawPlaying = false
+    private var appleMusicTrustSnapshotAfter = Date.distantPast
+
+    private func anchorAppleMusic(at seconds: Double,
+                                  playing: Bool,
+                                  trustDelay: Double = 0) {
+        appleMusicAnchorPosition = max(seconds, 0)
+        appleMusicAnchorAt = Date()
+        appleMusicAnchorPlaying = playing
+        if trustDelay > 0 {
+            appleMusicTrustSnapshotAfter =
+                Date().addingTimeInterval(trustDelay)
+        }
+    }
+
+    /// Computed Apple Music playhead: anchor + elapsed
+    /// while actually playing, capped at duration.
+    private func appleMusicComputedPosition() -> Double {
+        guard let anchor = appleMusicAnchorPosition else {
+            return position
+        }
+        var value = anchor
+        if appleMusicAnchorPlaying, appleMusicSawPlaying,
+           wantsPlay {
+            value += max(Date().timeIntervalSince(
+                appleMusicAnchorAt), 0)
+        }
+        if duration > 0 { value = min(value, duration) }
+        return max(value, 0)
+    }
     /// Wall-clock time of the latest user-initiated play request.
     /// The player-status observer closes this when audio starts.
     private var pendingAudibleStartAt: Date?
@@ -927,7 +965,7 @@ final class Player: ObservableObject {
     private func savePlaybackPosition(force: Bool = false) {
         guard let current else { return }
         let now = current.isAppleMusic
-            ? SodaAppleMusic.playbackSnapshot().time
+            ? appleMusicComputedPosition()
             : av?.currentTime().seconds
         let value = (now?.isFinite == true && (now ?? 0) > 0) ? (now ?? position) : position
         guard force || abs(value - lastProgressSave) >= 2 else { return }
@@ -1113,7 +1151,11 @@ final class Player: ObservableObject {
                     self.cancelMix(advanceIfEnded: false)
                     self.av?.pause()
                     if self.current?.isAppleMusic == true {
+                        let live = self.appleMusicComputedPosition()
                         SodaAppleMusic.pausePlayback()
+                        self.position = live
+                        self.anchorAppleMusic(at: live,
+                                              playing: false)
                     }
                     self.isPlaying = false
                     if !self.starting { self.isLoading = false }
@@ -1155,6 +1197,9 @@ final class Player: ObservableObject {
                             self.isPlaying = false
                         } else if self.current?.isAppleMusic == true {
                             self.isPlaying = true
+                            self.anchorAppleMusic(
+                                at: self.position, playing: true,
+                                trustDelay: 2)
                             Task { @MainActor [weak self] in
                                 try? await SodaAppleMusic.resumePlayback()
                                 guard let self, self.wantsPlay,
@@ -1471,6 +1516,9 @@ final class Player: ObservableObject {
         resolvedQuality = nil
         actualKbps = nil
         let shouldPlay = wantsPlay && interruptionBeganAt == nil
+        appleMusicSawPlaying = false
+        anchorAppleMusic(at: resumeAt, playing: shouldPlay,
+                         trustDelay: 2)
         do {
             if shouldPlay {
                 try await SodaAppleMusic.play(handle: song.handle,
@@ -1500,6 +1548,9 @@ final class Player: ObservableObject {
         // starting wins over the autoplay captured at tap.
         if shouldPlay, !wantsPlay {
             SodaAppleMusic.pausePlayback()
+            anchorAppleMusic(
+                at: appleMusicComputedPosition(),
+                playing: false)
         }
         isPlaying = shouldPlay && wantsPlay
         isLoading = false
@@ -1530,25 +1581,28 @@ final class Player: ObservableObject {
     private func startAppleMusicPoll(songID: String, generation: Int) {
         appleMusicPollTask?.cancel()
         appleMusicPollTask = Task { @MainActor [weak self] in
-            var sawPlaying = false
             var silentTicks = 0
             var retriedSilent = false
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 500_000_000)
+                try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self, generation == self.startGeneration,
                       self.current?.id == songID,
                       self.current?.isAppleMusic == true else { return }
                 let snapshot = SodaAppleMusic.playbackSnapshot()
-                if snapshot.isPlaying { sawPlaying = true }
-                // Intent on but the system player never
-                // sounded: retry once, then report instead
-                // of showing playing over silence forever.
-                if self.wantsPlay, !sawPlaying {
+                if snapshot.isPlaying {
+                    if !self.appleMusicSawPlaying {
+                        // First real sound: start the local
+                        // clock from the anchor position.
+                        self.appleMusicSawPlaying = true
+                        self.appleMusicAnchorAt = Date()
+                    }
+                }
+                if self.wantsPlay, !self.appleMusicSawPlaying {
                     silentTicks += 1
-                    if silentTicks == 6, !retriedSilent {
+                    if silentTicks == 12, !retriedSilent {
                         retriedSilent = true
                         try? await SodaAppleMusic.resumePlayback()
-                    } else if silentTicks >= 20 {
+                    } else if silentTicks >= 40 {
                         self.isPlaying = false
                         self.wantsPlay = false
                         self.isLoading = false
@@ -1557,21 +1611,40 @@ final class Player: ObservableObject {
                         return
                     }
                 }
-                if self.wantsPlay, snapshot.time.isFinite,
-                   snapshot.time >= 0 {
-                    if abs(snapshot.time - self.position) > 0.05 {
-                        self.position = snapshot.time
-                        self.positionStamp = Date()
-                        self.lastPositionPublish = snapshot.time
+                // Re-anchor only on a trustworthy readback:
+                // past the seek/start grace window, finite,
+                // and either near the computed clock or a
+                // genuine jump (external seek). A frozen
+                // 0/stale value never drags the clock back.
+                let computed = self.appleMusicComputedPosition()
+                if self.appleMusicSawPlaying,
+                   Date() >= self.appleMusicTrustSnapshotAfter,
+                   snapshot.time.isFinite, snapshot.time > 0.25,
+                   abs(snapshot.time - computed) <= 1.0
+                    || (snapshot.isPlaying
+                        && snapshot.time > computed + 1.0) {
+                    self.anchorAppleMusic(
+                        at: snapshot.time,
+                        playing: snapshot.isPlaying && self.wantsPlay)
+                }
+                if self.wantsPlay {
+                    let value = self.appleMusicComputedPosition()
+                    if abs(value - self.position) > 0.05 {
+                        self.position = value
+                        self.lastPositionPublish = value
                     }
-                    self.isPlaying = snapshot.isPlaying || !sawPlaying
-                    self.refreshActiveLyric(at: self.position)
+                    self.positionStamp = Date()
+                    self.isPlaying = snapshot.isPlaying
+                        || !self.appleMusicSawPlaying
+                    self.refreshActiveLyric(at: value)
                     self.publishLyricIfChanged()
                     self.savePlaybackPosition()
                 }
                 let total = self.duration
-                if sawPlaying, !snapshot.isPlaying, self.wantsPlay,
-                   total > 0, snapshot.time >= total - 1.0 {
+                let value = self.appleMusicComputedPosition()
+                if self.appleMusicSawPlaying, self.wantsPlay,
+                   total > 0, value >= total - 0.5,
+                   !snapshot.isPlaying || value >= total {
                     self.next(auto: true)
                     return
                 }
@@ -3271,17 +3344,20 @@ final class Player: ObservableObject {
         seekTask?.cancel(); seekTask = nil
         if current?.isAppleMusic == true {
             if wantsPlay {
+                let live = appleMusicComputedPosition()
                 SodaAppleMusic.pausePlayback()
                 isPlaying = false; wantsPlay = false
                 if !starting, !launchPending { isLoading = false }
-                let live = SodaAppleMusic.playbackSnapshot().time
-                if live.isFinite, live >= 0 { position = live }
+                position = live
+                anchorAppleMusic(at: live, playing: false)
             } else if starting || launchPending {
                 // Still starting: record intent only, the
                 // start honours it when it lands.
                 wantsPlay = true
             } else {
                 wantsPlay = true; isPlaying = true
+                anchorAppleMusic(at: position, playing: true,
+                                 trustDelay: 2)
                 lastAdvancePosition = position
                 lastAdvanceAt = Date(); lastStallTickAt = Date()
                 let song = current
@@ -3383,6 +3459,8 @@ final class Player: ObservableObject {
                 seconds)
         } else if current?.isAppleMusic == true {
             SodaAppleMusic.seekPlayback(to: seconds)
+            anchorAppleMusic(at: seconds, playing: wantsPlay,
+                             trustDelay: 2)
         } else {
             av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
             if wantsPlay { playAtRate(); holdStallAssertion() }
