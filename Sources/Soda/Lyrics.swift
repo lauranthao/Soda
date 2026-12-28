@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import UIKit
+import MelismaKit
 
 // MARK: - Lyric model
 
@@ -43,6 +44,9 @@ struct SodaLyricInterlude: Equatable {
 
 struct SodaLyrics: Equatable {
     var lines: [SodaLyricLine] = []
+    /// Renderable document for the stage lyrics, built by the
+    /// multi-format pipeline when the raw body allows it.
+    var document: LyricsDocument?
     var isInstrumental = false
     /// The request itself failed (network / service), as opposed
     /// to the service answering with no lyrics. The player page
@@ -158,7 +162,15 @@ enum SodaLyricsParser {
                 }
             }
         }
-        guard !lines.isEmpty else { return out }
+        guard !lines.isEmpty else {
+            if let document = SodaLyricDocumentBuilder.pipelineDocument(
+                lrc: lrc, yrc: yrc, translation: translation,
+                romaji: romaji) {
+                out.document = document
+                out.lines = SodaLyricDocumentBuilder.lines(from: document)
+            }
+            return out
+        }
 
         // Translation and romaji pairing: a line and a secondary
         // line pair up when each is the other's nearest in time,
@@ -224,6 +236,16 @@ enum SodaLyricsParser {
             var line = line
             line.id = index
             return line
+        }
+        // A shifted sheet keeps its own timing: the raw word
+        // body does not carry the line body's offset tag.
+        if lrcOffset(lrc) == 0 {
+            out.document = SodaLyricDocumentBuilder.pipelineDocument(
+                lrc: lrc, yrc: yrc, translation: translation,
+                romaji: romaji)
+        }
+        if out.document == nil {
+            out.document = SodaLyricDocumentBuilder.document(from: out.lines)
         }
         return out
     }
@@ -517,18 +539,6 @@ extension PlayerStyle {
     }
 }
 struct LyricsView: View {
-    @Environment(\.sodaPalette) private var sodaPalette
-    @EnvironmentObject var player: Player
-    @ObservedObject var clock = Player.shared.clock
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) var reduceTransparency
-    @Environment(\.colorSchemeContrast) var contrast
-    @AppStorage("showTranslation") private var showTranslation = true
-    @AppStorage("showRomaji") private var showRomaji = true
-    @AppStorage("soda.lyricFontScale") private var lyricFontScale = 1.0
-    /// System Dynamic Type, stacked on top of the in-app scale:
-    /// 36pt at the default size, growing with the user's setting.
-    @ScaledMetric(relativeTo: .largeTitle) private var dynamicBase: CGFloat = 36
     var presentation: LyricsPresentationStyle = .classic
     var bottomOverlayHeight: CGFloat = 0
     var tint: Color = .white
@@ -537,29 +547,6 @@ struct LyricsView: View {
     var onSeek: () -> Void = {}
     var onControlsVisibility: (Bool) -> Void = { _ in }
 
-    @State private var browsing = false
-    @State private var isVisible = false
-    @State private var resumeTask: Task<Void, Never>?
-    @State private var seekClearTask: Task<Void, Never>?
-    @State private var seekTarget: Int?
-    @State private var shareText: String?
-    @State private var longPressAt: Date?
-    @State private var lastDragHeight: CGFloat?
-    @State private var downwardDistance: CGFloat = 0
-    @State private var controlsShown = true
-
-    private var anchor: UnitPoint { UnitPoint(x: 0.5, y: presentation.anchorY) }
-
-    private var activeIndex: Int? { player.activeLyricIndex }
-
-    private func primaryFontSize(width: CGFloat) -> CGFloat {
-        let base = min(48, max(36, 36 + (width - 600) * 0.035))
-        let scale = min(1.6, max(0.8, lyricFontScale))
-        // Dynamic Type factor: 1.0 at default, capped so the
-        // largest accessibility sizes wrap instead of clipping.
-        let dynamic = min(1.8, max(0.85, dynamicBase / 36))
-        return min(96, max(24, base * scale * dynamic))
-    }
     /// Pure form of the size maths, unit-tested directly.
     static func lyricFontSize(containerWidth: CGFloat, appScale: Double,
                               dynamicFactor: CGFloat) -> CGFloat {
@@ -570,583 +557,11 @@ struct LyricsView: View {
     }
 
     var body: some View {
-        GeometryReader { viewport in
-            let fontSize = primaryFontSize(width: viewport.size.width) * presentation.fontScale
-            ScrollViewReader { proxy in
-                ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: presentation.centered ? .center : .leading, spacing: presentation.spacing * fontSize / 36) {
-                        Color.clear.frame(height: viewport.size.height * anchor.y)
-                        ForEach(Array(player.lyrics.lines.enumerated()), id: \.element.id) { index, line in
-                            if let interlude = player.lyrics.interludeBefore(lineAt: index) {
-                                LyricInterludeRow(interlude: interlude, tint: tint,
-                                                   presentation: presentation)
-                            }
-                            lyricRow(index: index, line: line, fontSize: fontSize)
-                                .id(line.id)
-                        }
-                        Color.clear.frame(height: viewport.size.height * (1 - anchor.y))
-                    }
-                    .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
-                    .animation(reduceMotion ? nil
-                               : .easeInOut(duration: 0.38),
-                               value: presentation)
-                    .background {
-                        // A background receives only unclaimed taps,
-                        // which toggle the controls. Lyric buttons
-                        // only seek.
-                        Color.clear
-                            .contentShape(Rectangle())
-                            .onTapGesture { onTapBlank() }
-                            .accessibilityHidden(true)
-                    }
-                }
-                .contentShape(Rectangle())
-                .clipped()
-                .mask { lyricsViewportMask(height: viewport.size.height) }
-                .simultaneousGesture(browseGesture)
-                .onAppear {
-                    isVisible = true
-                    DispatchQueue.main.async {
-                        guard isVisible else { return }
-                        follow(activeIndex, proxy: proxy, animated: false)
-                    }
-                    // Lazy rows estimate heights first; settle once
-                    // real heights land so the active line is centred.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        guard isVisible, !browsing else { return }
-                        follow(activeIndex, proxy: proxy, animated: false)
-                    }
-                }
-                .onChange(of: activeIndex) { index in
-                    if let seekTarget {
-                        if index == seekTarget { return }
-                        self.seekTarget = nil
-                    }
-                    guard !browsing else { return }
-                    follow(index, proxy: proxy, animated: true)
-                }
-                .onChange(of: player.lyrics) { _ in
-                    // Lyrics landing after the song changed (the
-                    // usual case) must settle on the active line
-                    // even when the new sheet happens to have the
-                    // same line count as the old one.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        guard isVisible, !browsing else { return }
-                        follow(activeIndex, proxy: proxy, animated: false)
-                    }
-                }
-                .onChange(of: presentation) { _ in
-                    // Style switch: spacing, anchor and font
-                    // scale all change under the reader; settle
-                    // back on the sung line with animation
-                    // instead of leaving the column stranded.
-                    guard isVisible, !browsing else { return }
-                    DispatchQueue.main.async {
-                        guard isVisible, !browsing else { return }
-                        follow(activeIndex, proxy: proxy, animated: true)
-                    }
-                }
-                .onChange(of: browsing) { isBrowsing in
-                    // Manual browsing timed out: return to the
-                    // sung line now. Waiting for the next line
-                    // change left the column stranded wherever
-                    // the reader let go, for a whole long line
-                    // or indefinitely while paused.
-                    if !isBrowsing, seekTarget == nil {
-                        follow(activeIndex, proxy: proxy, animated: true)
-                    }
-                }
-                .onChange(of: player.current?.id) { _ in
-                    browsing = false
-                    seekTarget = nil
-                    resumeTask?.cancel()
-                    seekClearTask?.cancel()
-                    DispatchQueue.main.async {
-                        guard isVisible else { return }
-                        follow(activeIndex, proxy: proxy, animated: false)
-                    }
-                }
-                .onDisappear {
-                    isVisible = false
-                    resumeTask?.cancel()
-                    seekClearTask?.cancel()
-                    browsing = false
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if browsing {
-                        Button {
-                            resumeTask?.cancel()
-                            browsing = false
-                            follow(activeIndex, proxy: proxy,
-                                   animated: true)
-                        } label: {
-                            Label("回到当前歌词",
-                                  systemImage: "location.fill")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .background(.ultraThinMaterial,
-                                            in: Capsule())
-                                .overlay(Capsule().strokeBorder(
-                                    .white.opacity(0.25),
-                                    lineWidth: 0.5))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.trailing, 16)
-                        .padding(.bottom, bottomOverlayHeight + 16)
-                        .transition(.move(edge: .bottom)
-                            .combined(with: .opacity))
-                        .accessibilityLabel("回到当前播放歌词")
-                    }
-                }
-                .animation(reduceMotion ? nil
-                           : .spring(response: 0.38,
-                                     dampingFraction: 0.86),
-                           value: browsing)
-            }
-        }
-        .sheet(item: Binding(
-            get: { shareText.map { ShareItem(text: $0) } },
-            set: { shareText = $0?.text })) { item in
-            VStack(spacing: 20) {
-                Text(item.text)
-                    .font(.title3.bold())
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
-                ShareLink(item: item.text) {
-                    Label("分享这句歌词", systemImage: "square.and.arrow.up")
-                        .font(.headline)
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 12)
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding(.vertical, 32)
-            .sodaBottomSheet(.compact)
-        }
-    }
-
-    private struct ShareItem: Identifiable {
-        var text: String
-        var id: String { text }
-    }
-
-    private func follow(_ index: Int?, proxy: ScrollViewProxy, animated: Bool) {
-        guard let index, player.lyrics.lines.indices.contains(index) else {
-            if let first = player.lyrics.lines.first {
-                proxy.scrollTo(first.id, anchor: anchor)
-            }
-            return
-        }
-        // The remaining time on this line caps the scroll so the
-        // column settles before the next line lands.
-        let next = index + 1
-        let remaining = player.lyrics.lines.indices.contains(next)
-            ? max(0, player.lyrics.lines[next].time - player.currentLyricTime())
-            : nil
-        if animated, !reduceMotion, (remaining ?? 1) >= 0.12 {
-            let duration = min(0.55, max(0.18, (remaining ?? 0.55) * 0.8))
-            withAnimation(.spring(response: duration, dampingFraction: 0.9)) {
-                proxy.scrollTo(player.lyrics.lines[index].id, anchor: anchor)
-            }
-        } else {
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) {
-                proxy.scrollTo(player.lyrics.lines[index].id, anchor: anchor)
-            }
-        }
-    }
-
-    /// Manual browsing holds the follow for 3 s after the drag
-    /// ends. Scrolling down through the lyrics folds the controls
-    /// away past 200 pt; any scroll back up brings them back.
-    private var browseGesture: some Gesture {
-        DragGesture(minimumDistance: 10)
-            .onChanged { value in
-                resumeTask?.cancel()
-                browsing = true
-                if abs(value.translation.height) > abs(value.translation.width),
-                   let lastDragHeight {
-                    // Finger up scrolls down through the lyrics.
-                    let delta = lastDragHeight - value.translation.height
-                    if delta < 0 {
-                        downwardDistance = 0
-                        if !controlsShown {
-                            controlsShown = true
-                            onControlsVisibility(true)
-                        }
-                    } else if delta > 0, controlsShown {
-                        downwardDistance += delta
-                        if downwardDistance >= 200 {
-                            downwardDistance = 0
-                            controlsShown = false
-                            onControlsVisibility(false)
-                        }
-                    }
-                }
-                lastDragHeight = value.translation.height
-            }
-            .onEnded { _ in
-                lastDragHeight = nil
-                downwardDistance = 0
-                resumeTask?.cancel()
-                resumeTask = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(3))
-                    guard !Task.isCancelled else { return }
-                    browsing = false
-                }
-            }
-    }
-
-    private func lyricsViewportMask(height: CGFloat) -> some View {
-        let bottom = min(1, max(0.12, (height - bottomOverlayHeight) / max(height, 1)))
-        return LinearGradient(stops: [
-            .init(color: .clear, location: 0),
-            .init(color: .black, location: min(0.10, bottom * 0.2)),
-            .init(color: .black, location: max(0.10, bottom - 0.10)),
-            .init(color: .clear, location: bottom),
-            .init(color: .clear, location: 1),
-        ], startPoint: .top, endPoint: .bottom)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.34), value: bottom)
-    }
-
-    private func lineProgress(_ line: SodaLyricLine) -> Double {
-        let span = max(line.end - line.time, 0.01)
-        return min(1, max(0, (player.currentLyricTime() - line.time) / span))
-    }
-
-    private func lyricRow(index: Int, line: SodaLyricLine, fontSize: CGFloat) -> some View {
-        let isActive = index == activeIndex
-        let isSeekTarget = seekTarget == index
-        let distance = index - (activeIndex ?? 0)
-        let opacity: Double = (isActive || isSeekTarget) ? 1
-            : LyricsPresentationStyle.inactiveOpacity(
-                distance: distance, browsing: browsing,
-                increasedContrast: contrast == .increased)
-        let blur: CGFloat = (isActive || isSeekTarget) ? 0
-            : LyricsPresentationStyle.inactiveBlur(
-                distance: distance, browsing: browsing,
-                increasedContrast: contrast == .increased,
-                reduceTransparency: reduceTransparency)
-        let scale = LyricsPresentationStyle.rowScale(
-            distance: distance, browsing: browsing,
-            isSeekTarget: isSeekTarget)
-        let annotationSize = UIFont.preferredFont(forTextStyle: .title3).pointSize
-            * min(1.6, max(0.8, lyricFontScale))
-        return Button {
-            // The release after a long press ends the share
-            // gesture; it is not a seek tap.
-            if let longPressAt, Date().timeIntervalSince(longPressAt) < 1 { return }
-            onSeek()
-            browsing = false
-            resumeTask?.cancel()
-            seekTarget = index
-            player.seek(line.time)
-            // Stored and cancelled on the next tap: an earlier
-            // tap's timer must not clear a later tap's target.
-            seekClearTask?.cancel()
-            seekClearTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(reduceMotion ? 150 : 600))
-                if !Task.isCancelled, seekTarget == index { seekTarget = nil }
-            }
-        } label: {
-            // One shared engine (sync/scroll/seek/copy above and
-            // below); only the visual layout differs per style.
-            LyricRowLayout(presentation: presentation, index: index,
-                           line: line, isActive: isActive,
-                           isNext: distance == 1, tint: tint,
-                           progress: lineProgress(line)) {
-              VStack(alignment: presentation.centered ? .center : .leading, spacing: 0) {
-                LyricMainText(line: line, isActive: isActive, fontSize: fontSize,
-                              tint: tint,
-                              serif: serif || presentation == .poster || presentation == .vinyl || presentation == .turntable,
-                              karaoke: presentation == .karaoke,
-                              now: player.currentLyricTime())
-                if showRomaji, let romaji = line.romaji, !romaji.isEmpty {
-                    Text(romaji)
-                        .font(.system(size: annotationSize * 0.85, weight: .medium))
-                        .padding(.top, 5)
-                        .foregroundStyle(tint.opacity(isActive ? 0.62 : 0.22))
-                }
-                if showTranslation, let translation = line.translation, !translation.isEmpty {
-                    Text(translation)
-                        .font(.system(size: annotationSize, weight: .bold))
-                        .padding(.top, 7)
-                        .padding(.bottom, 4)
-                        .foregroundStyle(tint.opacity(isActive ? 0.76 : 0.25))
-                }
-              }
-              .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
-            }
-            .foregroundStyle(tint)
-            .multilineTextAlignment(presentation.centered ? .center : .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: presentation.centered ? .center : .leading)
-            .opacity(opacity)
-            .scaleEffect(scale,
-                         anchor: presentation.centered ? .center : .leading)
-            .animation(reduceMotion ? nil
-                : .interpolatingSpring(mass: 1, stiffness: 100, damping: 18),
-                value: scale)
-            .shadow(color: tint.opacity(isActive ? 0.14 : 0), radius: 12)
-            .animation(reduceMotion ? nil
-                : .interpolatingSpring(mass: 1, stiffness: 100, damping: 18),
-                value: opacity)
-            .blur(radius: blur)
-            .animation(reduceMotion ? nil
-                : .timingCurve(0.33, 0, 0.2, 0.1, duration: 0.12), value: blur)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(LyricPressButtonStyle(isSeekTarget: isSeekTarget))
-        .contextMenu {
-            Button {
-                UIPasteboard.general.string = line.text
-            } label: { Label("复制这句歌词", systemImage: "doc.on.doc") }
-            Button {
-                UIPasteboard.general.string = player.lyrics.lines.map(\.text)
-                    .filter { !$0.isEmpty }.joined(separator: "\n")
-            } label: { Label("复制整段歌词", systemImage: "doc.on.doc.fill") }
-            Button {
-                longPressAt = Date()
-                let song = player.current
-                shareText = song.map { "\(line.text)\n——《\($0.name)》\($0.artist)" } ?? line.text
-            } label: { Label("分享这句歌词", systemImage: "square.and.arrow.up") }
-        }
-        .accessibilityAddTraits(isActive ? [.isSelected] : [])
-        .accessibilityLabel("歌词：\(line.text)")
-        .accessibilityHint("点按跳转到这句歌词，长按复制或分享歌词")
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.35), value: browsing)
-    }
-}
-
-/// Whole-line lyrics: the active line is full white, the rest
-/// are graded by the row opacity. No per-character wipe.
-private struct LyricMainText: View {
-    @Environment(\.sodaPalette) private var sodaPalette
-    let line: SodaLyricLine
-    let isActive: Bool
-    let fontSize: CGFloat
-    var tint: Color = .white
-    var serif: Bool = false
-    var karaoke: Bool = false
-    var now: TimeInterval = 0
-    private var size: CGFloat { line.isBackground ? fontSize * 0.72 : fontSize }
-    var body: some View {
-        if karaoke, isActive, line.hasWordTiming, let words = line.words, !words.isEmpty {
-            words.reduce(Text("")) { acc, word in
-                let sung = now >= word.end
-                let current = now >= word.start && now < word.end
-                return acc + Text(word.text).foregroundColor(current ? sodaLight : tint.opacity(sung ? 1 : 0.35))
-            }.font(.system(size: size, weight: .bold, design: serif ? .serif : .default))
-        } else {
-            Text(line.text.isEmpty ? "♪" : line.text)
-                .font(.system(size: size, weight: .bold, design: serif ? .serif : .default))
-                .foregroundStyle(tint)
-        }
-    }
-}
-
-/// Pressed / seek-target highlight behind a lyric row.
-private struct LyricPressButtonStyle: ButtonStyle {
-    let isSeekTarget: Bool
-    @Environment(\.accessibilityReduceMotion) var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.white.opacity(configuration.isPressed || isSeekTarget ? 0.12 : 0))
-                    .padding(.horizontal, -8)
-                    .padding(.vertical, -8)
-                    .allowsHitTesting(false)
-            }
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .animation(reduceMotion ? nil
-                : .easeOut(duration: configuration.isPressed ? 0.10 : 0.38),
-                value: configuration.isPressed)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: isSeekTarget)
-    }
-}
-
-/// A prelude/interlude row: three dots that fill as the gap
-/// passes, 前奏/间奏, and the gap length ticking down while
-/// playback is inside the gap.
-private struct LyricInterludeRow: View {
-    @EnvironmentObject var player: Player
-    let interlude: SodaLyricInterlude
-    var tint: Color = .white
-    var presentation: LyricsPresentationStyle = .classic
-    private var rowAlignment: Alignment {
-        presentation.centered ? .center : .leading
-    }
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { _ in
-            let now = player.currentLyricTime()
-            let isCurrent = now >= interlude.start && now < interlude.end
-            let remaining = max(0, interlude.end - now)
-            let progress = isCurrent
-                ? min(max((now - interlude.start) / interlude.duration, 0), 1) : 0
-            HStack(spacing: presentation == .vinyl ? 10 : 8) {
-                if presentation == .poster {
-                    Text(String(format: "%d:%02d", Int(interlude.start) / 60,
-                                Int(interlude.start) % 60))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(tint.opacity(0.55))
-                }
-                if presentation == .turntable {
-                    Capsule()
-                        .fill(tint.opacity(0.35))
-                        .frame(width: 2, height: 22)
-                } else if presentation == .vinyl {
-                    ZStack {
-                        Circle().strokeBorder(tint.opacity(0.55), lineWidth: 1)
-                        Circle().fill(tint.opacity(isCurrent ? 0.9 : 0.35))
-                            .frame(width: 5, height: 5)
-                    }
-                    .frame(width: 20, height: 20)
-                } else {
-                    HStack(spacing: 3) {
-                        ForEach(0..<3, id: \.self) { dot in
-                            Circle()
-                                .frame(width: 5, height: 5)
-                                .foregroundStyle(tint.opacity(
-                                    progress > Double(dot) / 3
-                                        ? (isCurrent ? 0.9 : 0.5) : 0.3))
-                        }
-                    }
-                }
-                Text(interlude.isPrelude ? "前奏" : "间奏")
-                if presentation == .karaoke {
-                    Spacer(minLength: 4)
-                    Text(isCurrent ? "即将开始" : "等待演唱")
-                }
-                Text(isCurrent ? "\(Int(ceil(remaining)))s" : "\(Int(interlude.duration))s")
-                    .monospacedDigit()
-            }
-            .font(.caption.weight(.medium))
-            .foregroundStyle(tint.opacity(isCurrent ? 0.72 : 0.42))
-            .padding(.horizontal, presentation == .glass ? 12 : 0)
-            .padding(.vertical, presentation == .glass ? 9 : 5)
-            .frame(maxWidth: .infinity, alignment: rowAlignment)
-            .background {
-                if presentation == .glass {
-                    Capsule().fill(Color.white.opacity(isCurrent ? 0.12 : 0.05))
-                } else if presentation == .vinyl {
-                    Capsule().strokeBorder(tint.opacity(0.18), lineWidth: 0.7)
-                }
-            }
-        }
-    }
-}
-
-/// Six structurally different row layouts over one shared lyric
-/// engine. Classic: accent bar. Karaoke: centred stage + progress
-/// bar + next-line cue. Poster: asymmetric offset + time mark.
-/// Turntable: continuous timeline rail with nodes. Glass: material
-/// card. Vinyl: track number, groove rings, sleeve divider.
-struct LyricRowLayout<Content: View>: View {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let presentation: LyricsPresentationStyle
-    let index: Int
-    let line: SodaLyricLine
-    let isActive: Bool
-    let isNext: Bool
-    let tint: Color
-    let progress: Double
-    @ViewBuilder var content: () -> Content
-    private var gold: Color { Color(red: 0.85, green: 0.65, blue: 0.25) }
-    private var amber: Color { Color(red: 0.85, green: 0.55, blue: 0.15) }
-    var body: some View {
-        switch presentation {
-        case .classic:
-            HStack(alignment: .top, spacing: 14) {
-                Circle()
-                    .fill(isActive ? tint : tint.opacity(0.18))
-                    .frame(width: isActive ? 9 : 6,
-                           height: isActive ? 9 : 6)
-                    .padding(.top, 14)
-                    .frame(width: 12)
-                content()
-            }
-        case .karaoke:
-            VStack(spacing: 10) {
-                if isActive {
-                    Text("正在演唱").font(.caption2.weight(.bold)).tracking(2)
-                        .foregroundStyle(tint.opacity(0.8))
-                } else if isNext {
-                    Text("下一句").font(.caption2.weight(.semibold)).tracking(2)
-                        .foregroundStyle(tint.opacity(0.65))
-                }
-                content()
-                if isActive {
-                    SodaProgressBar(fraction: progress, height: 4,
-                                    tint: tint, trackOpacity: 0.18)
-                        .frame(width: 160)
-                }
-            }
-            .frame(maxWidth: .infinity)
-        case .poster:
-            VStack(alignment: .leading, spacing: 6) {
-                if isActive {
-                    Text(String(format: "%d:%02d", Int(line.time) / 60, Int(line.time) % 60))
-                        .font(.caption.monospacedDigit()).tracking(1)
-                        .foregroundStyle(tint.opacity(0.7))
-                }
-                content()
-            }
-            .padding(.leading, isActive ? 0 : 36)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        case .turntable:
-            HStack(alignment: .top, spacing: 16) {
-                VStack(spacing: 0) {
-                    ZStack {
-                        if isActive {
-                            Circle().strokeBorder(gold.opacity(0.5), lineWidth: 1)
-                                .frame(width: 18, height: 18)
-                        }
-                        Circle().fill(isActive ? gold : tint.opacity(0.3))
-                            .frame(width: isActive ? 10 : 6, height: isActive ? 10 : 6)
-                    }
-                    .frame(width: 18, height: 18)
-                    Rectangle().fill(tint.opacity(0.2)).frame(width: 1)
-                        .frame(maxHeight: .infinity)
-                }
-                content()
-            }
-        case .glass:
-            content()
-                .padding(isActive ? 20 : 14)
-                .background {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(reduceTransparency
-                              ? AnyShapeStyle(Color.black.opacity(0.55))
-                              : AnyShapeStyle(.ultraThinMaterial))
-                        .opacity(isActive ? 1 : 0.35)
-                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .strokeBorder(.white.opacity(isActive ? 0.3 : 0.1), lineWidth: 0.5))
-                }
-        case .vinyl:
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    ZStack {
-                        Circle().strokeBorder(amber.opacity(isActive ? 0.9 : 0.35), lineWidth: 1)
-                        Circle().strokeBorder(amber.opacity(0.35), lineWidth: 0.5).padding(4)
-                        Circle().fill(amber.opacity(isActive ? 1 : 0.4)).frame(width: 4, height: 4)
-                    }
-                    .frame(width: 22, height: 22)
-                    Text(String(format: "TRACK %02d", index + 1))
-                        .font(.caption2.weight(.bold).monospacedDigit()).tracking(1.5)
-                        .foregroundStyle(amber.opacity(isActive ? 1 : 0.65))
-                    Spacer()
-                    Text(String(format: "%d:%02d", Int(line.time) / 60, Int(line.time) % 60))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(tint.opacity(0.65))
-                }
-                content()
-                Rectangle().fill(tint.opacity(0.12)).frame(height: 0.5)
-            }
-        }
+        SodaStageLyricsView(
+            presentation: presentation,
+            bottomOverlayHeight: bottomOverlayHeight,
+            tint: tint, serif: serif,
+            onTapBlank: onTapBlank, onSeek: onSeek,
+            onControlsVisibility: onControlsVisibility)
     }
 }

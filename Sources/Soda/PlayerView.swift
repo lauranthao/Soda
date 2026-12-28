@@ -7,6 +7,7 @@ import MediaPlayer
 import UniformTypeIdentifiers
 import CoreImage
 import PhotosUI
+import MelismaControls
 
 
 private struct AppleControlMetrics {
@@ -2561,7 +2562,6 @@ struct PlayerView: View {
                                  playGlyph: Color, accent: Color,
                                  height: CGFloat? = nil) -> some View {
         let h = height ?? 76 * s
-        let playSide = min(68 * s, h - 6)
         return HStack(spacing: 0) {
             Button {
                 registerControlsActivity(); SodaHaptics.light(); player.shuffle.toggle()
@@ -2578,52 +2578,35 @@ struct PlayerView: View {
             .buttonStyle(TransportButtonStyle(diameter: 52 * s))
             .accessibilityLabel("随机播放")
             .accessibilityValue(player.shuffle ? "已开启" : "")
-            Button {
-                registerControlsActivity(); SodaHaptics.light(); player.previous()
-            } label: {
-                Image(systemName: "backward.fill")
-                    .font(.system(size: 30 * s, weight: .medium))
-                    .foregroundStyle(icon)
-                    .frame(maxWidth: .infinity).frame(height: h).contentShape(Rectangle())
-            }
-            .buttonStyle(TransportButtonStyle(diameter: 56 * s))
-            .accessibilityLabel("上一首")
-            Button {
-                registerControlsActivity(); SodaHaptics.light(); player.toggle()
-            } label: {
-                ZStack {
-                    Circle().fill(playFill)
-                        .frame(width: playSide, height: playSide)
-                        .shadow(color: playFill.opacity(0.35), radius: 18, y: 6)
-                    if player.isLoading {
-                        ProgressView().tint(playGlyph).scaleEffect(1.3)
-                    } else if #available(iOS 17.0, *) {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 26 * s, weight: .semibold))
-                            .foregroundStyle(playGlyph)
-                            .offset(x: player.isPlaying ? 0 : 2)
-                            .contentTransition(.symbolEffect(.replace))
-                    } else {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 26 * s, weight: .semibold))
-                            .foregroundStyle(playGlyph)
-                            .offset(x: player.isPlaying ? 0 : 2)
-                    }
+            TransportControls(
+                isPlaying: player.isPlaying,
+                configuration: ControlConfiguration(
+                    metrics: ControlMetrics(
+                        hitSize: 56 * s, playSymbolSize: 30 * s,
+                        skipSymbolSize: 38 * s, spacing: 10 * s),
+                    style: ControlStyle(tintColor: ControlColor(icon)),
+                    accessibilityLabels: ControlAccessibilityLabels(
+                        play: "播放", pause: "暂停",
+                        previous: "上一首", next: "下一首")),
+                onPrevious: {
+                    registerControlsActivity(); SodaHaptics.light()
+                    player.previous()
+                },
+                onPlayPause: {
+                    registerControlsActivity(); SodaHaptics.light()
+                    player.toggle()
+                },
+                onNext: {
+                    registerControlsActivity(); SodaHaptics.light()
+                    player.next()
+                })
+            .frame(height: h)
+            .overlay {
+                if player.isLoading {
+                    ProgressView().tint(icon).scaleEffect(1.2)
+                        .allowsHitTesting(false)
                 }
-                .frame(maxWidth: .infinity).frame(height: h).contentShape(Rectangle())
             }
-            .buttonStyle(TransportButtonStyle(diameter: playSide))
-            .accessibilityLabel(player.isLoading ? "正在加载" : (player.isPlaying ? "暂停" : "播放"))
-            Button {
-                registerControlsActivity(); SodaHaptics.light(); player.next()
-            } label: {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 30 * s, weight: .medium))
-                    .foregroundStyle(icon)
-                    .frame(maxWidth: .infinity).frame(height: h).contentShape(Rectangle())
-            }
-            .buttonStyle(TransportButtonStyle(diameter: 56 * s))
-            .accessibilityLabel("下一首")
             Button {
                 registerControlsActivity(); SodaHaptics.light(); player.repeatOne.toggle()
             } label: {
@@ -4140,33 +4123,34 @@ extension PlayerView {
                             active: player.shuffle) {
                 registerControlsActivity(); SodaHaptics.light(); player.shuffle.toggle()
             }
-            transportButton(icon: "backward.fill", label: "上一首",
-                            size: 28 * glyphScale, width: slot, height: height) {
-                registerControlsActivity(); SodaHaptics.light(); player.previous()
-            }
-            Button {
-                registerControlsActivity(); SodaHaptics.light(); player.toggle()
-            } label: {
-                Group {
-                    if player.isLoading {
-                        ProgressView().tint(.white).scaleEffect(1.4)
-                    } else if #available(iOS 17.0, *) {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 40 * glyphScale, weight: .semibold))
-                            .contentTransition(.symbolEffect(.replace))
-                    } else {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 40 * glyphScale, weight: .semibold))
-                    }
+            TransportControls(
+                isPlaying: player.isPlaying,
+                configuration: ControlConfiguration(
+                    metrics: ControlMetrics(
+                        hitSize: slot, playSymbolSize: 40 * glyphScale,
+                        skipSymbolSize: 38 * glyphScale, spacing: 0),
+                    style: ControlStyle(tintColor: .white(1)),
+                    accessibilityLabels: ControlAccessibilityLabels(
+                        play: "播放", pause: "暂停",
+                        previous: "上一首", next: "下一首")),
+                onPrevious: {
+                    registerControlsActivity(); SodaHaptics.light()
+                    player.previous()
+                },
+                onPlayPause: {
+                    registerControlsActivity(); SodaHaptics.light()
+                    player.toggle()
+                },
+                onNext: {
+                    registerControlsActivity(); SodaHaptics.light()
+                    player.next()
+                })
+            .frame(width: slot * 3, height: height)
+            .overlay {
+                if player.isLoading {
+                    ProgressView().tint(.white).scaleEffect(1.3)
+                        .allowsHitTesting(false)
                 }
-                .frame(width: slot, height: height).contentShape(Rectangle())
-                .foregroundStyle(.white)
-            }
-            .buttonStyle(TransportButtonStyle(diameter: min(slot, height, 40 * glyphScale + 16)))
-            .accessibilityLabel(player.isLoading ? "正在加载" : (player.isPlaying ? "暂停" : "播放"))
-            transportButton(icon: "forward.fill", label: "下一首",
-                            size: 28 * glyphScale, width: slot, height: height) {
-                registerControlsActivity(); SodaHaptics.light(); player.next()
             }
             transportButton(icon: player.repeatOne ? "repeat.1" : "repeat",
                             label: "循环模式", size: 17 * glyphScale,

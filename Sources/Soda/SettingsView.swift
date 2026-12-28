@@ -850,9 +850,15 @@ struct SodaLicenseView: View {
                 Text("Soda 以 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）发布。你可以自由使用、研究和分享本应用；分发修改版时需要按许可证公开对应源码。")
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("iOS 版未包含第三方开源组件，只使用系统框架。项目源码附带 NOTICE 与许可文本（AGPL-3.0、GPL-3.0、LGPL-3.0），完整文本以仓库中的文件为准。")
+                Text("iOS 版的逐字歌词、流动封面背景与播放控件由 MelismaKit 提供，同样以 AGPL-3.0 发布；其余部分只使用系统框架。项目源码附带 NOTICE 与许可文本（AGPL-3.0、GPL-3.0、LGPL-3.0），完整文本以仓库中的文件为准。")
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
+                SodaButton(title: "MelismaKit 源码与许可文本",
+                           icon: "arrow.up.right", kind: .secondary) {
+                    if let url = URL(string: "https://github.com/kmgcc/melismakit") {
+                        openURL(url)
+                    }
+                }
                 SodaButton(title: "查看项目源码与许可文本",
                            icon: "arrow.up.right", kind: .secondary) {
                     openURL(SodaUpdateChecker.repositoryURL)
