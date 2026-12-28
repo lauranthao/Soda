@@ -2,6 +2,8 @@ import Foundation
 import SwiftUI
 #if os(iOS)
 import AVFoundation
+import MediaPlayer
+import StoreKit
 #endif
 #if canImport(MusicKit) && os(iOS)
 import MusicKit
@@ -24,10 +26,20 @@ extension Song {
 /// the player special-cases these entries and polls the
 /// system player for progress and track end.
 ///
-/// Limits, stated plainly in the interface too: the app
-/// needs the MusicKit entitlement, which a self-signed
-/// install may strip — authorization or playback then
-/// fails and the error says so. Without a subscription
+/// Playback deliberately goes through MediaPlayer's
+/// application queue player with store IDs, not
+/// ApplicationMusicPlayer: on device (build220) catalog
+/// search worked and the subscription check passed, yet
+/// ApplicationMusicPlayer stayed paused — that route
+/// needs the MusicKit entitlement/app service bound to
+/// the bundle ID, which a self-signed install does not
+/// have. The MediaPlayer route predates that entitlement
+/// and needs only the media-library permission plus a
+/// subscription. ApplicationMusicPlayer remains only as
+/// a fallback for library items with no store ID and no
+/// matching media item. Search/library still use
+/// MusicKit and may fail if the entitlement is stripped.
+/// Without a subscription
 /// only songs already in the library play. Nothing here
 /// bypasses subscription or DRM checks; only what the
 /// signed-in account itself may play, plays.
@@ -215,11 +227,11 @@ enum SodaAppleMusic {
     }
 
     #if canImport(MusicKit) && os(iOS)
-    /// The system player sounds through the app audio
-    /// session. Soda's own deck sets a long-form policy at
-    /// launch; hand the session back in the plain playback
-    /// shape the system player expects and activate it,
-    /// or play() can report success into silence.
+    /// Which engine currently owns Apple Music playback,
+    /// so pause/seek/snapshot talk to the right one.
+    @MainActor private static var usingMediaPlayer = false
+    @MainActor private static var mediaStoreID: String?
+
     @MainActor
     private static func activateSessionForSystemPlayer() {
         try? AVAudioSession.sharedInstance().setCategory(
@@ -227,11 +239,119 @@ enum SodaAppleMusic {
         try? AVAudioSession.sharedInstance().setActive(true)
     }
 
-    /// play() returning is not proof of sound: on device
-    /// it returned with the status still paused and the
-    /// song sat silent while the interface showed playing.
-    /// Wait for the status to actually turn playing, retry
-    /// once, and otherwise throw so the error is honest.
+    /// Subscription truth for the MediaPlayer route:
+    /// StoreKit cloud-service capability, independent of
+    /// the MusicKit entitlement. Falls back to the
+    /// MusicKit subscription when StoreKit cannot answer.
+    private static func canPlayCatalog() async -> Bool {
+        if SKCloudServiceController.authorizationStatus()
+            == .notDetermined {
+            _ = await withCheckedContinuation { cont in
+                SKCloudServiceController.requestAuthorization {
+                    cont.resume(returning: $0)
+                }
+            }
+        }
+        let capability: SKCloudServiceCapability? =
+            await withCheckedContinuation { cont in
+                SKCloudServiceController().requestCapabilities {
+                    caps, error in
+                    cont.resume(returning: error == nil ? caps : nil)
+                }
+            }
+        if let capability {
+            return capability.contains(.musicCatalogPlayback)
+                || capability.contains(.addToCloudMusicLibrary)
+        }
+        return (try? await MusicSubscription.current)?
+            .canPlayCatalogContent ?? false
+    }
+
+    /// MediaPlayer route: store-ID queue on the
+    /// application queue player. No MusicKit entitlement
+    /// or developer token involved.
+    @MainActor
+    private static func playViaMediaPlayer(
+        storeID: String, title: String,
+        startAt: Double) async throws {
+        if MPMediaLibrary.authorizationStatus() == .notDetermined {
+            _ = await withCheckedContinuation { cont in
+                MPMediaLibrary.requestAuthorization {
+                    cont.resume(returning: $0)
+                }
+            }
+        }
+        activateSessionForSystemPlayer()
+        let player = MPMusicPlayerController.applicationQueuePlayer
+        player.repeatMode = .none
+        player.shuffleMode = .off
+        player.setQueue(with: MPMusicPlayerStoreQueueDescriptor(
+            storeIDs: [storeID]))
+        player.prepareToPlay()
+        if startAt > 0 { player.currentPlaybackTime = startAt }
+        player.play()
+        for attempt in 0..<2 {
+            for _ in 0..<20 {
+                if player.playbackState == .playing {
+                    // Guard the known store-queue quirk of
+                    // sounding some other library song.
+                    if let item = player.nowPlayingItem,
+                       item.playbackStoreID != storeID,
+                       !title.isEmpty, item.title != title {
+                        player.stop()
+                        throw SodaError.message(
+                            "系统播放器放错了歌，已停止")
+                    }
+                    usingMediaPlayer = true
+                    mediaStoreID = storeID
+                    return
+                }
+                try await Task.sleep(nanoseconds: 250_000_000)
+            }
+            if attempt == 0 {
+                activateSessionForSystemPlayer()
+                player.prepareToPlay()
+                player.play()
+            }
+        }
+        throw SodaError.message(
+            "Apple Music 没有开始播放（状态："
+            + "\(player.playbackState.rawValue)）")
+    }
+
+    /// Library item with no store ID: queue the matching
+    /// media item itself.
+    @MainActor
+    private static func playViaMediaItem(
+        _ item: MPMediaItem, startAt: Double) async throws {
+        activateSessionForSystemPlayer()
+        let player = MPMusicPlayerController.applicationQueuePlayer
+        player.repeatMode = .none
+        player.shuffleMode = .off
+        player.setQueue(with: MPMediaItemCollection(items: [item]))
+        player.prepareToPlay()
+        if startAt > 0 { player.currentPlaybackTime = startAt }
+        player.play()
+        for _ in 0..<20 {
+            if player.playbackState == .playing {
+                usingMediaPlayer = true
+                mediaStoreID = item.playbackStoreID
+                return
+            }
+            try await Task.sleep(nanoseconds: 250_000_000)
+        }
+        throw SodaError.message("Apple Music 没有开始播放")
+    }
+
+    private static func mediaItem(title: String,
+                                  artist: String) -> MPMediaItem? {
+        let query = MPMediaQuery.songs()
+        query.addFilterPredicate(MPMediaPropertyPredicate(
+            value: title, forProperty: MPMediaItemPropertyTitle))
+        let items = query.items ?? []
+        return items.first { $0.artist == artist } ?? items.first
+    }
+
     @MainActor
     private static func playAndVerify(
         _ player: ApplicationMusicPlayer) async throws {
@@ -247,61 +367,57 @@ enum SodaAppleMusic {
                 try await player.play()
             }
         }
-        throw SodaError.message(
-            "系统播放器没有开始播放（状态："
-            + "\(player.state.playbackStatus)）。"
-            + "确认已授权且有订阅（无订阅只能播资料库里已有的歌）；"
-            + "自签安装可能缺 MusicKit entitlement")
+        throw SodaError.message("Apple Music 没有开始播放")
     }
     #endif
 
-    /// Play one entry on the system player. The queue holds
-    /// exactly this song: Soda's own queue owns what plays
-    /// next, so mixed queues advance song by song here.
-    /// Main-actor only: the system player is not safe to
-    /// drive from a background executor, and queue/play
-    /// racing off-main is another silent no-op.
+    /// Play one entry. Catalog songs and library songs
+    /// with a store ID go through MediaPlayer; the rest
+    /// fall back to ApplicationMusicPlayer. The queue
+    /// holds exactly this song: Soda's own queue owns
+    /// what plays next.
     @MainActor
     static func play(handle: String, startAt: Double) async throws {
         #if canImport(MusicKit) && os(iOS)
-        let song: MKSong
-        if let cached = await cache.song(handle) {
-            song = cached
-        } else {
-            let (origin, raw) = splitHandle(handle)
-            if origin == "library" {
-                var request = MusicLibraryRequest<MKSong>()
-                request.filter(matching: \.id, equalTo: MusicItemID(raw))
-                guard let found = try await request.response().items.first
-                else {
-                    throw SodaError.message("资料库里找不到这首歌了")
-                }
-                song = found
-            } else {
-                var request = MusicCatalogResourceRequest<MKSong>(
-                    matching: \.id, equalTo: MusicItemID(raw))
-                guard let found = try await request.response().items.first
-                else {
-                    throw SodaError.message("曲库里找不到这首歌了")
-                }
-                song = found
-            }
-        }
-        // A catalog song without a subscription does not
-        // throw on play(); it just never sounds. Say so
-        // up front instead of faking playback.
-        if splitHandle(handle).origin != "library" {
-            let subscription = try await MusicSubscription.current
-            guard subscription.canPlayCatalogContent else {
+        let (origin, raw) = splitHandle(handle)
+        if origin != "library" {
+            guard await canPlayCatalog() else {
                 throw SodaError.message(
                     "当前账号没有 Apple Music 订阅，"
                     + "曲库歌曲播不了，只能播资料库里已有的歌")
             }
+            let title = await cache.song(handle)?.title ?? ""
+            try await playViaMediaPlayer(
+                storeID: raw, title: title, startAt: startAt)
+            return
         }
+        let song: MKSong
+        if let cached = await cache.song(handle) {
+            song = cached
+        } else {
+            var request = MusicLibraryRequest<MKSong>()
+            request.filter(matching: \.id, equalTo: MusicItemID(raw))
+            guard let found = try await request.response().items.first
+            else {
+                throw SodaError.message("资料库里找不到这首歌了")
+            }
+            song = found
+        }
+        if let item = mediaItem(title: song.title,
+                                artist: song.artistName) {
+            let storeID = item.playbackStoreID
+            if !storeID.isEmpty, storeID != "0" {
+                try await playViaMediaPlayer(
+                    storeID: storeID, title: song.title,
+                    startAt: startAt)
+            } else {
+                try await playViaMediaItem(item, startAt: startAt)
+            }
+            return
+        }
+        usingMediaPlayer = false
         let player = ApplicationMusicPlayer.shared
         player.queue = ApplicationMusicPlayer.Queue(for: [song])
-        // Without prepareToPlay the queue is not loaded
-        // and play() can return into silence.
         try await player.prepareToPlay()
         if startAt > 0 { player.playbackTime = startAt }
         try await playAndVerify(player)
@@ -313,13 +429,29 @@ enum SodaAppleMusic {
     @MainActor
     static func pausePlayback() {
         #if canImport(MusicKit) && os(iOS)
-        ApplicationMusicPlayer.shared.pause()
+        if usingMediaPlayer {
+            MPMusicPlayerController.applicationQueuePlayer.pause()
+        } else {
+            ApplicationMusicPlayer.shared.pause()
+        }
         #endif
     }
 
     @MainActor
     static func resumePlayback() async throws {
         #if canImport(MusicKit) && os(iOS)
+        activateSessionForSystemPlayer()
+        if usingMediaPlayer {
+            let player =
+                MPMusicPlayerController.applicationQueuePlayer
+            player.prepareToPlay()
+            player.play()
+            for _ in 0..<20 {
+                if player.playbackState == .playing { return }
+                try await Task.sleep(nanoseconds: 250_000_000)
+            }
+            throw SodaError.message("Apple Music 没有开始播放")
+        }
         let player = ApplicationMusicPlayer.shared
         try await player.prepareToPlay()
         try await playAndVerify(player)
@@ -329,22 +461,37 @@ enum SodaAppleMusic {
     @MainActor
     static func stopPlayback() {
         #if canImport(MusicKit) && os(iOS)
+        MPMusicPlayerController.applicationQueuePlayer.stop()
         ApplicationMusicPlayer.shared.stop()
+        usingMediaPlayer = false
+        mediaStoreID = nil
         #endif
     }
 
     @MainActor
     static func seekPlayback(to seconds: Double) {
         #if canImport(MusicKit) && os(iOS)
-        ApplicationMusicPlayer.shared.playbackTime = seconds
+        if usingMediaPlayer {
+            MPMusicPlayerController.applicationQueuePlayer
+                .currentPlaybackTime = seconds
+        } else {
+            ApplicationMusicPlayer.shared.playbackTime = seconds
+        }
         #endif
     }
 
-    /// System player progress/state; the player polls this
-    /// to drive the scrubber, lyrics and queue advance.
+    /// Progress/state of whichever engine is sounding;
+    /// the player polls this for scrubber, lyrics and
+    /// queue advance.
     @MainActor
     static func playbackSnapshot() -> (time: Double, isPlaying: Bool) {
         #if canImport(MusicKit) && os(iOS)
+        if usingMediaPlayer {
+            let player =
+                MPMusicPlayerController.applicationQueuePlayer
+            return (player.currentPlaybackTime,
+                    player.playbackState == .playing)
+        }
         let player = ApplicationMusicPlayer.shared
         return (player.playbackTime,
                 player.state.playbackStatus == .playing)

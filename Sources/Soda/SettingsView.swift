@@ -425,7 +425,7 @@ struct SettingsView: View {
                             if appleMusicBusy { ProgressView() }
                         }
                     }.disabled(appleMusicBusy)
-                    Text("授权后搜索页会多出 Apple Music 曲库结果，资料库页能打开你的资料库歌曲和歌单，和其他歌进同一套队列、播放器和歌词。Apple Music 歌曲走系统播放器播放，不走线路、音质档和均衡器，也不能下载。没有订阅时只能播资料库里已有的歌。自签安装可能缺 MusicKit entitlement，授权或播放会失败，那是签名限制，不是账号问题。")
+                    Text("授权后搜索页会多出 Apple Music 曲库结果，资料库页能打开你的资料库歌曲和歌单，和其他歌进同一套队列、播放器和歌词。Apple Music 歌曲走系统播放器播放，不走线路、音质档和均衡器，也不能下载。没有订阅时只能播资料库里已有的歌。播放走系统媒体播放器，不依赖 MusicKit entitlement；搜索和资料库仍走 MusicKit，自签剥离时那两处可能失败。")
                         .font(.caption).foregroundStyle(sodaPalette.secondary)
                     } label: {
                         sectionLabel("Apple Music", "music.note")

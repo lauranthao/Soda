@@ -1477,9 +1477,7 @@ final class Player: ObservableObject {
             isLoading = false; isPlaying = false; wantsPlay = false
             lyricsLoading = false
             self.error = "Apple Music 播放失败："
-                + "\(error.localizedDescription)。"
-                + "确认已授权且有订阅（无订阅只能播资料库里已有的歌）；"
-                + "自签安装可能缺 MusicKit entitlement"
+                + error.localizedDescription
             updateNowPlaying()
             return
         }
@@ -1541,9 +1539,7 @@ final class Player: ObservableObject {
                         self.isPlaying = false
                         self.wantsPlay = false
                         self.isLoading = false
-                        self.error = "Apple Music 没有开始播放。"
-                            + "确认已授权且有订阅（无订阅只能播资料库里已有的歌）；"
-                            + "自签安装可能缺 MusicKit entitlement"
+                        self.error = "Apple Music 没有开始播放"
                         self.updateNowPlaying()
                         return
                     }
@@ -3296,9 +3292,7 @@ final class Player: ObservableObject {
                         else { return }
                         self.isPlaying = false; self.wantsPlay = false
                         self.error = "Apple Music 播放失败："
-                            + "\(error.localizedDescription)。"
-                            + "确认已授权且有订阅（无订阅只能播资料库）；"
-                            + "自签安装可能缺 MusicKit entitlement"
+                            + error.localizedDescription
                         self.updateNowPlaying()
                     }
                 }
