@@ -11,7 +11,7 @@
 [English](README.en.md) · [官网](https://lauranthao.github.io/Soda/) · [下载最新版](https://github.com/lauranthao/Soda/releases) · [功能](#功能) · [安装](#安装)
 
 ![iOS 18+](https://img.shields.io/badge/iOS-18.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.1%20build%20218-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.1%20build%20219-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -86,6 +86,7 @@ Cruel Summer，六种歌词排版。
 - **热门搜索**：搜索页提供实时热门词，点击直接搜索；搜索历史自动保留，可随时清空。
 - **歌手与专辑**：点击歌手名进入歌手页，全部歌曲先呈现前一百首、其余并行补齐；专辑可整张收藏、整张下载。
 - **漫游**：根据播放习惯生成推荐列表，打开应用就有歌听。
+- **Apple Music（iOS）**：在「设置 → Apple Music」授权后，搜索页会多出订阅曲库结果，资料库页能打开你的资料库歌曲和歌单，和其他歌进同一套队列、播放器、迷你播放器和歌词。限制如实说明：Apple Music 歌曲走系统播放器播放，不走线路、音质档和均衡器，也不能下载；没有订阅时只能播资料库里已有的歌；自签安装可能剥离 MusicKit entitlement，授权或播放会失败，那是签名限制。安卓与 Windows 版没有这一项。
 
 ### 播歌
 
@@ -142,11 +143,11 @@ Cruel Summer，六种歌词排版。
 
 ## 安卓版与 Windows 版
 
-Soda 同时提供安卓版与 Windows 版，与 iOS 版同功能、同界面、同主题，代码在 [`flutter/`](flutter/) 目录。
+Soda 同时提供安卓版与 Windows 版，与 iOS 版同界面、同主题（Apple Music 为 iOS 独有），代码在 [`flutter/`](flutter/) 目录。
 
 | 平台 | 安装包 | 安装 |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build218.ipa` | TrollStore 直接安装，或自签工具签名后安装 |
+| iOS | `Soda-0.1.1-build219.ipa` | TrollStore 直接安装，或自签工具签名后安装 |
 | 安卓 | `Soda-android.apk` | 下载后直接安装 APK |
 | Windows | `Soda-windows.zip` | 解压后运行里面的程序 |
 

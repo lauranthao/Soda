@@ -11,7 +11,7 @@ No sign-in. Open it, search, play, and save your favorites.
 [中文](README.md) · [Website](https://lauranthao.github.io/Soda/en/) · [Download latest](https://github.com/lauranthao/Soda/releases) · [Features](#features) · [Install](#install)
 
 ![iOS 18+](https://img.shields.io/badge/iOS-18.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.1%20build%20218-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.1%20build%20219-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -68,6 +68,7 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 - **Trending searches**: live trending terms on the search page, one tap to search; search history is kept and can be cleared anytime.
 - **Artists and albums**: tap an artist name for the artist page; top songs appear first and the rest load in parallel. Save or download whole albums.
 - **Roam**: recommendations based on your listening habits, so there is always something to play.
+- **Apple Music (iOS)**: authorize under Settings → Apple Music and search gains subscription-catalog results, while the library page opens your library songs and playlists — same queue, player, mini player, and lyrics as everything else. The limits, plainly: Apple Music songs play through the system player, not the lines, quality tiers, or equalizer, and cannot be downloaded; without a subscription only songs already in your library play; a self-signed install may strip the MusicKit entitlement, in which case authorization or playback fails — that is a signing limit. Android and Windows do not have this.
 
 ### Playing songs
 
@@ -124,11 +125,11 @@ Tap Update Line Configuration in settings to pull the latest line configuration 
 
 ## Android and Windows versions
 
-Soda also ships Android and Windows versions with the same features, interface, and themes as iOS. The code lives in [`flutter/`](flutter/).
+Soda also ships Android and Windows versions with the same interface and themes as iOS (Apple Music is iOS-only). The code lives in [`flutter/`](flutter/).
 
 | Platform | Package | Install |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build218.ipa` | TrollStore, or sign with a self-signing tool |
+| iOS | `Soda-0.1.1-build219.ipa` | TrollStore, or sign with a self-signing tool |
 | Android | `Soda-android.apk` | Install the APK directly |
 | Windows | `Soda-windows.zip` | Unzip and run the app inside |
 
