@@ -17,7 +17,7 @@ extension URL {
 }
 
 enum Platform: String, Codable, CaseIterable {
-    case netease, qq, kugou, qishui, bodian, kuwo, migu, spotify, youtube, local
+    case netease, qq, kugou, qishui, bodian, kuwo, migu, spotify, youtube, local, appleMusic
     var name: String {
         switch self {
         case .netease: return "线路一"
@@ -30,6 +30,7 @@ enum Platform: String, Codable, CaseIterable {
         case .spotify: return "导入"
         case .youtube: return "导入"
         case .local: return "本地"
+        case .appleMusic: return "Apple Music"
         }
     }
 }

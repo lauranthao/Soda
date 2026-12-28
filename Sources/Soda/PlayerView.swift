@@ -1009,7 +1009,9 @@ struct PlayerView: View {
             set: { if !$0 { dismissAlert() } })) {
             switch playerAlert {
             case .error:
-                Button("一键换线") { player.switchSource() }
+                if player.current?.isAppleMusic != true {
+                    Button("一键换线") { player.switchSource() }
+                }
                 Button("好", role: .cancel) {}
             case .clearQueue:
                 Button("清空队列", role: .destructive) {
@@ -2539,6 +2541,9 @@ struct PlayerView: View {
 
     private func qualityPill(border: Color, text: Color, icon: String = "waveform") -> some View {
         Menu {
+            if player.current?.isAppleMusic == true {
+                Text("Apple Music 歌曲走系统播放器，不走音质档和均衡器")
+            }
             ForEach(Quality.allCases) { q in
                 Button { player.setQuality(q) } label: {
                     if player.quality == q {
@@ -3805,6 +3810,9 @@ struct PlayerView: View {
                 }
             }
             Menu {
+                if song.isAppleMusic {
+                    Text("Apple Music 歌曲走系统播放器，不走音质档和均衡器")
+                }
                 ForEach(Quality.allCases) { q in
                     Button { player.setQuality(q) } label: {
                         if player.quality == q {
@@ -3895,8 +3903,10 @@ struct PlayerView: View {
                           systemImage: "moon.zzz")
                 }
             }
-            Button { player.switchSource() } label: {
-                Label("一键换线", systemImage: "arrow.triangle.2.circlepath")
+            if !song.isAppleMusic {
+                Button { player.switchSource() } label: {
+                    Label("一键换线", systemImage: "arrow.triangle.2.circlepath")
+                }
             }
             Button { presentSheet(.poster) } label: {
                 Label("歌词海报", systemImage: "photo.on.rectangle")
@@ -3904,10 +3914,12 @@ struct PlayerView: View {
             Button { immersiveCover = .carMode } label: {
                 Label("车载模式", systemImage: "car.fill")
             }
-            Button { presentSheet(.ringtone) } label: {
-                Label("截取铃声…", systemImage: "bell.fill")
+            if !song.isAppleMusic {
+                Button { presentSheet(.ringtone) } label: {
+                    Label("截取铃声…", systemImage: "bell.fill")
+                }
             }
-            if song.localFile == nil {
+            if song.localFile == nil, !song.isAppleMusic {
                 Button {
                     Task {
                         do {
@@ -4100,6 +4112,9 @@ private struct PlayerScrubber: View {
 
     private var qualityBadge: some View {
         Menu {
+            if player.current?.isAppleMusic == true {
+                Text("Apple Music 歌曲走系统播放器，不走音质档和均衡器")
+            }
             ForEach(Quality.allCases) { q in
                 Button { player.setQuality(q) } label: {
                     if player.quality == q {

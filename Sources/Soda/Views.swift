@@ -830,8 +830,10 @@ struct SongRow: View {
                 }
             } label: { Label("看专辑", systemImage: "square.stack") }
         }
-        Button { player.switchSource(song, in: list) } label: {
-            Label("换条线路播", systemImage: "arrow.triangle.2.circlepath")
+        if !song.isAppleMusic {
+            Button { player.switchSource(song, in: list) } label: {
+                Label("换条线路播", systemImage: "arrow.triangle.2.circlepath")
+            }
         }
         // A local file has no handle the recipient can
         // resolve; sharing it produced a code that opened
@@ -842,7 +844,7 @@ struct SongRow: View {
             }
         }
         Button { rowSheet = .comments } label: { Label("评论", systemImage: "text.bubble") }
-        if song.localFile == nil {
+        if song.localFile == nil, !song.isAppleMusic {
             Button {
                 Task {
                     do {

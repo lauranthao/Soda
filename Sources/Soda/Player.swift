@@ -347,6 +347,7 @@ final class Player: ObservableObject {
     /// picked ceiling. A local file has no stream tier, so it
     /// says so instead of borrowing the picked label.
     var actualQualityLabel: String {
+        if current?.isAppleMusic == true { return "Apple Music" }
         if current?.hasLocalFile == true { return "本地文件" }
         if let resolvedQuality { return resolvedQuality.name }
         return isLoading || starting ? "解析中" : "音质未知"
@@ -403,6 +404,10 @@ final class Player: ObservableObject {
     func currentPlaybackPosition() -> Double {
         if let pendingSeek, pendingSeek.generation == startGeneration {
             return pendingSeek.seconds
+        }
+        if current?.isAppleMusic == true, !starting {
+            let live = SodaAppleMusic.playbackSnapshot().time
+            if live.isFinite, live >= 0 { return live }
         }
         if !starting, let live = av?.currentTime().seconds,
            live.isFinite, live >= 0 {
@@ -473,6 +478,13 @@ final class Player: ObservableObject {
         sleepTask?.cancel(); sleepTask = nil; sleepEndsAt = nil; sleepAfterCurrent = false
     }
     private func fadeOutAndPause() async {
+        if current?.isAppleMusic == true {
+            guard isPlaying else { return }
+            SodaAppleMusic.pausePlayback()
+            isPlaying = false; wantsPlay = false; isLoading = false
+            updateNowPlaying(); savePlaybackPosition(force: true)
+            return
+        }
         guard let av, isPlaying else { return }
         let songID = current?.id
         let from = av.volume
@@ -506,6 +518,9 @@ final class Player: ObservableObject {
         // retries for that tier instead of doing nothing.
         if new == quality, activeQuality == new { return }
         quality = new
+        // Apple Music playback is the system player's: no
+        // tier to switch, the pick applies to line songs.
+        if current?.isAppleMusic == true { return }
         // The prepared deck is at the old tier and goes;
         // the planned next song itself does not change.
         clearPreparedNext(preservingPlanned: true)
@@ -662,6 +677,14 @@ final class Player: ObservableObject {
     /// the superseded resolve instead of letting it run to
     /// completion behind the generation guard.
     private var startTask: Task<Void, Never>?
+    /// Polls the system player while an Apple Music song
+    /// is current: progress, lyric highlight and the
+    /// end-of-song queue advance all ride on it.
+    private var appleMusicPollTask: Task<Void, Never>?
+    /// Song id the system player's queue currently holds.
+    /// A paused start cues nothing, so resume must start
+    /// the entry instead of resuming an empty queue.
+    private var appleMusicCuedID: String?
     /// Wall-clock time of the latest user-initiated play request.
     /// The player-status observer closes this when audio starts.
     private var pendingAudibleStartAt: Date?
@@ -903,7 +926,9 @@ final class Player: ObservableObject {
     /// seek, background and termination.
     private func savePlaybackPosition(force: Bool = false) {
         guard let current else { return }
-        let now = av?.currentTime().seconds
+        let now = current.isAppleMusic
+            ? SodaAppleMusic.playbackSnapshot().time
+            : av?.currentTime().seconds
         let value = (now?.isFinite == true && (now ?? 0) > 0) ? (now ?? position) : position
         guard force || abs(value - lastProgressSave) >= 2 else { return }
         lastProgressSave = value
@@ -1056,6 +1081,7 @@ final class Player: ObservableObject {
                 // Woke up paused although intent is to play
                 // (suspended during a stall): resume now.
                 if self.wantsPlay, self.interruptionBeganAt == nil,
+                   self.current?.isAppleMusic != true,
                    self.av != nil, self.av?.rate == 0,
                    !self.starting, !self.launchPending {
                     self.recoverAudio(); self.playAtRate(); self.holdStallAssertion()
@@ -1086,6 +1112,9 @@ final class Player: ObservableObject {
                     self.interruptionBeganAt = Date()
                     self.cancelMix(advanceIfEnded: false)
                     self.av?.pause()
+                    if self.current?.isAppleMusic == true {
+                        SodaAppleMusic.pausePlayback()
+                    }
                     self.isPlaying = false
                     if !self.starting { self.isLoading = false }
                     self.updateNowPlaying()
@@ -1124,6 +1153,15 @@ final class Player: ObservableObject {
                             // must not sound again. The install
                             // honours wantsPlay when it lands.
                             self.isPlaying = false
+                        } else if self.current?.isAppleMusic == true {
+                            self.isPlaying = true
+                            Task { @MainActor [weak self] in
+                                try? await SodaAppleMusic.resumePlayback()
+                                guard let self, self.wantsPlay,
+                                      self.current?.isAppleMusic == true
+                                else { return }
+                                self.updateNowPlaying()
+                            }
                         } else {
                             self.playAtRate(); self.holdStallAssertion()
                             self.isPlaying = true
@@ -1171,6 +1209,9 @@ final class Player: ObservableObject {
                 self.wantsPlay = false
                 self.cancelMix(advanceIfEnded: false)
                 self.av?.pause()
+                if self.current?.isAppleMusic == true {
+                    SodaAppleMusic.pausePlayback()
+                }
                 self.isPlaying = false
                 if !self.starting { self.isLoading = false }
                 self.savePlaybackPosition(force: true)
@@ -1274,7 +1315,8 @@ final class Player: ObservableObject {
     /// One-tap source switch: same song from another platform,
     /// tight matching with version markers excluded.
     func switchSource(_ target: Song? = nil, in list: [Song]? = nil) {
-        guard let song = target ?? current, song.localFile == nil else { return }
+        guard let song = target ?? current, song.localFile == nil,
+              !song.isAppleMusic else { return }
         if let list, !list.isEmpty {
             queue = PlaybackQueue.includingCurrent(song, in: list)
             plannedNextID = nil
@@ -1401,6 +1443,112 @@ final class Player: ObservableObject {
         }
     }
 
+    /// Apple Music start: no line resolving, no tier, no
+    /// EQ tap — the system player sounds the song and a
+    /// poll drives position, lyrics and queue advance.
+    /// Lyrics still come from the strict same-song match,
+    /// so the player and mini player behave as usual.
+    private func startAppleMusic(_ song: Song, resumeAt: Double,
+                                 countPlay: Bool,
+                                 loadLyrics: Bool?,
+                                 generation: Int) async {
+        appleMusicPollTask?.cancel(); appleMusicPollTask = nil
+        cancelMix(advanceIfEnded: false)
+        av?.pause()
+        resolvedQuality = nil
+        actualKbps = nil
+        let shouldPlay = wantsPlay && interruptionBeganAt == nil
+        do {
+            if shouldPlay {
+                try await SodaAppleMusic.play(handle: song.handle,
+                                              startAt: resumeAt)
+                appleMusicCuedID = song.id
+            } else {
+                appleMusicCuedID = nil
+                // Paused start (restored state, paused queue
+                // tap): cue nothing yet; toggle resumes by
+                // starting the entry at the saved position.
+                SodaAppleMusic.stopPlayback()
+            }
+        } catch {
+            guard generation == startGeneration,
+                  current?.id == song.id else { return }
+            starting = false
+            isLoading = false; isPlaying = false; wantsPlay = false
+            lyricsLoading = false
+            self.error = "Apple Music 播放失败："
+                + "\(error.localizedDescription)。"
+                + "确认已授权且有订阅（无订阅只能播资料库里已有的歌）；"
+                + "自签安装可能缺 MusicKit entitlement"
+            updateNowPlaying()
+            return
+        }
+        guard generation == startGeneration,
+              current?.id == song.id else { return }
+        // A pause pressed while the system player was
+        // starting wins over the autoplay captured at tap.
+        if shouldPlay, !wantsPlay {
+            SodaAppleMusic.pausePlayback()
+        }
+        isPlaying = shouldPlay && wantsPlay
+        isLoading = false
+        starting = false
+        lastAdvancePosition = resumeAt
+        lastAdvanceAt = Date(); lastStallTickAt = Date()
+        if countPlay { onPlay?(song) }
+        updateNowPlaying()
+        savePlaybackPosition(force: true)
+        startAppleMusicPoll(songID: song.id, generation: generation)
+        if loadLyrics ?? countPlay {
+            let loaded = await SearchService.lyrics(for: song)
+            guard generation == startGeneration,
+                  current?.id == song.id else { return }
+            lyrics = loaded; lyricsLoading = false
+            refreshActiveLyric(at: position)
+            updateNowPlaying(); publishLyricIfChanged()
+        }
+    }
+
+    /// Half-second poll of the system player while an
+    /// Apple Music song is current. Publishes position
+    /// for the scrubber/mini player, keeps the lyric
+    /// highlight and lock-screen line moving, and hands
+    /// the end of the song to the same next(auto:) every
+    /// other song uses, so shuffle/repeat/sleep rules
+    /// stay identical in mixed queues.
+    private func startAppleMusicPoll(songID: String, generation: Int) {
+        appleMusicPollTask?.cancel()
+        appleMusicPollTask = Task { @MainActor [weak self] in
+            var sawPlaying = false
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let self, generation == self.startGeneration,
+                      self.current?.id == songID,
+                      self.current?.isAppleMusic == true else { return }
+                let snapshot = SodaAppleMusic.playbackSnapshot()
+                if snapshot.isPlaying { sawPlaying = true }
+                if self.wantsPlay, snapshot.time.isFinite,
+                   snapshot.time >= 0 {
+                    if abs(snapshot.time - self.position) > 0.05 {
+                        self.position = snapshot.time
+                        self.positionStamp = Date()
+                        self.lastPositionPublish = snapshot.time
+                    }
+                    self.isPlaying = snapshot.isPlaying || !sawPlaying
+                    self.refreshActiveLyric(at: self.position)
+                    self.publishLyricIfChanged()
+                    self.savePlaybackPosition()
+                }
+                let total = self.duration
+                if sawPlaying, !snapshot.isPlaying, self.wantsPlay,
+                   total > 0, snapshot.time >= total - 1.0 {
+                    self.next(auto: true)
+                    return
+                }
+            }
+        }
+    }
+
     private func start(_ song: Song, resumeAt: Double = 0, autoplay: Bool = true, countPlay: Bool = true, loadLyrics: Bool? = nil, fresh: Bool = false, crossOnly: Bool = false, qualityOverride: Quality? = nil, fallbackStep: Int = 0, nativeFallbackDone: Bool = false, recoveryToken: Int? = nil, offlineWait: Bool = false, superseding: Bool = false) async {
         let startQuality = qualityOverride ?? quality
         guard !Task.isCancelled else { return }
@@ -1494,6 +1642,18 @@ final class Player: ObservableObject {
         duration = Double(song.durationMS) / 1000
         savePlaybackState()
         if loadLyrics ?? countPlay { lyrics = SodaLyrics(); lyricsLoading = true; activeLyricIndex = nil; publishedLyric = nil }
+        if song.isAppleMusic {
+            await startAppleMusic(song, resumeAt: resumeAt,
+                                  countPlay: countPlay,
+                                  loadLyrics: loadLyrics,
+                                  generation: generation)
+            return
+        }
+        // A line song takes over: the system player must
+        // not keep sounding underneath it.
+        appleMusicPollTask?.cancel(); appleMusicPollTask = nil
+        appleMusicCuedID = nil
+        SodaAppleMusic.stopPlayback()
         do {
             // A prepared incoming deck (AutoMix / gapless) is
             // already resolved and buffered: hand over to it
@@ -2323,6 +2483,14 @@ final class Player: ObservableObject {
             || (av?.rate ?? 0) == 0 {
             holdStallAssertion()
         }
+        // The system player owns its own buffering and
+        // recovery; the line watchdog must not read the
+        // stale deck under it as a stall.
+        if current?.isAppleMusic == true {
+            lastAdvancePosition = position
+            lastAdvanceAt = Date(); lastStallTickAt = Date()
+            return
+        }
         guard wantsPlay, interruptionBeganAt == nil else {
             // Paused by the listener or held by a system
             // interruption: never nudge or re-resolve, and keep
@@ -2726,6 +2894,7 @@ final class Player: ObservableObject {
     private func maybePrepareNext() {
         let lead = Double(max(NativeSourceConfig.current.preresolveLeadSeconds, 120))
         guard !resolveBlockedOffline, !launchPending, !starting,
+              current?.isAppleMusic != true,
               wantsPlay, isPlaying, !repeatOne, !sleepAfterCurrent, duration > 20,
               duration - position <= lead,
               duration - position > 9,
@@ -2736,6 +2905,7 @@ final class Player: ObservableObject {
                 || (duration - position <= 45
                     && UIApplication.shared.applicationState == .active),
               let nextSong = upcomingSong(), nextSong.id != current?.id,
+              !nextSong.isAppleMusic,
               preparedNextID != nextSong.id, prepareTask == nil,
               // A next song that just failed to resolve is not
               // retried on every time-observer tick.
@@ -2830,6 +3000,7 @@ final class Player: ObservableObject {
     }
     private func maybeBeginMix() {
         guard autoMix, isPlaying, wantsPlay, !launchPending, !starting,
+              current?.isAppleMusic != true,
               !resolveBlockedOffline || preparedLoader == nil,
               !repeatOne, !sleepAfterCurrent, !mixing, duration > 20,
               let fromID = current?.id, mixAttemptedFromID != fromID else { return }
@@ -2957,8 +3128,10 @@ final class Player: ObservableObject {
         // failed warm-up waits before retrying instead of
         // hammering on every observer tick.
         guard !resolveBlockedOffline, !launchPending, !starting,
+              current?.isAppleMusic != true,
               isPlaying, duration > 0, prefetchOK,
-              let nextSong = upcomingSong(), prefetchedID != nextSong.id,
+              let nextSong = upcomingSong(), !nextSong.isAppleMusic,
+              prefetchedID != nextSong.id,
               preparedNextID != nextSong.id, prefetchTask == nil,
               !(prefetchFailedID == nextSong.id
                 && Date().timeIntervalSince(prefetchFailedAt) < 30)
@@ -3066,6 +3239,55 @@ final class Player: ObservableObject {
     func toggle() {
         SodaHaptics.light()
         seekTask?.cancel(); seekTask = nil
+        if current?.isAppleMusic == true {
+            if wantsPlay {
+                SodaAppleMusic.pausePlayback()
+                isPlaying = false; wantsPlay = false
+                if !starting, !launchPending { isLoading = false }
+                let live = SodaAppleMusic.playbackSnapshot().time
+                if live.isFinite, live >= 0 { position = live }
+            } else if starting || launchPending {
+                // Still starting: record intent only, the
+                // start honours it when it lands.
+                wantsPlay = true
+            } else {
+                wantsPlay = true; isPlaying = true
+                lastAdvancePosition = position
+                lastAdvanceAt = Date(); lastStallTickAt = Date()
+                let song = current
+                let resumeAt = position
+                let cued = appleMusicCuedID == song?.id
+                Task { @MainActor [weak self] in
+                    do {
+                        if cued {
+                            try await SodaAppleMusic.resumePlayback()
+                        } else if let song {
+                            try await SodaAppleMusic.play(
+                                handle: song.handle, startAt: resumeAt)
+                            self?.appleMusicCuedID = song.id
+                            if let self, !self.wantsPlay {
+                                SodaAppleMusic.pausePlayback()
+                            }
+                        }
+                    }
+                    catch {
+                        guard let self, self.current?.isAppleMusic == true
+                        else { return }
+                        self.isPlaying = false; self.wantsPlay = false
+                        self.error = "Apple Music 播放失败："
+                            + "\(error.localizedDescription)。"
+                            + "确认已授权且有订阅（无订阅只能播资料库）；"
+                            + "自签安装可能缺 MusicKit entitlement"
+                        self.updateNowPlaying()
+                    }
+                }
+            }
+            positionStamp = Date(); lastPositionPublish = position
+            refreshActiveLyric(at: position)
+            savePlaybackPosition(force: true)
+            updateNowPlaying()
+            return
+        }
         guard let av else {
             if starting || launchPending {
                 // Resolving with no deck yet: toggle is intent
@@ -3131,6 +3353,8 @@ final class Player: ObservableObject {
                 launchPending && !starting
                     ? startGeneration + 1 : startGeneration,
                 seconds)
+        } else if current?.isAppleMusic == true {
+            SodaAppleMusic.seekPlayback(to: seconds)
         } else {
             av?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
             if wantsPlay { playAtRate(); holdStallAssertion() }
@@ -3151,7 +3375,9 @@ final class Player: ObservableObject {
                                      song: current, source: "player")
         if auto && sleepAfterCurrent {
             sleepAfterCurrent = false
-            cancelMix(advanceIfEnded: false); av?.pause(); isPlaying = false; wantsPlay = false; isLoading = false
+            cancelMix(advanceIfEnded: false); av?.pause()
+            if current.isAppleMusic { SodaAppleMusic.pausePlayback() }
+            isPlaying = false; wantsPlay = false; isLoading = false
             updateNowPlaying(); savePlaybackPosition(force: true)
             return
         }
@@ -3571,6 +3797,9 @@ final class Player: ObservableObject {
 
     private var downloadTasks: [String: Task<Song, Error>] = [:]
     func download(_ song: Song) async throws -> Song {
+        if song.isAppleMusic {
+            throw SodaError.message("Apple Music 歌曲不能下载，只能在线播放")
+        }
         if let running = downloadTasks[song.id] { return try await running.value }
         let task = Task { @MainActor in try await self.performDownload(song) }
         downloadTasks[song.id] = task

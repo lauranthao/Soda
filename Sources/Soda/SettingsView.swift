@@ -174,6 +174,9 @@ struct SettingsView: View {
             ? ["外观"] : ["音质", "播放", "外观"])
     }
     @State private var showCarMode = false
+    @State private var appleMusicStatus =
+        SodaAppleMusic.authorizationText()
+    @State private var appleMusicBusy = false
     @State private var exportURL: URL?
     @State private var showExportShare = false
     @AppStorage("showTranslation") private var showTranslation = true
@@ -403,6 +406,33 @@ struct SettingsView: View {
                 }
                 .themeCardRow()
                 Section {
+                    DisclosureGroup(isExpanded: sectionBinding("Apple Music")) {
+                    SodaSettingsRow(title: "授权状态",
+                                    value: appleMusicStatus)
+                    Button {
+                        appleMusicBusy = true
+                        Task {
+                            let result = await SodaAppleMusic
+                                .requestAuthorization()
+                            appleMusicBusy = false
+                            appleMusicStatus = result.message
+                        }
+                    } label: {
+                        HStack {
+                            Text(appleMusicBusy
+                                 ? "授权中…" : "授权 Apple Music")
+                            Spacer()
+                            if appleMusicBusy { ProgressView() }
+                        }
+                    }.disabled(appleMusicBusy)
+                    Text("授权后搜索页会多出 Apple Music 曲库结果，资料库页能打开你的资料库歌曲和歌单，和其他歌进同一套队列、播放器和歌词。Apple Music 歌曲走系统播放器播放，不走线路、音质档和均衡器，也不能下载。没有订阅时只能播资料库里已有的歌。自签安装可能缺 MusicKit entitlement，授权或播放会失败，那是签名限制，不是账号问题。")
+                        .font(.caption).foregroundStyle(sodaPalette.secondary)
+                    } label: {
+                        sectionLabel("Apple Music", "music.note")
+                    }
+                }
+                .themeCardRow()
+                Section {
                     DisclosureGroup(isExpanded: sectionBinding("解析服务")) {
                     Button {
                         updateSource()
@@ -615,6 +645,11 @@ struct SettingsView: View {
             .floatingDetailBar(isDark: sodaPalette.isDark)
             .tint(sodaMuted)
             .animation(SodaMotion.animation(reduceMotion: reduceMotion, kind: .standard), value: expandedSections)
+            .onAppear {
+                if !appleMusicBusy {
+                    appleMusicStatus = SodaAppleMusic.authorizationText()
+                }
+            }
             .sheet(isPresented: $showExportShare) {
                 VStack(spacing: 18) {
                     Image(systemName: "music.note.list")
