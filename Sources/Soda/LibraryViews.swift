@@ -57,7 +57,7 @@ struct LibraryView: View {
     // one route and a single navigationDestination pushes it.
     private enum LibraryRoute: String, Identifiable {
         case liked, recent, downloads, report
-        case favouriteArtists, favouriteAlbums, appleMusic
+        case favouriteArtists, favouriteAlbums
         var id: String { rawValue }
     }
     @State private var route: LibraryRoute?
@@ -92,10 +92,6 @@ struct LibraryView: View {
                             }.buttonStyle(SodaPressButtonStyle())
                             Button { route = .favouriteAlbums } label: {
                                 SodaQuickAction(title: "收藏专辑", detail: "收藏的专辑", icon: "square.stack.fill", count: library.favouriteAlbums.count)
-                                    .contentShape(Rectangle())
-                            }.buttonStyle(SodaPressButtonStyle())
-                            Button { route = .appleMusic } label: {
-                                SodaQuickAction(title: "Apple Music", detail: "资料库与订阅曲库", icon: "music.note")
                                     .contentShape(Rectangle())
                             }.buttonStyle(SodaPressButtonStyle())
                         }
@@ -249,8 +245,6 @@ struct LibraryView: View {
                     FavouriteArtistsView()
                 case .favouriteAlbums:
                     FavouriteAlbumsView()
-                case .appleMusic:
-                    AppleMusicLibraryView()
                 }
             }
             .sheet(isPresented: Binding(
@@ -1333,7 +1327,7 @@ struct SongListView: View {
 
     private func batchDownload() {
         let pending = liveSongs.filter { song in
-            song.localFile == nil && !song.isAppleMusic
+            song.localFile == nil
                 && !library.downloads.contains { $0.id == song.id }
         }
         guard !pending.isEmpty else {

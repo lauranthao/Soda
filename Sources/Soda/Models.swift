@@ -17,7 +17,7 @@ extension URL {
 }
 
 enum Platform: String, Codable, CaseIterable {
-    case netease, qq, kugou, qishui, bodian, kuwo, migu, spotify, youtube, local, appleMusic
+    case netease, qq, kugou, qishui, bodian, kuwo, migu, spotify, youtube, local
     var name: String {
         switch self {
         case .netease: return "线路一"
@@ -30,8 +30,15 @@ enum Platform: String, Codable, CaseIterable {
         case .spotify: return "导入"
         case .youtube: return "导入"
         case .local: return "本地"
-        case .appleMusic: return "Apple Music"
         }
+    }
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer()
+            .decode(String.self)
+        // Songs saved by builds that had a since-removed
+        // platform decode as local entries instead of
+        // failing the whole stored list.
+        self = Platform(rawValue: raw) ?? .local
     }
 }
 

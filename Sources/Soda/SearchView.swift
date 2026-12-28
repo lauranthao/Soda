@@ -14,10 +14,6 @@ struct SearchView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var keyword = ""
     @State private var results: [Song] = []
-    /// Apple Music catalog hits for the same keyword,
-    /// shown as their own section: they play on the
-    /// system player, never fold into line results.
-    @State private var appleMusicResults: [Song] = []
     @State private var artists: [ArtistHit] = []
     @State private var albums: [AlbumHit] = []
     @State private var playlists: [PlaylistHit] = []
@@ -330,18 +326,6 @@ struct SearchView: View {
                             Text("正在更新结果").font(.caption).foregroundStyle(sodaPalette.secondary)
                         }
                     }
-                    if !appleMusicResults.isEmpty {
-                        SodaSectionHeader(
-                            title: "Apple Music",
-                            subtitle: "订阅曲库，点按播放").textCase(nil)
-                        ForEach(appleMusicResults) { song in
-                            SongRow(song: song,
-                                    list: appleMusicResults + foldMains)
-                        }
-                        SodaSectionHeader(
-                            title: "其他结果",
-                            subtitle: "多条线路同歌折叠").textCase(nil)
-                    }
                     if !results.isEmpty {
                         Text("已显示 \(results.count) 首\(hasMore ? "，下滑继续加载" : "")")
                             .font(.caption).foregroundStyle(sodaPalette.secondary)
@@ -462,7 +446,7 @@ struct SearchView: View {
         let key = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         searchedKeyword = key
         guard !key.isEmpty else {
-            results = []; appleMusicResults = []
+            results = []
             artists = []; albums = []; playlists = []
             expandedFolds = []
             searched = false; searching = false
@@ -487,7 +471,6 @@ struct SearchView: View {
         // line whose fresh first page then failed had that
         // page skipped for good.
         artists = []; albums = []; playlists = []
-        appleMusicResults = []
         expandedFolds = []
         results = SearchService.cached(key) ?? []
         searching = true
@@ -532,16 +515,7 @@ struct SearchView: View {
                 platformPages = found.nextPages
             }
         }
-        // Apple Music catalog rides alongside, only when
-        // authorized; a failure there never fails search.
-        let appleMusicTask = Task {
-            guard SodaAppleMusic.isAuthorized,
-                  let found = try? await SodaAppleMusic.searchCatalog(key)
-            else { return }
-            guard !Task.isCancelled, gen == generation else { return }
-            appleMusicResults = found
-        }
-        searchTasks = [metaTask, songsTask, appleMusicTask]
+        searchTasks = [metaTask, songsTask]
     }
     func loadMore() {
         let key = searchedKeyword

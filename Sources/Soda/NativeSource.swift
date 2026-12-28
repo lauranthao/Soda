@@ -1053,7 +1053,7 @@ struct NativeSourceProvider {
         case .migu: return Target(line: .mg, id: song.handle, mediaMid: nil, numericID: nil, contentID: song.contentID)
         case .spotify, .youtube: return Target(line: nil, id: nil, mediaMid: nil, numericID: nil)
         case .netease: return Target(line: .wy, id: song.handle, mediaMid: nil, numericID: nil)
-        case .local, .appleMusic: return Target(line: nil, id: nil, mediaMid: nil, numericID: nil)
+        case .local: return Target(line: nil, id: nil, mediaMid: nil, numericID: nil)
         }
     }
 

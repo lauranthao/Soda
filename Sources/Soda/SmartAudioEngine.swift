@@ -106,7 +106,7 @@ enum SmartAudioEngine {
         case .kugou: return 0.95
         case .qishui: return 0.90
         case .bodian, .kuwo, .migu: return 0.95
-        case .spotify, .youtube, .local, .appleMusic: return 1.0
+        case .spotify, .youtube, .local: return 1.0
         }
     }
 }

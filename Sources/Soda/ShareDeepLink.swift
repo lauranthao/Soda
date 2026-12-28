@@ -89,7 +89,6 @@ struct SodaSharePayload: Identifiable {
         case .spotify: return 8
         case .youtube: return 9
         case .local: return 0
-        case .appleMusic: return 10
         }
     }
     static func platform(lineCode: Int) -> Platform {
@@ -103,7 +102,6 @@ struct SodaSharePayload: Identifiable {
         case 7: return .migu
         case 8: return .spotify
         case 9: return .youtube
-        case 10: return .appleMusic
         default: return .local
         }
     }
