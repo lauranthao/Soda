@@ -25,7 +25,7 @@ jobs:
               m=re.search(r'iOS-(\d+)-(\d+)',runtime)
               if not m: continue
               ver=(int(m.group(1)),int(m.group(2)))
-              if ver<(16,0): continue
+              if ver<(18,0): continue
               for x in devs:
                   if x['name'].startswith('iPhone') and x.get('isAvailable',True):
                       cands.append((ver,x['udid']))
@@ -74,7 +74,7 @@ jobs:
               m=re.search(r'iOS-(\d+)-(\d+)',runtime)
               if not m: continue
               ver=(int(m.group(1)),int(m.group(2)))
-              if ver<(16,0): continue
+              if ver<(18,0): continue
               for x in devs:
                   if x['name'].startswith('iPhone') and x.get('isAvailable',True):
                       cands.append((ver,x['udid']))
@@ -131,7 +131,7 @@ jobs:
               m=re.search(r'iOS-(\d+)-(\d+)',runtime)
               if not m: continue
               ver=(int(m.group(1)),int(m.group(2)))
-              if ver<(16,0): continue
+              if ver<(18,0): continue
               for x in devs:
                   if x['name'].startswith('iPhone') and x.get('isAvailable',True):
                       cands.append((ver,x['udid']))
