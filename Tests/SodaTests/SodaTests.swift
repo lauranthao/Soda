@@ -444,6 +444,40 @@ final class LyricsPresentationTests: XCTestCase {
         XCTAssertEqual(lyrics.lines.first?.hasWordTiming, true)
         XCTAssertEqual(lyrics.lines.first?.words?.count, 2)
     }
+    func testStageDocumentBuiltForLineAndWordBodies() {
+        let line = SodaLyricsParser.parse(
+            lrc: "[00:01.00]你好世界\n[00:05.00]第二句", yrc: "",
+            translation: "[00:01.00]hello world")
+        XCTAssertNotNil(line.document)
+        XCTAssertEqual(line.document?.groups.count, 2)
+        let word = SodaLyricsParser.parse(
+            lrc: "", yrc: "[1000,2000](1000,1000,0)你好(2000,1000,0)世界",
+            translation: "")
+        XCTAssertEqual(word.document?.isWordTimed, true)
+    }
+    func testTimedTextAndWordBodiesDeriveLines() {
+        let ttml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+        <p begin="1s" end="3s"><span begin="1s" end="2s">你好</span><span begin="2s" end="3s">世界</span></p>
+        </div></body></tt>
+        """
+        let fromTTML = SodaLyricsParser.parse(lrc: ttml, yrc: "",
+                                              translation: "")
+        XCTAssertNotNil(fromTTML.document)
+        XCTAssertEqual(fromTTML.lines.first?.text, "你好世界")
+        let fromQRC = SodaLyricsParser.parse(
+            lrc: "[1000,2000]你好(1000,1000)世界(2000,1000)", yrc: "",
+            translation: "")
+        XCTAssertNotNil(fromQRC.document)
+        XCTAssertEqual(fromQRC.lines.first?.text, "你好世界")
+    }
+    func testEmptyBodyHasNoStageDocument() {
+        let lyrics = SodaLyricsParser.parse(lrc: "", yrc: "",
+                                            translation: "")
+        XCTAssertTrue(lyrics.isEmpty)
+        XCTAssertNil(lyrics.document)
+    }
 }
 
 final class LyricsUI21Tests: XCTestCase {
