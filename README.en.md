@@ -10,8 +10,8 @@ No sign-in. Open it, search, play, and save your favorites.
 
 [中文](README.md) · [Website](https://lauranthao.github.io/Soda/en/) · [Download latest](https://github.com/lauranthao/Soda/releases) · [Features](#features) · [Install](#install)
 
-![iOS 16+](https://img.shields.io/badge/iOS-16.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.1%20build%20193-22b8cf)
+![iOS 18+](https://img.shields.io/badge/iOS-18.0%2B-black)
+![Version](https://img.shields.io/badge/version-0.1.1%20build%20216-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -74,7 +74,7 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 - **Five quality tiers**: master, Hi-Res, lossless, high, and standard, switchable right in the player; if a tier is unavailable it steps down automatically and shows the real tier. Download quality is set separately.
 - **Multi-line racing**: several lines resolve a song in parallel and the first one through plays; failures switch lines automatically, or switch manually in one tap.
 - **AutoMix**: the next track is prepared ahead and cross-mixed at the end for continuous playback.
-- **Lyrics**: line-synced, tap a line to seek; translation and romanization show when available; adjustable size; long-press to copy a line or make a lyric poster to share.
+- **Lyrics**: word-by-word synced highlighting over a flowing cover backdrop; tap a line to seek; translation and romanization shown when available; adjustable size; long-press to pick a line or make a lyric poster.
 - **Effects**: equalizer with seventeen presets, optional volume leveling.
 - **Animated artwork**: artwork and progress on the lock screen and Dynamic Island, with animated artwork support.
 - **Twelve themes**: every theme has light and dark palettes, following the system or fixed, plus custom accent and background colors that apply instantly.
@@ -128,7 +128,7 @@ Soda also ships Android and Windows versions with the same features, interface, 
 
 | Platform | Package | Install |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build193.ipa` | TrollStore, or sign with a self-signing tool |
+| iOS | `Soda-0.1.1-build216.ipa` | TrollStore, or sign with a self-signing tool |
 | Android | `Soda-android.apk` | Install the APK directly |
 | Windows | `Soda-windows.zip` | Unzip and run the app inside |
 
@@ -138,7 +138,7 @@ All three packages are in the latest [GitHub Release](https://github.com/laurant
 
 Get the latest build for your platform from [GitHub Releases](https://github.com/lauranthao/Soda/releases) or the [website](https://lauranthao.github.io/Soda/en/):
 
-- **iOS**: download the IPA and install directly with TrollStore, or sign it with your own tool first; when signing, keep the app extensions so lock screen and Dynamic Island features keep working. Requires iOS 16.0 or later.
+- **iOS**: download the IPA and install directly with TrollStore, or sign it with your own tool first; when signing, keep the app extensions so lock screen and Dynamic Island features keep working. Requires iOS 18.0 or later.
 - **Android**: download `Soda-android.apk` and install it directly.
 - **Windows**: download `Soda-windows.zip`, unzip, and run the app inside.
 
