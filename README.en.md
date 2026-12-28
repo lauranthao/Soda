@@ -129,7 +129,7 @@ Soda also ships Android and Windows versions with the same interface and themes 
 
 | Platform | Package | Install |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build221.ipa` | TrollStore, or sign with a self-signing tool |
+| iOS | `Soda-0.1.1-build222.ipa` | TrollStore, or sign with a self-signing tool |
 | Android | `Soda-android.apk` | Install the APK directly |
 | Windows | `Soda-windows.zip` | Unzip and run the app inside |
 
