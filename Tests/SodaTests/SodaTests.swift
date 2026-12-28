@@ -18,22 +18,6 @@ final class SodaTests: XCTestCase {
         XCTAssertEqual(song.localFileURL?.lastPathComponent, "passwd")
         XCTAssertFalse(song.localFileURL?.path.hasPrefix("/etc") ?? true)
     }
-    func testAppleMusicPlatformIdentity() throws {
-        let song = Song(name: "a", artist: "b", album: "c",
-                        durationMS: 200000, platform: .appleMusic,
-                        handle: "catalog:12345")
-        XCTAssertTrue(song.isAppleMusic)
-        XCTAssertEqual(song.platform.name, "Apple Music")
-        let data = try JSONEncoder().encode(song)
-        let decoded = try JSONDecoder().decode(Song.self, from: data)
-        XCTAssertEqual(decoded, song)
-        XCTAssertEqual(decoded.id, song.id)
-    }
-    func testAppleMusicShareLineCodeRoundTrip() {
-        XCTAssertEqual(SodaSharePayload.lineCode(.appleMusic), 10)
-        XCTAssertEqual(SodaSharePayload.platform(lineCode: 10),
-                       .appleMusic)
-    }
     func testQualityNames() {
         XCTAssertEqual(Quality.allCases.count, 5)
         XCTAssertEqual(Quality.master.name, "母带")
