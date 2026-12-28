@@ -1660,6 +1660,7 @@ struct MiniPlayer: View {
     let open: () -> Void
     var inline = false
     @State private var dragOffset: CGSize = .zero
+    @State private var lastControlTapAt = Date.distantPast
     var body: some View {
         if let song = player.current {
             content(song)
@@ -1730,42 +1731,9 @@ struct MiniPlayer: View {
             .buttonStyle(SodaPressButtonStyle(variant: .dim))
             .accessibilityLabel("\(song.name)，\(song.artist)")
             .accessibilityHint("打开正在播放")
-            Button { player.toggle() } label: {
-                Group {
-                    if player.isLoading {
-                        ProgressView().progressViewStyle(.circular)
-                            .tint(.primary).controlSize(.small)
-                    } else if #available(iOS 17.0, *) {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.headline)
-                            .contentTransition(.symbolEffect(.replace))
-                    } else {
-                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.headline)
-                    }
-                }
-                .foregroundStyle(sodaPalette.text)
-                .frame(width: 44, height: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(MiniControlButtonStyle())
-            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
-            if !inline {
-                Button { player.next() } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(sodaPalette.secondary)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(MiniControlButtonStyle())
-                .accessibilityLabel("下一首")
-            }
-        }
-        .padding(.leading, 12).padding(.trailing, 6)
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity)
-        .offset(dragOffset)
-        .scaleEffect(dragOffset.height < -8 && !reduceMotion
-                     ? 1.02 : 1)
+            // Expand / step drag lives on the song-info
+            // area only, never on the whole bar: taps on
+            // play, pause and next must not reach it.
         .simultaneousGesture(DragGesture(minimumDistance: 8)
             .onChanged { value in
                 guard !reduceMotion else { return }
@@ -1789,11 +1757,14 @@ struct MiniPlayer: View {
             // like HAoMusic; not under Reduce Motion); a
             // clear sideways swipe steps the queue without
             // opening anything.
+            // Actual travel only: a predicted-only flick from
+            // a control tap must never open the player, and a
+            // drag starting right after a control tap is that
+            // tap settling, not a request to expand.
             if !reduceMotion,
-               SodaDragMetrics.shouldExpand(
-                   translation: value.translation.height,
-                   predicted: value.predictedEndTranslation.height),
-               abs(value.translation.height) > abs(value.translation.width) {
+               value.translation.height < -SodaDragMetrics.expandDistance,
+               abs(value.translation.height) > abs(value.translation.width),
+               Date().timeIntervalSince(lastControlTapAt) > 0.4 {
                 open()
             } else if value.translation.width < -56,
                       abs(value.translation.width) > abs(value.translation.height) {
@@ -1803,6 +1774,42 @@ struct MiniPlayer: View {
                 player.previous()
             }
             })
+            Button { lastControlTapAt = Date(); player.toggle() } label: {
+                Group {
+                    if player.isLoading {
+                        ProgressView().progressViewStyle(.circular)
+                            .tint(.primary).controlSize(.small)
+                    } else if #available(iOS 17.0, *) {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.headline)
+                            .contentTransition(.symbolEffect(.replace))
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.headline)
+                    }
+                }
+                .foregroundStyle(sodaPalette.text)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(MiniControlButtonStyle())
+            .accessibilityLabel(player.isPlaying ? "暂停" : "播放")
+            if !inline {
+                Button { lastControlTapAt = Date(); player.next() } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(sodaPalette.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(MiniControlButtonStyle())
+                .accessibilityLabel("下一首")
+            }
+        }
+        .padding(.leading, 12).padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .offset(dragOffset)
+        .scaleEffect(dragOffset.height < -8 && !reduceMotion
+                     ? 1.02 : 1)
         .accessibilityAction(named: "下一首") { player.next() }
         .accessibilityAction(named: "上一首") { player.previous() }
     }

@@ -55,6 +55,15 @@ struct SodaLyrics: Equatable {
 
     var isEmpty: Bool { lines.isEmpty }
 
+    /// True when any line carries service word timing, in the
+    /// line sheet or in the renderable document.
+    var hasWordTiming: Bool {
+        if lines.contains(where: \.hasWordTiming) { return true }
+        return document?.groups.contains {
+            $0.main.isWordTimed || ($0.background?.isWordTimed ?? false)
+        } ?? false
+    }
+
     /// Index of the active line for a playback position. A harmony
     /// line starting inside the main line must not steal the
     /// highlight, and a same-timestamp second line must not hide
@@ -245,6 +254,14 @@ enum SodaLyricsParser {
                 romaji: romaji)
         }
         if out.document == nil {
+            out.document = SodaLyricDocumentBuilder.document(from: out.lines)
+        } else if lines.contains(where: \.hasWordTiming),
+                  !(out.document?.groups.contains {
+                      $0.main.isWordTimed
+                  } ?? false) {
+            // The pipeline document came back line-timed while
+            // the sheet holds service word timing: rebuild from
+            // the sheet so the sweep is never lost in parsing.
             out.document = SodaLyricDocumentBuilder.document(from: out.lines)
         }
         return out

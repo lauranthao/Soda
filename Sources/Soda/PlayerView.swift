@@ -873,6 +873,19 @@ struct PlayerView: View {
                     width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
                     height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom),
                     styled: playerStyle != .classic)
+                // Lyrics state: the flowing cover backdrop
+                // covers the whole screen edge to edge, safe
+                // areas included, behind header, lyrics and
+                // controls. It must not be boxed into the
+                // lyrics panel.
+                if panel == .lyrics, showLyrics,
+                   !player.lyrics.isEmpty,
+                   !player.lyrics.isInstrumental {
+                    SodaFlowingBackdropView()
+                        .frame(width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
+                               height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+                        .transition(.opacity)
+                }
                 if let song = player.current {
                     page(song, size: geo.size, metrics: metrics)
                         // No .id(playerStyle): rebuilding the
@@ -2354,10 +2367,15 @@ struct PlayerView: View {
                     .padding(.horizontal, 8)
             }
         }
-        .background { styledPanelContainer }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        // The lyrics panel sits directly on the full-screen
+        // flowing backdrop: no card fill, clip or border
+        // boxing it in. Queue and comments keep their card.
+        .background {
+            if panel != .lyrics { styledPanelContainer }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: panel == .lyrics ? 0 : 24, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous)
-            .strokeBorder(styledAccent.opacity(0.28), lineWidth: 0.6)
+            .strokeBorder(styledAccent.opacity(panel == .lyrics ? 0 : 0.28), lineWidth: 0.6)
             .allowsHitTesting(false))
     }
 

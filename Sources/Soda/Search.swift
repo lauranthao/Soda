@@ -1260,7 +1260,21 @@ enum SearchService {
                   !handle.hasPrefix("import:"),
                   NativeSourceConfig.current.isEnabled("lyricsTx") {
             let loaded = await qqLyrics(mid: handle)
-            if !loaded.isEmpty || loaded.isInstrumental { return loaded }
+            if loaded.isInstrumental || loaded.hasWordTiming {
+                return loaded
+            }
+            if !loaded.isEmpty {
+                // This line only carries line timing. A strict
+                // same-song match on the other line may carry
+                // authored word timing; prefer it when it does,
+                // otherwise keep these lyrics.
+                if let match = await onlineMatch(
+                    for: song, platforms: [.netease]) {
+                    let wordTimed = await neteaseLyrics(id: match.handle)
+                    if wordTimed.hasWordTiming { return wordTimed }
+                }
+                return loaded
+            }
             failed = loaded.loadFailed
         }
         guard let match = await onlineMatch(for: song) else {
@@ -1275,15 +1289,23 @@ enum SearchService {
         // line's mid to line one as if it were a numeric id.
         if match.platform == .qq {
             let loaded = await qqLyrics(mid: match.handle)
-            if !loaded.isEmpty || loaded.isInstrumental { return loaded }
+            if loaded.isInstrumental || loaded.hasWordTiming {
+                return loaded
+            }
             failed = failed || loaded.loadFailed
             guard let fallback = await onlineMatch(
                 for: song, platforms: [.netease]) else {
+                if !loaded.isEmpty { return loaded }
                 var out = SodaLyrics()
                 out.loadFailed = failed
                 return out
             }
             var fallbackLoaded = await neteaseLyrics(id: fallback.handle)
+            // Line-timed lyrics in hand beat an empty answer;
+            // word-timed lyrics beat line-timed ones.
+            if !loaded.isEmpty, !fallbackLoaded.hasWordTiming {
+                return loaded
+            }
             if fallbackLoaded.isEmpty, !fallbackLoaded.isInstrumental {
                 fallbackLoaded.loadFailed = fallbackLoaded.loadFailed || failed
             }
@@ -1508,7 +1530,12 @@ enum SearchService {
         if let json = try? await Net.json(v1, headers: NativeSourceConfig.current.mergedHeaders("wy")) {
             let loaded = SodaLyricsParser.parse(
                 lrc: Net.str(Net.dict(json["lrc"])["lyric"]),
-                yrc: Net.str(Net.dict(json["yrc"])["lyric"]),
+                // Word timing first; the karaoke body is the
+                // same slot when a song carries no YRC, so the
+                // pipeline still gets authored word timing.
+                yrc: [Net.str(Net.dict(json["yrc"])["lyric"]),
+                      Net.str(Net.dict(json["klyric"])["lyric"])]
+                    .first { !$0.isEmpty } ?? "",
                 translation: [Net.str(Net.dict(json["ytlrc"])["lyric"]),
                               Net.str(Net.dict(json["tlyric"])["lyric"])]
                     .first { !$0.isEmpty } ?? "",
@@ -1528,7 +1555,9 @@ enum SearchService {
         }
         return SodaLyricsParser.parse(
             lrc: Net.str(Net.dict(json["lrc"])["lyric"]),
-            yrc: Net.str(Net.dict(json["yrc"])["lyric"]),
+            yrc: [Net.str(Net.dict(json["yrc"])["lyric"]),
+                  Net.str(Net.dict(json["klyric"])["lyric"])]
+                .first { !$0.isEmpty } ?? "",
             translation: Net.str(Net.dict(json["tlyric"])["lyric"]),
             romaji: Net.str(Net.dict(json["romalrc"])["lyric"]))
     }

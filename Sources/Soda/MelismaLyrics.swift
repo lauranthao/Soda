@@ -4,7 +4,6 @@ import UIKit
 import MelismaBackground
 import MelismaFormats
 import MelismaKit
-import MelismaStage
 
 // MARK: - Lyric document building
 
@@ -155,7 +154,6 @@ struct SodaStageLyricsView: View {
 
     @State private var controller = LyricsController()
     @State private var installedDocument: LyricsDocument?
-    @State private var artwork: CGImage?
     @State private var shareText: String?
 
     private var lyricTime: Double {
@@ -182,6 +180,10 @@ struct SodaStageLyricsView: View {
         // The flowing cover sits behind the words in every
         // style, so the ink stays on the dark-surface palette.
         config.appearance.palette = .dark
+        config.appearance.backdropColor = nil
+        config.appearance.compositing.isOpaqueSurface = true
+        config.effects.highlightMode = .smooth
+        config.effects.forcesLineTiming = false
         config.behavior.interaction.browseResumeDelay = 3
         config.behavior.outro.autoHide = false
         return config
@@ -189,19 +191,16 @@ struct SodaStageLyricsView: View {
 
     var body: some View {
         GeometryReader { viewport in
-            MelismaStage(
+            // Transparent lyrics surface only: the flowing
+            // cover backdrop is rendered full-screen by the
+            // player page behind everything (see
+            // SodaFlowingBackdropView), so it is never boxed
+            // into this panel. bottomOverlayHeight is kept
+            // for call-site compatibility; the panel already
+            // ends above the floating controls.
+            LyricsPlayer(
                 controller: controller,
-                configuration: configuration(width: viewport.size.width),
-                stageConfiguration: MelismaStageConfiguration(
-                    backdrop: .standard,
-                    backdropFrameStride: 2,
-                    isPlaying: player.isPlaying,
-                    lyricsFrame: bottomOverlayHeight > 0
-                        ? CGRect(x: 0, y: 0, width: viewport.size.width,
-                                 height: max(0, viewport.size.height
-                                             - bottomOverlayHeight))
-                        : nil),
-                artwork: artwork)
+                configuration: configuration(width: viewport.size.width))
             .onLineTap { event in
                 onSeek()
                 let target = max(0, event.seekTime - player.lyricOffset)
@@ -257,9 +256,6 @@ struct SodaStageLyricsView: View {
                 controller.prepareWakeEntryAnimation()
             }
         }
-        .task(id: player.current?.cover ?? "") {
-            await loadArtwork(cover: player.current?.cover)
-        }
         .sheet(item: Binding(
             get: { shareText.map { ShareItem(text: $0) } },
             set: { shareText = $0?.text })) { item in
@@ -309,6 +305,33 @@ struct SodaStageLyricsView: View {
             time: lyricTime, playing: player.isPlaying,
             rate: max(player.playbackRate, 0.25),
             seek: seek, motion: .immediate)
+    }
+
+}
+
+/// Full-screen flowing cover backdrop for the lyrics state.
+/// Rendered by the player page at the root, edge to edge
+/// including the safe areas, behind the header, lyrics and
+/// controls. It used to live inside the lyrics panel, which
+/// boxed it into a card between the header and the controls.
+struct SodaFlowingBackdropView: View {
+    @EnvironmentObject var player: Player
+    @State private var artwork: CGImage?
+
+    var body: some View {
+        MelismaBackdropView(
+            artwork: artwork,
+            configuration: {
+                var config = BackdropConfiguration.standard
+                config.preferredFramesPerSecond = 30
+                return config
+            }(),
+            isPlaying: player.isPlaying)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: player.current?.cover ?? "") {
+            await loadArtwork(cover: player.current?.cover)
+        }
     }
 
     private func loadArtwork(cover: String?) async {
