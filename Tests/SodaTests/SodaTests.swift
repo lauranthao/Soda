@@ -472,6 +472,17 @@ final class LyricsPresentationTests: XCTestCase {
         XCTAssertNotNil(fromQRC.document)
         XCTAssertEqual(fromQRC.lines.first?.text, "你好世界")
     }
+    func testHasWordTimingReflectsAuthoredTimingOnly() {
+        let line = SodaLyricsParser.parse(
+            lrc: "[00:01.00]你好世界", yrc: "", translation: "")
+        XCTAssertFalse(line.hasWordTiming)
+        let word = SodaLyricsParser.parse(
+            lrc: "[00:01.00]你好世界",
+            yrc: "[1000,2000](1000,1000,0)你好(2000,1000,0)世界",
+            translation: "")
+        XCTAssertTrue(word.hasWordTiming)
+        XCTAssertEqual(word.document?.isWordTimed, true)
+    }
     func testEmptyBodyHasNoStageDocument() {
         let lyrics = SodaLyricsParser.parse(lrc: "", yrc: "",
                                             translation: "")
