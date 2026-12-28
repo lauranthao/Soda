@@ -1520,6 +1520,8 @@ final class Player: ObservableObject {
         appleMusicPollTask?.cancel()
         appleMusicPollTask = Task { @MainActor [weak self] in
             var sawPlaying = false
+            var silentTicks = 0
+            var retriedSilent = false
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let self, generation == self.startGeneration,
@@ -1527,6 +1529,25 @@ final class Player: ObservableObject {
                       self.current?.isAppleMusic == true else { return }
                 let snapshot = SodaAppleMusic.playbackSnapshot()
                 if snapshot.isPlaying { sawPlaying = true }
+                // Intent on but the system player never
+                // sounded: retry once, then report instead
+                // of showing playing over silence forever.
+                if self.wantsPlay, !sawPlaying {
+                    silentTicks += 1
+                    if silentTicks == 6, !retriedSilent {
+                        retriedSilent = true
+                        try? await SodaAppleMusic.resumePlayback()
+                    } else if silentTicks >= 20 {
+                        self.isPlaying = false
+                        self.wantsPlay = false
+                        self.isLoading = false
+                        self.error = "Apple Music 没有开始播放。"
+                            + "确认已授权且有订阅（无订阅只能播资料库里已有的歌）；"
+                            + "自签安装可能缺 MusicKit entitlement"
+                        self.updateNowPlaying()
+                        return
+                    }
+                }
                 if self.wantsPlay, snapshot.time.isFinite,
                    snapshot.time >= 0 {
                     if abs(snapshot.time - self.position) > 0.05 {
