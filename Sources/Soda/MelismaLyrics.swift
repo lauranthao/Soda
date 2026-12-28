@@ -39,12 +39,10 @@ enum SodaLyricDocumentBuilder {
         guard let result = try? LyricsPipeline(.playback)
             .process(primary, sideTracks: sideTracks)
         else { return nil }
-        switch result.content {
-        case .lyrics(let document):
-            return document.isEmpty ? nil : document
-        case .instrumentalPlaceholder, .empty:
-            return nil
-        }
+        // The pinned release has no `content` switch value yet;
+        // this is the same test it performs.
+        if result.cleanReport.isInstrumentalPlaceholder { return nil }
+        return result.document.isEmpty ? nil : result.document
     }
 
     /// Converts the app's own line sheet into a document. Only
