@@ -11,7 +11,7 @@ No sign-in. Open it, search, play, and save your favorites.
 [中文](README.md) · [Website](https://lauranthao.github.io/Soda/en/) · [Download latest](https://github.com/lauranthao/Soda/releases) · [Features](#features) · [Install](#install)
 
 ![iOS 18+](https://img.shields.io/badge/iOS-18.0%2B-black)
-![Version](https://img.shields.io/badge/version-0.1.1%20build%20216-22b8cf)
+![Version](https://img.shields.io/badge/version-0.1.1%20build%20217-22b8cf)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -74,7 +74,7 @@ Six styles, switchable anytime in Settings → Appearance → Player Style. Lyri
 - **Five quality tiers**: master, Hi-Res, lossless, high, and standard, switchable right in the player; if a tier is unavailable it steps down automatically and shows the real tier. Download quality is set separately.
 - **Multi-line racing**: several lines resolve a song in parallel and the first one through plays; failures switch lines automatically, or switch manually in one tap.
 - **AutoMix**: the next track is prepared ahead and cross-mixed at the end for continuous playback.
-- **Lyrics**: word-by-word synced highlighting over a flowing cover backdrop; tap a line to seek; translation and romanization shown when available; adjustable size; long-press to pick a line or make a lyric poster.
+- **Lyrics**: word-by-word synced highlighting when word timing is available, over a full-screen flowing cover backdrop; tap a line to seek; translation and romanization shown when available; adjustable size; long-press to pick a line or make a lyric poster.
 - **Effects**: equalizer with seventeen presets, optional volume leveling.
 - **Animated artwork**: artwork and progress on the lock screen and Dynamic Island, with animated artwork support.
 - **Twelve themes**: every theme has light and dark palettes, following the system or fixed, plus custom accent and background colors that apply instantly.
@@ -128,7 +128,7 @@ Soda also ships Android and Windows versions with the same features, interface, 
 
 | Platform | Package | Install |
 | --- | --- | --- |
-| iOS | `Soda-0.1.1-build216.ipa` | TrollStore, or sign with a self-signing tool |
+| iOS | `Soda-0.1.1-build217.ipa` | TrollStore, or sign with a self-signing tool |
 | Android | `Soda-android.apk` | Install the APK directly |
 | Windows | `Soda-windows.zip` | Unzip and run the app inside |
 
